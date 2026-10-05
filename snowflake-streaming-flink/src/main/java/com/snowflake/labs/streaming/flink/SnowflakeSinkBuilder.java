@@ -1,0 +1,171 @@
+package com.snowflake.labs.streaming.flink;
+
+import com.snowflake.labs.streaming.core.ChannelTarget;
+import com.snowflake.labs.streaming.core.ClientSpec;
+import com.snowflake.labs.streaming.core.ConnectionConfig;
+import com.snowflake.labs.streaming.core.IngestClientFactory;
+import com.snowflake.labs.streaming.core.SdkIngestClientFactory;
+import com.snowflake.labs.streaming.flink.serialization.SnowflakeRowSerializationSchema;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.regex.Pattern;
+import org.apache.flink.annotation.PublicEvolving;
+import org.apache.flink.connector.base.DeliveryGuarantee;
+
+/**
+ * Builds a {@link SnowflakeSink}.
+ *
+ * <pre>{@code
+ * SnowflakeSink<Event> sink = SnowflakeSink.<Event>builder()
+ *     .url("https://myorg-myaccount.snowflakecomputing.com")
+ *     .user("INGEST_USER")
+ *     .role("INGEST_ROLE")
+ *     .privateKey(pemString)
+ *     .database("DB")
+ *     .schema("PUBLIC")
+ *     .table("EVENTS")
+ *     .serializationSchema(new EventSerializer())
+ *     .build("events-job");
+ * }</pre>
+ */
+@PublicEvolving
+public final class SnowflakeSinkBuilder<IN> {
+
+  static final String APPLICATION = "snowflake-streaming-flink";
+  private static final Pattern APP_ID = Pattern.compile("[A-Za-z0-9_\\-]+");
+
+  private String url;
+  private String user;
+  private String role;
+  private String privateKey;
+  private String keyPassphrase;
+  private String database;
+  private String schema;
+  private String table;
+  private String pipe;
+  private DeliveryGuarantee deliveryGuarantee = DeliveryGuarantee.AT_LEAST_ONCE;
+  private Duration commitTimeout = Duration.ofMinutes(2);
+  private final Map<String, String> parameterOverrides = new LinkedHashMap<>();
+  private SnowflakeRowSerializationSchema<IN> serializationSchema;
+  private IngestClientFactory ingestClientFactory = SdkIngestClientFactory.INSTANCE;
+
+  SnowflakeSinkBuilder() {}
+
+  /** Account URL, for example {@code https://myorg-myaccount.snowflakecomputing.com}. */
+  public SnowflakeSinkBuilder<IN> url(String url) {
+    this.url = url;
+    return this;
+  }
+
+  public SnowflakeSinkBuilder<IN> user(String user) {
+    this.user = user;
+    return this;
+  }
+
+  /** Role to ingest with. Defaults to the user's default role. */
+  public SnowflakeSinkBuilder<IN> role(String role) {
+    this.role = role;
+    return this;
+  }
+
+  /** PKCS#8 private key for key-pair authentication, as PEM or bare base64. */
+  public SnowflakeSinkBuilder<IN> privateKey(String privateKey) {
+    this.privateKey = privateKey;
+    return this;
+  }
+
+  /** Passphrase for an encrypted private key. */
+  public SnowflakeSinkBuilder<IN> keyPassphrase(String keyPassphrase) {
+    this.keyPassphrase = keyPassphrase;
+    return this;
+  }
+
+  public SnowflakeSinkBuilder<IN> database(String database) {
+    this.database = database;
+    return this;
+  }
+
+  public SnowflakeSinkBuilder<IN> schema(String schema) {
+    this.schema = schema;
+    return this;
+  }
+
+  public SnowflakeSinkBuilder<IN> table(String table) {
+    this.table = table;
+    return this;
+  }
+
+  /**
+   * Streams through a named pipe instead of the table's default pipe. Use this for in-flight
+   * transformations or pre-clustering defined in the pipe. Quote the name, as {@code "\"my_pipe\""},
+   * if it is case-sensitive.
+   */
+  public SnowflakeSinkBuilder<IN> pipe(String pipe) {
+    this.pipe = pipe;
+    return this;
+  }
+
+  /**
+   * {@link DeliveryGuarantee#AT_LEAST_ONCE} (default) waits for Snowflake to commit at every
+   * checkpoint. {@link DeliveryGuarantee#NONE} lets the SDK flush on its own schedule. {@link
+   * DeliveryGuarantee#EXACTLY_ONCE} is not supported yet.
+   */
+  public SnowflakeSinkBuilder<IN> deliveryGuarantee(DeliveryGuarantee deliveryGuarantee) {
+    this.deliveryGuarantee = deliveryGuarantee;
+    return this;
+  }
+
+  /** How long a checkpoint waits for Snowflake to commit before failing. Default two minutes. */
+  public SnowflakeSinkBuilder<IN> commitTimeout(Duration commitTimeout) {
+    this.commitTimeout = commitTimeout;
+    return this;
+  }
+
+  /** Passes a tuning parameter to the Snowpipe Streaming SDK client. */
+  public SnowflakeSinkBuilder<IN> parameterOverride(String key, String value) {
+    this.parameterOverrides.put(Objects.requireNonNull(key, "key"), value);
+    return this;
+  }
+
+  public SnowflakeSinkBuilder<IN> serializationSchema(
+      SnowflakeRowSerializationSchema<IN> serializationSchema) {
+    this.serializationSchema = serializationSchema;
+    return this;
+  }
+
+  /** Replaces the SDK client factory. For tests. */
+  SnowflakeSinkBuilder<IN> ingestClientFactory(IngestClientFactory ingestClientFactory) {
+    this.ingestClientFactory = ingestClientFactory;
+    return this;
+  }
+
+  /**
+   * Builds the sink.
+   *
+   * @param appId names this sink's channels ({@code <appId>_<subtaskIndex>}). Keep it stable
+   *     across restarts and unique per sink writing to the same table; letters, digits, {@code _}
+   *     and {@code -} only.
+   */
+  public SnowflakeSink<IN> build(String appId) {
+    if (appId == null || !APP_ID.matcher(appId).matches()) {
+      throw new IllegalArgumentException(
+          "appId must be non-empty and contain only letters, digits, '_' and '-', got: " + appId);
+    }
+    Objects.requireNonNull(serializationSchema, "serializationSchema must be set");
+    Objects.requireNonNull(deliveryGuarantee, "deliveryGuarantee must be set");
+    if (deliveryGuarantee == DeliveryGuarantee.EXACTLY_ONCE) {
+      throw new IllegalArgumentException(
+          "EXACTLY_ONCE is not supported yet; use AT_LEAST_ONCE or NONE");
+    }
+    if (commitTimeout == null || commitTimeout.isNegative() || commitTimeout.isZero()) {
+      throw new IllegalArgumentException("commitTimeout must be positive");
+    }
+    ConnectionConfig connection = new ConnectionConfig(url, user, role, privateKey, keyPassphrase);
+    ChannelTarget target = new ChannelTarget(database, schema, table, pipe);
+    ClientSpec spec =
+        new ClientSpec(connection, target, parameterOverrides, APPLICATION, ingestClientFactory);
+    return new SnowflakeSink<>(spec, serializationSchema, deliveryGuarantee, commitTimeout, appId);
+  }
+}

@@ -1,0 +1,13 @@
+target/
+*.iml
+.idea/
+.vscode/
+.DS_Store
+# Local credentials for integration tests
+profile.json
+*.p8
+*.pem
+.env
+.metals/
+.bloop/
+.bsp/

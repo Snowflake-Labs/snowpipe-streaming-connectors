@@ -1,0 +1,9 @@
+Snowflake Streaming Connectors
+Copyright 2026 the Snowflake Streaming Connectors authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The Flink sink's builder and serialization interface follow the user experience of
+deltastreaminc/flink-connector-snowflake (Apache License 2.0,
+https://github.com/deltastreaminc/flink-connector-snowflake). No code from that project is
+included.

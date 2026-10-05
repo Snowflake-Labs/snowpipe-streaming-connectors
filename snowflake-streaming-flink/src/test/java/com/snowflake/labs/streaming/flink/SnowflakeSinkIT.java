@@ -1,0 +1,128 @@
+package com.snowflake.labs.streaming.flink;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import com.snowflake.ingest.streaming.SnowflakeStreamingIngestClient;
+import com.snowflake.labs.streaming.core.ChannelTarget;
+import com.snowflake.labs.streaming.core.ConnectionConfig;
+import com.snowflake.labs.streaming.core.SdkIngestClientFactory;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.apache.flink.runtime.testutils.MiniClusterResourceConfiguration;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.test.junit5.MiniClusterExtension;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+/**
+ * Streams rows into a real Snowflake table. Skipped unless these environment variables are set:
+ *
+ * <ul>
+ *   <li>{@code SNOWFLAKE_URL}, {@code SNOWFLAKE_USER}, {@code SNOWFLAKE_ROLE}
+ *   <li>{@code SNOWFLAKE_PRIVATE_KEY_FILE} (PKCS#8 PEM), optionally {@code
+ *       SNOWFLAKE_PRIVATE_KEY_PASSPHRASE}
+ *   <li>{@code SNOWFLAKE_DATABASE}, {@code SNOWFLAKE_SCHEMA}, {@code SNOWFLAKE_TABLE}
+ * </ul>
+ *
+ * <p>The table must exist with columns {@code ID NUMBER, NAME VARCHAR, ATTRS VARIANT}. Run with
+ * {@code mvn verify}.
+ */
+class SnowflakeSinkIT {
+
+  private static final int PARALLELISM = 2;
+  private static final long RECORDS = 10_000;
+
+  @RegisterExtension
+  static final MiniClusterExtension MINI_CLUSTER =
+      new MiniClusterExtension(
+          new MiniClusterResourceConfiguration.Builder()
+              .setNumberTaskManagers(1)
+              .setNumberSlotsPerTaskManager(PARALLELISM)
+              .build());
+
+  private static String env(String name) {
+    String v = System.getenv(name);
+    return v == null || v.isEmpty() ? null : v;
+  }
+
+  @Test
+  void streamsRowsAndCommitsThem() throws Exception {
+    assumeTrue(env("SNOWFLAKE_URL") != null, "SNOWFLAKE_URL not set; skipping real-service test");
+    String key =
+        new String(
+            Files.readAllBytes(Paths.get(env("SNOWFLAKE_PRIVATE_KEY_FILE"))),
+            StandardCharsets.UTF_8);
+    String appId = "it-" + System.currentTimeMillis();
+
+    SnowflakeSink<Long> sink =
+        SnowflakeSink.<Long>builder()
+            .url(env("SNOWFLAKE_URL"))
+            .user(env("SNOWFLAKE_USER"))
+            .role(env("SNOWFLAKE_ROLE"))
+            .privateKey(key)
+            .keyPassphrase(env("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"))
+            .database(env("SNOWFLAKE_DATABASE"))
+            .schema(env("SNOWFLAKE_SCHEMA"))
+            .table(env("SNOWFLAKE_TABLE"))
+            .serializationSchema(
+                (id, ctx) -> {
+                  Map<String, Object> row = new HashMap<>();
+                  row.put("id", id);
+                  row.put("name", "row-" + id);
+                  row.put("attrs", Collections.singletonMap("app", ctx.getAppId()));
+                  return row;
+                })
+            .build(appId);
+
+    StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+    env.setParallelism(PARALLELISM);
+    env.enableCheckpointing(1_000);
+    env.fromSequence(1, RECORDS).sinkTo(sink).name("snowflake");
+    env.execute("snowflake-it");
+
+    // Read back what each channel committed, through a fresh client.
+    ConnectionConfig connection =
+        new ConnectionConfig(
+            env("SNOWFLAKE_URL"),
+            env("SNOWFLAKE_USER"),
+            env("SNOWFLAKE_ROLE"),
+            key,
+            env("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"));
+    ChannelTarget target =
+        new ChannelTarget(
+            env("SNOWFLAKE_DATABASE"), env("SNOWFLAKE_SCHEMA"), env("SNOWFLAKE_TABLE"), null);
+    List<String> channels = new ArrayList<>();
+    for (int i = 0; i < PARALLELISM; i++) {
+      channels.add(SnowflakeSinkWriter.channelName(appId, i));
+    }
+    try (SnowflakeStreamingIngestClient client =
+        SdkIngestClientFactory.INSTANCE.create(
+            appId + "-verify",
+            target,
+            connection.toClientProperties("snowflake-streaming-flink-it"),
+            Collections.emptyMap())) {
+      Map<String, String> tokens = client.getLatestCommittedOffsetTokens(channels);
+      long committed =
+          tokens.values().stream().mapToLong(t -> t == null ? 0 : Long.parseLong(t)).sum();
+      assertThat(committed).as("committed offsets %s", tokens).isEqualTo(RECORDS);
+    }
+    System.out.println(
+        "Verify in Snowflake: SELECT COUNT(*) FROM "
+            + target.getDatabase()
+            + "."
+            + target.getSchema()
+            + "."
+            + target.getTable()
+            + " WHERE ATTRS:app::STRING = '"
+            + appId
+            + "';  -- expect "
+            + RECORDS);
+  }
+}

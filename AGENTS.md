@@ -1,0 +1,75 @@
+# AGENTS.md
+
+Guidance for AI coding agents and contributors working in this repository.
+
+## What this is
+
+Sinks that stream data into Snowflake through Snowpipe Streaming, high-performance architecture,
+using the `com.snowflake:snowpipe-streaming` Java SDK. Today there is one module, an Apache Flink
+sink. Spark and Beam sinks may follow and should reuse the same core.
+
+## Layout
+
+```
+pom.xml                          parent POM: com.snowflake.labs:snowflake-streaming-connectors-parent
+snowflake-streaming-flink/       Flink module (directory name = artifactId)
+  src/main/java/com/snowflake/labs/streaming/
+    core/                        engine-agnostic: client pool, channel writer, connection config
+    flink/                       Flink Sink, builder and writer
+    flink/context/               SnowflakeSinkContext
+    flink/serialization/         SnowflakeRowSerializationSchema
+  src/test/java/.../core/testing/  in-memory fakes of the SDK client and channel
+```
+
+## Build and test
+
+```bash
+mvn clean verify
+```
+
+- Always build with `clean`. IDE builds that write into `target/` can leave stale classes that
+  cause misleading compile or JUnit errors.
+- Unit tests and `SnowflakeSinkMiniClusterTest` run against fakes and need no credentials.
+- `SnowflakeSinkIT` runs against a real account only when the `SNOWFLAKE_*` variables listed in
+  the README are set. Otherwise it's skipped. Never commit credentials, keys or `profile.json`.
+
+## Design rules
+
+- **`core` has no Flink imports.** It moves into its own `snowflake-streaming-core` module when a
+  second engine arrives. Engine modules adapt it; they don't reimplement client or channel logic.
+- **One SDK client per pipe per JVM.** It's shared through `IngestClientPool`, with one channel
+  per parallel writer. Don't create a client per writer: each client owns native buffers.
+- **Offset tokens are a per-channel sequence**, resumed from the channel's last committed token.
+  Checkpoint and commit hooks call `ChannelWriter.flushAndAwaitCommit`.
+- **On SDK errors, fail the task.** Don't reopen a channel in place: that discards rows the SDK
+  buffered but didn't commit. The engine's checkpoint replay recovers them.
+- **The public API keeps the DeltaStream user experience.** Class names and builder methods match
+  `deltastreaminc/flink-connector-snowflake`, so users migrate by changing imports. Keep that
+  compatibility when you extend the API. Don't copy code from that project.
+- **Naming.**
+  - Packages: `com.snowflake.labs.streaming.<engine>`.
+  - Artifacts and directories: `snowflake-streaming-<engine>`, with a Scala suffix where the
+    engine needs one, such as `snowflake-streaming-spark_2.13`.
+  - Don't put "snowpipe" in package or artifact names.
+- **Java 11 source level** in shared code, which is the SDK's minimum. An engine module may raise
+  it.
+
+## SDK facts verified against 1.8.1
+
+- **Client builders.** `SnowflakeStreamingIngestClientFactory.tableBuilder(client, db, schema,
+  table)` targets the table's default pipe, `<TABLE>-STREAMING`. `builder(...)` takes a pipe name.
+- **Client properties.**
+  - `account`, `host`, `user`, `role` and `application`.
+  - `private_key`: base64 PKCS#8 DER, with no PEM headers.
+  - `private_key_passphrase`, for encrypted keys.
+- **Channel calls.** `channel.waitForCommit(Predicate<String>, Duration)` waits for a committed
+  offset token. `ChannelStatus.getRowsErrorCount()` reports rows the server rejected.
+- **Errors.** `SFException.getErrorCodeName()` returns names like `InvalidChannelError`, not the
+  enum constant names.
+
+## Change checklist
+
+1. `mvn clean verify` passes.
+2. New behaviour has a test. Prefer the fakes in `core/testing`. Add to `SnowflakeSinkIT` when
+   the behaviour depends on the real service.
+3. Update the README when user-visible behaviour, configuration or limitations change.

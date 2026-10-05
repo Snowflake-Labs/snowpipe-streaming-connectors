@@ -1,0 +1,147 @@
+package com.snowflake.labs.streaming.core.testing;
+
+import com.snowflake.ingest.streaming.ChannelStatus;
+import com.snowflake.ingest.streaming.ErrorCode;
+import com.snowflake.ingest.streaming.SFException;
+import com.snowflake.ingest.streaming.SnowflakeStreamingIngestChannel;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Predicate;
+
+/**
+ * Fake channel. Appended rows are buffered until {@link #initiateFlush()}, which commits them to
+ * {@link FakeSnowflake} unless commits are held.
+ */
+public final class FakeChannel implements SnowflakeStreamingIngestChannel {
+
+  private final FakeIngestClient client;
+  private final String name;
+  private final FakeSnowflake.ChannelState state;
+  private final List<Map<String, Object>> buffered = new ArrayList<>();
+  private String bufferedToken;
+  private volatile boolean closed;
+
+  FakeChannel(FakeIngestClient client, String name) {
+    this.client = client;
+    this.name = name;
+    this.state = FakeSnowflake.channel(name);
+  }
+
+  @Override
+  public synchronized void appendRow(Map<String, Object> row, String offsetToken) {
+    checkOpen();
+    if (client.failAppends) {
+      throw new SFException(ErrorCode.INVALID_CHANNEL_ERROR, "fake append failure");
+    }
+    buffered.add(new HashMap<>(row));
+    bufferedToken = offsetToken;
+  }
+
+  @Override
+  public synchronized void appendRows(
+      Iterable<Map<String, Object>> rows, String startOffsetToken, String endOffsetToken) {
+    checkOpen();
+    rows.forEach(r -> buffered.add(new HashMap<>(r)));
+    bufferedToken = endOffsetToken;
+  }
+
+  @Override
+  public synchronized void initiateFlush() {
+    checkOpen();
+    if (!client.holdCommits) {
+      state.commit(new ArrayList<>(buffered), bufferedToken);
+      buffered.clear();
+    }
+  }
+
+  @Override
+  public CompletableFuture<Void> waitForCommit(Predicate<String> predicate, Duration timeout) {
+    if (predicate.test(state.committedToken())) {
+      return CompletableFuture.completedFuture(null);
+    }
+    CompletableFuture<Void> f = new CompletableFuture<>();
+    f.completeExceptionally(new TimeoutException("fake commit did not arrive"));
+    return f;
+  }
+
+  @Override
+  public CompletableFuture<Void> waitForFlush(Duration timeout) {
+    initiateFlush();
+    return CompletableFuture.completedFuture(null);
+  }
+
+  @Override
+  public String getLatestCommittedOffsetToken() {
+    return state.committedToken();
+  }
+
+  @Override
+  public ChannelStatus getChannelStatus() {
+    return state.status(getDBName(), getSchemaName(), getPipeName());
+  }
+
+  @Override
+  public synchronized void close() {
+    closed = true;
+  }
+
+  @Override
+  public synchronized void close(boolean waitForFlush, Duration timeout) {
+    if (waitForFlush) {
+      initiateFlush();
+    }
+    // Rows still buffered are lost, as with the real SDK when not waiting for flush.
+    buffered.clear();
+    closed = true;
+  }
+
+  public synchronized int bufferedRowCount() {
+    return buffered.size();
+  }
+
+  @Override
+  public boolean isClosed() {
+    return closed;
+  }
+
+  @Override
+  public String getChannelName() {
+    return name;
+  }
+
+  @Override
+  public String getDBName() {
+    return client.getDBName();
+  }
+
+  @Override
+  public String getSchemaName() {
+    return client.getSchemaName();
+  }
+
+  @Override
+  public String getPipeName() {
+    return client.getPipeName();
+  }
+
+  @Override
+  public String getFullyQualifiedPipeName() {
+    return getDBName() + "." + getSchemaName() + "." + getPipeName();
+  }
+
+  @Override
+  public String getFullyQualifiedChannelName() {
+    return getFullyQualifiedPipeName() + "." + name;
+  }
+
+  private void checkOpen() {
+    if (closed) {
+      throw new SFException(ErrorCode.CLOSED_CHANNEL_ERROR, "channel " + name + " is closed");
+    }
+  }
+}

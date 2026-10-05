@@ -1,0 +1,44 @@
+package com.snowflake.labs.streaming.core.testing;
+
+import com.snowflake.ingest.streaming.SnowflakeStreamingIngestClient;
+import com.snowflake.labs.streaming.core.ChannelTarget;
+import com.snowflake.labs.streaming.core.IngestClientFactory;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/** Serializable factory for {@link FakeIngestClient}; records every client it creates. */
+public enum FakeIngestClientFactory implements IngestClientFactory {
+  INSTANCE;
+
+  private static final List<FakeIngestClient> CREATED = new CopyOnWriteArrayList<>();
+
+  public static List<FakeIngestClient> created() {
+    return CREATED;
+  }
+
+  public static void reset() {
+    CREATED.clear();
+    FakeSnowflake.reset();
+  }
+
+  @Override
+  public SnowflakeStreamingIngestClient create(
+      String clientName,
+      ChannelTarget target,
+      Properties clientProperties,
+      Map<String, Object> parameterOverrides) {
+    String pipe = target.usesDefaultPipe() ? target.getTable() + "-STREAMING" : target.getPipe();
+    FakeIngestClient client =
+        new FakeIngestClient(
+            clientName,
+            target.getDatabase(),
+            target.getSchema(),
+            pipe,
+            clientProperties,
+            parameterOverrides);
+    CREATED.add(client);
+    return client;
+  }
+}

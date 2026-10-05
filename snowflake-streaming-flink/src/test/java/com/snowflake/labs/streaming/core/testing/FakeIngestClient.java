@@ -1,0 +1,150 @@
+package com.snowflake.labs.streaming.core.testing;
+
+import com.snowflake.ingest.streaming.ChannelStatusBatch;
+import com.snowflake.ingest.streaming.OpenChannelResult;
+import com.snowflake.ingest.streaming.SnowflakeStreamingIngestClient;
+import com.snowflake.ingest.streaming.SnowflakeStreamingIngestElasticChannel;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+
+/** Fake SDK client backed by {@link FakeSnowflake}. */
+public final class FakeIngestClient implements SnowflakeStreamingIngestClient {
+
+  private final String name;
+  private final String database;
+  private final String schema;
+  private final String pipe;
+  private final Properties properties;
+  private final Map<String, Object> parameterOverrides;
+  private final Map<String, FakeChannel> channels = new ConcurrentHashMap<>();
+  private volatile boolean closed;
+
+  /** When set, flushes buffer rows without committing them. */
+  public volatile boolean holdCommits;
+
+  /** When set, appends throw an SDK error. */
+  public volatile boolean failAppends;
+
+  public FakeIngestClient(
+      String name,
+      String database,
+      String schema,
+      String pipe,
+      Properties properties,
+      Map<String, Object> parameterOverrides) {
+    this.name = name;
+    this.database = database;
+    this.schema = schema;
+    this.pipe = pipe;
+    this.properties = properties;
+    this.parameterOverrides = new HashMap<>(parameterOverrides);
+  }
+
+  public Properties properties() {
+    return properties;
+  }
+
+  public Map<String, Object> parameterOverrides() {
+    return parameterOverrides;
+  }
+
+  public FakeChannel channel(String channelName) {
+    return channels.get(channelName);
+  }
+
+  @Override
+  public OpenChannelResult openChannel(String channelName) {
+    return openChannel(channelName, null);
+  }
+
+  @Override
+  public OpenChannelResult openChannel(String channelName, String offsetToken) {
+    FakeSnowflake.ChannelState state = FakeSnowflake.channel(channelName);
+    if (offsetToken != null) {
+      state.setCommittedToken(offsetToken);
+    }
+    FakeChannel channel = new FakeChannel(this, channelName);
+    channels.put(channelName, channel);
+    return new OpenChannelResult(channel, state.status(database, schema, pipe));
+  }
+
+  @Override
+  public void close() {
+    closed = true;
+  }
+
+  @Override
+  public CompletableFuture<Void> close(boolean waitForFlush, Duration timeout) {
+    closed = true;
+    return CompletableFuture.completedFuture(null);
+  }
+
+  @Override
+  public void initiateFlush() {
+    channels.values().forEach(FakeChannel::initiateFlush);
+  }
+
+  @Override
+  public void dropChannel(String channelName) {
+    channels.remove(channelName);
+  }
+
+  @Override
+  public Map<String, String> getLatestCommittedOffsetTokens(List<String> channelNames) {
+    Map<String, String> tokens = new HashMap<>();
+    for (String channelName : channelNames) {
+      tokens.put(channelName, FakeSnowflake.channel(channelName).committedToken());
+    }
+    return tokens;
+  }
+
+  @Override
+  public ChannelStatusBatch getChannelStatus(List<String> channelNames) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
+  public boolean isClosed() {
+    return closed;
+  }
+
+  @Override
+  public CompletableFuture<Void> waitForFlush(Duration timeout) {
+    initiateFlush();
+    return CompletableFuture.completedFuture(null);
+  }
+
+  @Override
+  public String getDBName() {
+    return database;
+  }
+
+  @Override
+  public String getSchemaName() {
+    return schema;
+  }
+
+  @Override
+  public String getPipeName() {
+    return pipe;
+  }
+
+  @Override
+  public String getClientName() {
+    return name;
+  }
+
+  @Override
+  public SnowflakeStreamingIngestElasticChannel getElasticChannel() {
+    throw new UnsupportedOperationException();
+  }
+
+  public void markClosed() {
+    closed = true;
+  }
+}

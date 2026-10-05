@@ -1,0 +1,129 @@
+package com.snowflake.labs.streaming.core;
+
+import com.snowflake.ingest.streaming.SnowflakeStreamingIngestClient;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Shares one SDK client per {@link ClientSpec} within a JVM.
+ *
+ * <p>Each HP client owns native buffers and threads, so one client per writer multiplies memory
+ * use by the writer parallelism on every worker. Writers instead lease a shared client and open
+ * their own channel on it. The last lease to be released closes the client.
+ */
+public final class IngestClientPool {
+  private static final Logger LOG = LoggerFactory.getLogger(IngestClientPool.class);
+
+  private static final IngestClientPool SHARED = new IngestClientPool(Duration.ofSeconds(60));
+
+  private final Map<ClientSpec, Entry> entries = new HashMap<>();
+  private final Duration closeTimeout;
+
+  IngestClientPool(Duration closeTimeout) {
+    this.closeTimeout = closeTimeout;
+  }
+
+  public static IngestClientPool shared() {
+    return SHARED;
+  }
+
+  /** Leases a client for {@code spec}, creating one if none is open. */
+  public synchronized Lease acquire(ClientSpec spec, String clientNamePrefix) {
+    Entry entry = entries.get(spec);
+    if (entry != null && entry.client.isClosed()) {
+      LOG.warn("Shared Snowpipe Streaming client {} is closed; replacing it", entry.clientName);
+      entries.remove(spec);
+      entry = null;
+    }
+    if (entry == null) {
+      String clientName = clientNamePrefix + "-" + UUID.randomUUID().toString().substring(0, 8);
+      SnowflakeStreamingIngestClient client =
+          spec.getFactory()
+              .create(
+                  clientName,
+                  spec.getTarget(),
+                  spec.clientProperties(),
+                  spec.sdkParameterOverrides());
+      entry = new Entry(clientName, client);
+      entries.put(spec, entry);
+      LOG.info("Opened Snowpipe Streaming client {} for {}", clientName, spec.getTarget());
+    }
+    entry.leases++;
+    return new Lease(this, spec, entry.client);
+  }
+
+  synchronized int leaseCount(ClientSpec spec) {
+    Entry entry = entries.get(spec);
+    return entry == null ? 0 : entry.leases;
+  }
+
+  private void release(ClientSpec spec, SnowflakeStreamingIngestClient client) {
+    Entry toClose;
+    synchronized (this) {
+      Entry entry = entries.get(spec);
+      if (entry == null || entry.client != client) {
+        // The client was replaced after this lease was taken; the lease no longer counts.
+        return;
+      }
+      if (--entry.leases > 0) {
+        return;
+      }
+      entries.remove(spec);
+      toClose = entry;
+    }
+    LOG.info("Closing Snowpipe Streaming client {}", toClose.clientName);
+    try {
+      toClose
+          .client
+          .close(true, closeTimeout)
+          .get(closeTimeout.toMillis() + 5_000, TimeUnit.MILLISECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      LOG.warn("Interrupted while closing client {}", toClose.clientName);
+    } catch (Exception e) {
+      LOG.warn("Client {} did not close cleanly", toClose.clientName, e);
+    }
+  }
+
+  private static final class Entry {
+    final String clientName;
+    final SnowflakeStreamingIngestClient client;
+    int leases;
+
+    Entry(String clientName, SnowflakeStreamingIngestClient client) {
+      this.clientName = clientName;
+      this.client = client;
+    }
+  }
+
+  /** A held reference to a shared client. Release it exactly once. */
+  public static final class Lease implements AutoCloseable {
+    private final IngestClientPool pool;
+    private final ClientSpec spec;
+    private final SnowflakeStreamingIngestClient client;
+    private boolean released;
+
+    private Lease(IngestClientPool pool, ClientSpec spec, SnowflakeStreamingIngestClient client) {
+      this.pool = pool;
+      this.spec = spec;
+      this.client = client;
+    }
+
+    public SnowflakeStreamingIngestClient client() {
+      return client;
+    }
+
+    @Override
+    public void close() {
+      if (!released) {
+        released = true;
+        pool.release(spec, client);
+      }
+    }
+  }
+}
