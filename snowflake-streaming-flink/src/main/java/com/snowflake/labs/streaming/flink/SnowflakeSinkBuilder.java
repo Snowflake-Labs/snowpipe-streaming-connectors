@@ -2,7 +2,6 @@ package com.snowflake.labs.streaming.flink;
 
 import com.snowflake.labs.streaming.core.ChannelTarget;
 import com.snowflake.labs.streaming.core.ClientSpec;
-import com.snowflake.labs.streaming.core.ConnectionConfig;
 import com.snowflake.labs.streaming.core.ElasticWriter;
 import com.snowflake.labs.streaming.core.IngestClientFactory;
 import com.snowflake.labs.streaming.core.SdkIngestClientFactory;
@@ -53,6 +52,7 @@ public final class SnowflakeSinkBuilder<IN> {
   private SourcePositionExtractor<IN> sourcePositionExtractor;
   private Duration commitTimeout;
   private final Map<String, String> parameterOverrides = new LinkedHashMap<>();
+  private final Map<String, String> clientProperties = new LinkedHashMap<>();
   private SnowflakeRowSerializationSchema<IN> serializationSchema;
   private IngestClientFactory ingestClientFactory = SdkIngestClientFactory.INSTANCE;
 
@@ -145,9 +145,17 @@ public final class SnowflakeSinkBuilder<IN> {
     return this;
   }
 
-  /** Passes a tuning parameter to the Snowpipe Streaming SDK client. */
+  /** Passes a property to SDK setProperties; overrides the connection's property of the same name. */
+  public SnowflakeSinkBuilder<IN> clientProperty(String key, String value) {
+    this.clientProperties.put(Objects.requireNonNull(key, "key"),
+        Objects.requireNonNull(value, "value"));
+    return this;
+  }
+
+  /** Passes a parameter to SDK setParameterOverrides, separately from client properties. */
   public SnowflakeSinkBuilder<IN> parameterOverride(String key, String value) {
-    this.parameterOverrides.put(Objects.requireNonNull(key, "key"), value);
+    this.parameterOverrides.put(Objects.requireNonNull(key, "key"),
+        Objects.requireNonNull(value, "value"));
     return this;
   }
 
@@ -191,7 +199,8 @@ public final class SnowflakeSinkBuilder<IN> {
         : SnowflakeConnection.keyPair(url, user, role, privateKey, keyPassphrase);
     ChannelTarget target = new ChannelTarget(database, schema, table, pipe);
     ClientSpec spec =
-        new ClientSpec(resolvedConnection, target, parameterOverrides, APPLICATION, ingestClientFactory);
+        new ClientSpec(resolvedConnection, target, clientProperties, parameterOverrides,
+            APPLICATION, ingestClientFactory);
     DeliveryGuarantee guarantee = sourcePositionExtractor == null
         ? deliveryGuarantee : DeliveryGuarantee.EXACTLY_ONCE;
     Duration timeout = commitTimeout != null ? commitTimeout

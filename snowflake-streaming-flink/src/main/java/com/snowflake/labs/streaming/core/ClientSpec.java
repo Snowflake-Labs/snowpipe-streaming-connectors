@@ -14,6 +14,7 @@ public final class ClientSpec implements Serializable {
   private final SnowflakeConnection connection;
   private final ChannelTarget target;
   private final LinkedHashMap<String, String> parameterOverrides;
+  private final LinkedHashMap<String, String> clientProperties;
   private final String application;
   private final IngestClientFactory factory;
 
@@ -32,9 +33,20 @@ public final class ClientSpec implements Serializable {
       Map<String, String> parameterOverrides,
       String application,
       IngestClientFactory factory) {
+    this(connection, target, Collections.emptyMap(), parameterOverrides, application, factory);
+  }
+
+  public ClientSpec(
+      SnowflakeConnection connection,
+      ChannelTarget target,
+      Map<String, String> clientProperties,
+      Map<String, String> parameterOverrides,
+      String application,
+      IngestClientFactory factory) {
     this.connection = Objects.requireNonNull(connection, "connection");
     this.target = Objects.requireNonNull(target, "target");
     this.parameterOverrides = new LinkedHashMap<>(parameterOverrides);
+    this.clientProperties = new LinkedHashMap<>(clientProperties);
     this.application = Objects.requireNonNull(application, "application");
     this.factory = Objects.requireNonNull(factory, "factory");
   }
@@ -52,7 +64,13 @@ public final class ClientSpec implements Serializable {
   }
 
   Properties clientProperties() {
-    return connection.toClientProperties(application);
+    Properties properties = connection.toClientProperties(application);
+    properties.putAll(clientProperties);
+    return properties;
+  }
+
+  public Map<String, String> getClientProperties() {
+    return Collections.unmodifiableMap(clientProperties);
   }
 
   ClientBuilderCustomizer customizer() {
@@ -76,13 +94,14 @@ public final class ClientSpec implements Serializable {
     return connection.equals(that.connection)
         && target.equals(that.target)
         && parameterOverrides.equals(that.parameterOverrides)
+        && clientProperties.equals(that.clientProperties)
         && application.equals(that.application)
         && factory.equals(that.factory);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(connection, target, parameterOverrides, application, factory);
+    return Objects.hash(connection, target, clientProperties, parameterOverrides, application, factory);
   }
 
   @Override

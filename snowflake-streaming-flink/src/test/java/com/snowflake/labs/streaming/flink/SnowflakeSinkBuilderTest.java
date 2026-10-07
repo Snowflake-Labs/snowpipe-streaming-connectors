@@ -44,10 +44,13 @@ class SnowflakeSinkBuilderTest {
     SnowflakeSink<Long> sink =
         validBuilder()
             .pipe("\"events_pipe\"")
-            .parameterOverride("max_append_bytes_to_buffer", "1048576")
+            .clientProperty("max_append_bytes_to_buffer", "1048576")
+            .parameterOverride("max_client_lag_seconds", "1")
             .build("job");
     assertThat(sink.getClientSpec().getTarget().getPipe()).isEqualTo("\"events_pipe\"");
     assertThat(sink.getClientSpec().getParameterOverrides())
+        .containsOnlyKeys("max_client_lag_seconds");
+    assertThat(sink.getClientSpec().getClientProperties())
         .containsEntry("max_append_bytes_to_buffer", "1048576");
   }
 
