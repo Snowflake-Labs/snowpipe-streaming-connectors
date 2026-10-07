@@ -48,7 +48,8 @@ public final class IngestClientPool {
                   clientName,
                   spec.getTarget(),
                   spec.clientProperties(),
-                  spec.sdkParameterOverrides());
+                  spec.sdkParameterOverrides(),
+                  spec.customizer());
       entry = new Entry(clientName, client);
       entries.put(spec, entry);
       LOG.info("Opened Snowpipe Streaming client {} for {}", clientName, spec.getTarget());

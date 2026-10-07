@@ -11,7 +11,7 @@ import java.util.Properties;
 public final class ClientSpec implements Serializable {
   private static final long serialVersionUID = 1L;
 
-  private final ConnectionConfig connection;
+  private final SnowflakeConnection connection;
   private final ChannelTarget target;
   private final LinkedHashMap<String, String> parameterOverrides;
   private final String application;
@@ -19,6 +19,15 @@ public final class ClientSpec implements Serializable {
 
   public ClientSpec(
       ConnectionConfig connection,
+      ChannelTarget target,
+      Map<String, String> parameterOverrides,
+      String application,
+      IngestClientFactory factory) {
+    this(SnowflakeConnection.fromKeyPair(connection), target, parameterOverrides, application, factory);
+  }
+
+  public ClientSpec(
+      SnowflakeConnection connection,
       ChannelTarget target,
       Map<String, String> parameterOverrides,
       String application,
@@ -44,6 +53,10 @@ public final class ClientSpec implements Serializable {
 
   Properties clientProperties() {
     return connection.toClientProperties(application);
+  }
+
+  ClientBuilderCustomizer customizer() {
+    return connection.customizer();
   }
 
   Map<String, Object> sdkParameterOverrides() {
@@ -74,6 +87,6 @@ public final class ClientSpec implements Serializable {
 
   @Override
   public String toString() {
-    return "ClientSpec{" + connection + ", " + target + ", overrides=" + parameterOverrides + "}";
+    return "ClientSpec{" + connection + ", " + target + "}";
   }
 }

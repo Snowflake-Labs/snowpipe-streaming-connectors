@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory;
 import com.snowflake.labs.streaming.core.testing.FakeSnowflake;
+import com.snowflake.labs.streaming.core.SnowflakeConnection;
+import com.snowflake.labs.streaming.core.ClientBuilderCustomizer;
+import com.snowflake.ingest.streaming.SnowflakeStreamingIngestClientFactory;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -41,6 +44,7 @@ class SnowflakeSinkMiniClusterTest {
     FailOnce.FAILED.set(false);
     PartitionRecords.SEEN.clear();
     PartitionRecords.REPLAYED.set(0);
+    WorkerCustomizer.CALLED_THREADS.clear();
   }
 
   private static StreamExecutionEnvironment env() {
@@ -165,6 +169,39 @@ class SnowflakeSinkMiniClusterTest {
     assertThat(committedIds()).hasSize(200);
     assertThat(FakeSnowflake.channels().keySet())
         .containsExactlyInAnyOrder("rescale_p0", "rescale_p1", "rescale_p2");
+  }
+
+  @Test
+  void customizerRunsOnlyOnTaskManagerAfterJobSerialization() throws Exception {
+    SnowflakeSink<Long> sink = SnowflakeSinkBuilderTest.validBuilder().privateKey(null)
+        .connection(SnowflakeConnection.custom("acct.snowflakecomputing.com", "u", "r",
+            new WorkerCustomizer())).build("custom");
+    assertThat(WorkerCustomizer.CALLED_THREADS).isEmpty();
+    StreamExecutionEnvironment env = env();
+    env.fromSequence(1, 100).sinkTo(sink).name("customized-sink");
+    env.execute("worker-side customizer");
+    assertThat(WorkerCustomizer.CALLED_THREADS).hasSize(1)
+        .allSatisfy(thread -> assertThat(thread).contains("customized-sink"));
+    assertThat(FakeSnowflake.totalCommittedRows()).isEqualTo(100);
+  }
+
+  static final class WorkerCustomizer implements ClientBuilderCustomizer {
+    static final Set<String> CALLED_THREADS = ConcurrentHashMap.newKeySet();
+    private transient boolean deserialized;
+    private void readObject(java.io.ObjectInputStream input) throws Exception {
+      input.defaultReadObject();
+      deserialized = true;
+    }
+    @Override
+    public String id() { return "test-worker-provider"; }
+    @Override
+    public void customize(SnowflakeStreamingIngestClientFactory.Builder builder) {
+      if (!deserialized) {
+        throw new AssertionError("Customizer ran before job serialization");
+      }
+      CALLED_THREADS.add(Thread.currentThread().getName());
+      builder.setParameterOverrides(Map.of("test-customizer", "ran"));
+    }
   }
 
   static final class PartitionRecords implements MapFunction<Long, Tuple2<String, Long>> {

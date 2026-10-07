@@ -6,6 +6,7 @@ import com.snowflake.labs.streaming.core.ConnectionConfig;
 import com.snowflake.labs.streaming.core.ElasticWriter;
 import com.snowflake.labs.streaming.core.IngestClientFactory;
 import com.snowflake.labs.streaming.core.SdkIngestClientFactory;
+import com.snowflake.labs.streaming.core.SnowflakeConnection;
 import com.snowflake.labs.streaming.flink.serialization.SnowflakeRowSerializationSchema;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -42,6 +43,7 @@ public final class SnowflakeSinkBuilder<IN> {
   private String role;
   private String privateKey;
   private String keyPassphrase;
+  private SnowflakeConnection connection;
   private String database;
   private String schema;
   private String table;
@@ -82,6 +84,12 @@ public final class SnowflakeSinkBuilder<IN> {
   /** Passphrase for an encrypted private key. */
   public SnowflakeSinkBuilder<IN> keyPassphrase(String keyPassphrase) {
     this.keyPassphrase = keyPassphrase;
+    return this;
+  }
+
+  /** Uses this connection instead of the individual URL, user, role and key settings. */
+  public SnowflakeSinkBuilder<IN> connection(SnowflakeConnection connection) {
+    this.connection = Objects.requireNonNull(connection, "connection");
     return this;
   }
 
@@ -179,10 +187,11 @@ public final class SnowflakeSinkBuilder<IN> {
     if (commitTimeout != null && (commitTimeout.isNegative() || commitTimeout.isZero())) {
       throw new IllegalArgumentException("commitTimeout must be positive");
     }
-    ConnectionConfig connection = new ConnectionConfig(url, user, role, privateKey, keyPassphrase);
+    SnowflakeConnection resolvedConnection = connection != null ? connection
+        : SnowflakeConnection.keyPair(url, user, role, privateKey, keyPassphrase);
     ChannelTarget target = new ChannelTarget(database, schema, table, pipe);
     ClientSpec spec =
-        new ClientSpec(connection, target, parameterOverrides, APPLICATION, ingestClientFactory);
+        new ClientSpec(resolvedConnection, target, parameterOverrides, APPLICATION, ingestClientFactory);
     DeliveryGuarantee guarantee = sourcePositionExtractor == null
         ? deliveryGuarantee : DeliveryGuarantee.EXACTLY_ONCE;
     Duration timeout = commitTimeout != null ? commitTimeout

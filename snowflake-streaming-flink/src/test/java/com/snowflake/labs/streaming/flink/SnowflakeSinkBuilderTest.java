@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory;
 import com.snowflake.labs.streaming.core.testing.TestKeys;
+import com.snowflake.labs.streaming.core.SnowflakeConnection;
 import java.time.Duration;
 import java.util.Collections;
 import org.apache.flink.connector.base.DeliveryGuarantee;
@@ -103,6 +104,15 @@ class SnowflakeSinkBuilderTest {
     assertThatThrownBy(() -> SourcePosition.of("p", -1)).hasMessageContaining("position");
     assertThatThrownBy(() -> SourcePosition.of("p", 1, 100000)).hasMessageContaining("subIndex");
     assertThatThrownBy(() -> SourcePosition.of("p", 1, -1)).hasMessageContaining("subIndex");
+  }
+
+  @Test
+  void connectionReplacesIndividualCredentialSettings() throws Exception {
+    SnowflakeSink<Long> sink = validBuilder().url(null).user(null).privateKey("ignored-invalid-key")
+        .connection(SnowflakeConnection.keyPair("acct.snowflakecomputing.com", "u", null,
+            TestKeys.pkcs8Pem(), null)).build("job");
+    assertThat(InstantiationUtil.clone(sink, getClass().getClassLoader()).getClientSpec())
+        .isEqualTo(sink.getClientSpec());
   }
 
   @Test

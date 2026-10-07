@@ -108,7 +108,7 @@ class SnowflakeSinkIT {
             appId + "-verify",
             target,
             connection.toClientProperties("snowflake-streaming-flink-it"),
-            Collections.emptyMap())) {
+            Collections.emptyMap(), null)) {
       Map<String, String> tokens = client.getLatestCommittedOffsetTokens(channels);
       long committed =
           tokens.values().stream().mapToLong(t -> t == null ? 0 : Long.parseLong(t)).sum();

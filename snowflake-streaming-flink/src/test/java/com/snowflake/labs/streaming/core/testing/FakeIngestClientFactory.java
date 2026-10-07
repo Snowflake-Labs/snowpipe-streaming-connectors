@@ -3,6 +3,8 @@ package com.snowflake.labs.streaming.core.testing;
 import com.snowflake.ingest.streaming.SnowflakeStreamingIngestClient;
 import com.snowflake.labs.streaming.core.ChannelTarget;
 import com.snowflake.labs.streaming.core.IngestClientFactory;
+import com.snowflake.labs.streaming.core.ClientBuilderCustomizer;
+import com.snowflake.labs.streaming.core.SdkIngestClientFactory;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -30,7 +32,10 @@ public enum FakeIngestClientFactory implements IngestClientFactory {
       String clientName,
       ChannelTarget target,
       Properties clientProperties,
-      Map<String, Object> parameterOverrides) {
+      Map<String, Object> parameterOverrides,
+      ClientBuilderCustomizer customizer) {
+    SdkIngestClientFactory.configuredBuilder(
+        clientName, target, clientProperties, parameterOverrides, customizer);
     String pipe = target.usesDefaultPipe() ? target.getTable() + "-STREAMING" : target.getPipe();
     FakeIngestClient client =
         new FakeIngestClient(
