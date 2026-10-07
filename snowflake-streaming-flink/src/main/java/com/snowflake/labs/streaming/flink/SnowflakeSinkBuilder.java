@@ -46,6 +46,8 @@ public final class SnowflakeSinkBuilder<IN> {
   private String table;
   private String pipe;
   private DeliveryGuarantee deliveryGuarantee = DeliveryGuarantee.AT_LEAST_ONCE;
+  private boolean statefulChannels;
+  private SourcePositionExtractor<IN> sourcePositionExtractor;
   private Duration commitTimeout = Duration.ofMinutes(2);
   private final Map<String, String> parameterOverrides = new LinkedHashMap<>();
   private SnowflakeRowSerializationSchema<IN> serializationSchema;
@@ -108,12 +110,23 @@ public final class SnowflakeSinkBuilder<IN> {
   }
 
   /**
-   * {@link DeliveryGuarantee#AT_LEAST_ONCE} (default) waits for Snowflake to commit at every
-   * checkpoint. {@link DeliveryGuarantee#NONE} lets the SDK flush on its own schedule. {@link
-   * DeliveryGuarantee#EXACTLY_ONCE} is not supported yet.
+   * Selects the guarantee. EXACTLY_ONCE requires {@link #exactlyOnce}; NONE cannot be combined
+   * with an extractor. The default is AT_LEAST_ONCE.
    */
   public SnowflakeSinkBuilder<IN> deliveryGuarantee(DeliveryGuarantee deliveryGuarantee) {
     this.deliveryGuarantee = deliveryGuarantee;
+    return this;
+  }
+
+  /** Uses one ordered named channel per subtask instead of the elastic channel. */
+  public SnowflakeSinkBuilder<IN> statefulChannels() {
+    this.statefulChannels = true;
+    return this;
+  }
+
+  /** Enables source-aligned exactly-once delivery, which implies stateful channels. */
+  public SnowflakeSinkBuilder<IN> exactlyOnce(SourcePositionExtractor<IN> extractor) {
+    this.sourcePositionExtractor = Objects.requireNonNull(extractor, "sourcePositionExtractor");
     return this;
   }
 
@@ -155,9 +168,12 @@ public final class SnowflakeSinkBuilder<IN> {
     }
     Objects.requireNonNull(serializationSchema, "serializationSchema must be set");
     Objects.requireNonNull(deliveryGuarantee, "deliveryGuarantee must be set");
-    if (deliveryGuarantee == DeliveryGuarantee.EXACTLY_ONCE) {
+    if (deliveryGuarantee == DeliveryGuarantee.EXACTLY_ONCE && sourcePositionExtractor == null) {
       throw new IllegalArgumentException(
-          "EXACTLY_ONCE is not supported yet; use AT_LEAST_ONCE or NONE");
+          "EXACTLY_ONCE requires exactlyOnce(SourcePositionExtractor)");
+    }
+    if (deliveryGuarantee == DeliveryGuarantee.NONE && sourcePositionExtractor != null) {
+      throw new IllegalArgumentException("exactlyOnce cannot be combined with NONE");
     }
     if (commitTimeout == null || commitTimeout.isNegative() || commitTimeout.isZero()) {
       throw new IllegalArgumentException("commitTimeout must be positive");
@@ -166,6 +182,9 @@ public final class SnowflakeSinkBuilder<IN> {
     ChannelTarget target = new ChannelTarget(database, schema, table, pipe);
     ClientSpec spec =
         new ClientSpec(connection, target, parameterOverrides, APPLICATION, ingestClientFactory);
-    return new SnowflakeSink<>(spec, serializationSchema, deliveryGuarantee, commitTimeout, appId);
+    DeliveryGuarantee guarantee = sourcePositionExtractor == null
+        ? deliveryGuarantee : DeliveryGuarantee.EXACTLY_ONCE;
+    return new SnowflakeSink<>(spec, serializationSchema, guarantee, commitTimeout, appId,
+        statefulChannels || sourcePositionExtractor != null, sourcePositionExtractor);
   }
 }

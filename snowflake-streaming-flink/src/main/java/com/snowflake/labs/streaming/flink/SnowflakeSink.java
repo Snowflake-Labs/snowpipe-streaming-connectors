@@ -33,18 +33,24 @@ public final class SnowflakeSink<IN> implements Sink<IN> {
   private final DeliveryGuarantee deliveryGuarantee;
   private final Duration commitTimeout;
   private final String appId;
+  private final boolean statefulChannels;
+  private final SourcePositionExtractor<IN> sourcePositionExtractor;
 
   SnowflakeSink(
       ClientSpec clientSpec,
       SnowflakeRowSerializationSchema<IN> serializationSchema,
       DeliveryGuarantee deliveryGuarantee,
       Duration commitTimeout,
-      String appId) {
+      String appId,
+      boolean statefulChannels,
+      SourcePositionExtractor<IN> sourcePositionExtractor) {
     this.clientSpec = clientSpec;
     this.serializationSchema = serializationSchema;
     this.deliveryGuarantee = deliveryGuarantee;
     this.commitTimeout = commitTimeout;
     this.appId = appId;
+    this.statefulChannels = statefulChannels;
+    this.sourcePositionExtractor = sourcePositionExtractor;
   }
 
   public static <IN> SnowflakeSinkBuilder<IN> builder() {
@@ -53,6 +59,9 @@ public final class SnowflakeSink<IN> implements Sink<IN> {
 
   @Override
   public SinkWriter<IN> createWriter(WriterInitContext context) throws IOException {
+    if (sourcePositionExtractor != null) {
+      throw new UnsupportedOperationException("Source-aligned writer is not implemented yet");
+    }
     return new SnowflakeSinkWriter<>(
         context,
         IngestClientPool.shared(),
@@ -65,6 +74,14 @@ public final class SnowflakeSink<IN> implements Sink<IN> {
 
   ClientSpec getClientSpec() {
     return clientSpec;
+  }
+
+  boolean usesStatefulChannels() {
+    return statefulChannels;
+  }
+
+  SourcePositionExtractor<IN> getSourcePositionExtractor() {
+    return sourcePositionExtractor;
   }
 
   DeliveryGuarantee getDeliveryGuarantee() {
