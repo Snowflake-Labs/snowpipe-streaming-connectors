@@ -4,12 +4,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory;
 import com.snowflake.labs.streaming.core.testing.FakeSnowflake;
+import com.snowflake.labs.streaming.core.SnowflakeConnection;
+import com.snowflake.labs.streaming.core.ClientBuilderCustomizer;
+import com.snowflake.ingest.streaming.SnowflakeStreamingIngestClientFactory;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.LongStream;
 import org.apache.flink.api.common.functions.MapFunction;
+import org.apache.flink.api.java.tuple.Tuple2;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.runtime.testutils.MiniClusterResourceConfiguration;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
@@ -36,6 +42,9 @@ class SnowflakeSinkMiniClusterTest {
   void reset() {
     FakeIngestClientFactory.reset();
     FailOnce.FAILED.set(false);
+    PartitionRecords.SEEN.clear();
+    PartitionRecords.REPLAYED.set(0);
+    WorkerCustomizer.CALLED_THREADS.clear();
   }
 
   private static StreamExecutionEnvironment env() {
@@ -60,7 +69,7 @@ class SnowflakeSinkMiniClusterTest {
   void writesEveryRecordOnceWithoutFailures() throws Exception {
     StreamExecutionEnvironment env = env();
     env.fromSequence(1, RECORDS)
-        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().build("mc"))
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().statefulChannels().build("mc"))
         .name("snowflake");
     env.execute("happy path");
 
@@ -93,6 +102,133 @@ class SnowflakeSinkMiniClusterTest {
     assertThat(committedIds())
         .containsAll(LongStream.rangeClosed(1, RECORDS).boxed().collect(Collectors.toList()));
     assertThat(FakeSnowflake.totalCommittedRows()).isGreaterThanOrEqualTo(RECORDS);
+    assertThat(FakeSnowflake.channels().keySet()).containsExactly("ELASTIC");
+  }
+
+  @Test
+  void elasticDefaultWritesEveryRecord() throws Exception {
+    StreamExecutionEnvironment env = env();
+    env.fromSequence(1, RECORDS)
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().build("elastic"));
+    env.execute("elastic happy path");
+    assertThat(FakeSnowflake.channels().keySet()).containsExactly("ELASTIC");
+    assertThat(FakeSnowflake.totalCommittedRows()).isEqualTo(RECORDS);
+    assertThat(FakeIngestClientFactory.created()).hasSize(1);
+  }
+
+  @Test
+  void statefulStillRecoversWithoutLoss() throws Exception {
+    StreamExecutionEnvironment env = env();
+    env.fromSequence(1, RECORDS).map(new FailOnce(RECORDS / 2))
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().statefulChannels().build("stateful"));
+    env.execute("stateful failover");
+    assertThat(FailOnce.FAILED.get()).isTrue();
+    assertThat(committedIds())
+        .containsAll(LongStream.rangeClosed(1, RECORDS).boxed().collect(Collectors.toList()));
+  }
+
+  private static SnowflakeSink<Tuple2<String, Long>> exactlyOnceSink(String appId) {
+    return SnowflakeSink.<Tuple2<String, Long>>builder()
+        .url("https://acct.snowflakecomputing.com").user("u")
+        .privateKey(com.snowflake.labs.streaming.core.testing.TestKeys.pkcs8Pem())
+        .database("DB").schema("PUBLIC").table("EVENTS")
+        .serializationSchema((record, ctx) -> Map.of("PARTITION", record.f0, "ID", record.f1))
+        .exactlyOnce(record -> SourcePosition.of(record.f0, record.f1))
+        .ingestClientFactory(FakeIngestClientFactory.INSTANCE).build(appId);
+  }
+
+  @Test
+  void sourceAlignedReplayAfterFailureHasNoDuplicates() throws Exception {
+    FakeIngestClientFactory.autoCommitAppends = true;
+    StreamExecutionEnvironment env = env();
+    // No completed checkpoint before failure: force replay of rows already committed by the SDK.
+    env.enableCheckpointing(60_000);
+    env.fromSequence(1, RECORDS).setParallelism(1)
+        .map(new PartitionRecords(true)).setParallelism(1)
+        .keyBy(record -> record.f0).sinkTo(exactlyOnceSink("exact"));
+    env.execute("exactly once recovery");
+    assertThat(FailOnce.FAILED.get()).isTrue();
+    assertThat(PartitionRecords.REPLAYED.get()).isPositive();
+    assertThat(FakeSnowflake.totalCommittedRows()).isEqualTo(RECORDS);
+    assertThat(committedIds()).hasSize((int) RECORDS);
+    assertThat(FakeSnowflake.channels().keySet())
+        .containsExactlyInAnyOrder("exact_p0", "exact_p1", "exact_p2");
+  }
+
+  @Test
+  void sourceAlignedChannelsSurviveSinkRescaling() throws Exception {
+    for (int parallelism : new int[] {1, 2}) {
+      StreamExecutionEnvironment env = env();
+      env.fromSequence(1, 100L * parallelism).setParallelism(1)
+          .map(new PartitionRecords(false)).setParallelism(1)
+          .keyBy(record -> record.f0).sinkTo(exactlyOnceSink("rescale"))
+          .setParallelism(parallelism);
+      env.execute("rescale to " + parallelism);
+    }
+    assertThat(FakeSnowflake.totalCommittedRows()).isEqualTo(200);
+    assertThat(committedIds()).hasSize(200);
+    assertThat(FakeSnowflake.channels().keySet())
+        .containsExactlyInAnyOrder("rescale_p0", "rescale_p1", "rescale_p2");
+  }
+
+  @Test
+  void customizerRunsOnlyOnTaskManagerAfterJobSerialization() throws Exception {
+    SnowflakeSink<Long> sink = SnowflakeSinkBuilderTest.validBuilder().privateKey(null)
+        .connection(SnowflakeConnection.custom("acct.snowflakecomputing.com", "u", "r",
+            new WorkerCustomizer())).build("custom");
+    assertThat(WorkerCustomizer.CALLED_THREADS).isEmpty();
+    StreamExecutionEnvironment env = env();
+    env.fromSequence(1, 100).sinkTo(sink).name("customized-sink");
+    env.execute("worker-side customizer");
+    assertThat(WorkerCustomizer.CALLED_THREADS).hasSize(1)
+        .allSatisfy(thread -> assertThat(thread).contains("customized-sink"));
+    assertThat(FakeSnowflake.totalCommittedRows()).isEqualTo(100);
+  }
+
+  static final class WorkerCustomizer implements ClientBuilderCustomizer {
+    static final Set<String> CALLED_THREADS = ConcurrentHashMap.newKeySet();
+    private transient boolean deserialized;
+    private void readObject(java.io.ObjectInputStream input) throws Exception {
+      input.defaultReadObject();
+      deserialized = true;
+    }
+    @Override
+    public String id() { return "test-worker-provider"; }
+    @Override
+    public void customize(SnowflakeStreamingIngestClientFactory.Builder builder) {
+      if (!deserialized) {
+        throw new AssertionError("Customizer ran before job serialization");
+      }
+      CALLED_THREADS.add(Thread.currentThread().getName());
+      builder.setParameterOverrides(Map.of("test-customizer", "ran"));
+    }
+  }
+
+  static final class PartitionRecords implements MapFunction<Long, Tuple2<String, Long>> {
+    static final Set<Long> SEEN = ConcurrentHashMap.newKeySet();
+    static final AtomicInteger REPLAYED = new AtomicInteger();
+    private final boolean fail;
+
+    PartitionRecords(boolean fail) { this.fail = fail; }
+
+    @Override
+    public Tuple2<String, Long> map(Long value) throws Exception {
+      if (!SEEN.add(value)) {
+        REPLAYED.incrementAndGet();
+      }
+      if (fail && value == RECORDS / 2 && FailOnce.FAILED.compareAndSet(false, true)) {
+        // Wait for a downstream commit, not just for the upstream source to have emitted rows.
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        while (FakeSnowflake.totalCommittedRows() == 0 && System.nanoTime() < deadline) {
+          Thread.sleep(5);
+        }
+        if (FakeSnowflake.totalCommittedRows() == 0) {
+          throw new AssertionError("No committed rows before injected failure");
+        }
+        throw new RuntimeException("injected failure after source-aligned commits");
+      }
+      return Tuple2.of("p" + (value % 3), value);
+    }
   }
 
   /** Throws once, when it sees {@code failAt}, to force a restart from the last checkpoint. */

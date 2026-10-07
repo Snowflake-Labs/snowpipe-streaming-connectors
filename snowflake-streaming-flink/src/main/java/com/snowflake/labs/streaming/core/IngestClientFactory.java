@@ -13,5 +13,6 @@ public interface IngestClientFactory extends Serializable {
       String clientName,
       ChannelTarget target,
       Properties clientProperties,
-      Map<String, Object> parameterOverrides);
+      Map<String, Object> parameterOverrides,
+      ClientBuilderCustomizer customizer);
 }

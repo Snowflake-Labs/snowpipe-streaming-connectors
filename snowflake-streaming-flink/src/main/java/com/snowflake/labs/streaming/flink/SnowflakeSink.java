@@ -15,10 +15,9 @@ import org.apache.flink.connector.base.DeliveryGuarantee;
  * A Flink sink that writes to a Snowflake table through Snowpipe Streaming (high-performance
  * architecture).
  *
- * <p>Each parallel writer opens one channel, named {@code <appId>_<subtaskIndex>}, on a client
- * shared by all writers for the same pipe in the task manager. With {@link
- * DeliveryGuarantee#AT_LEAST_ONCE} (the default) every checkpoint waits until Snowflake has
- * committed the rows written before it.
+ * <p>The default elastic mode waits for durable acknowledgements at checkpoints. Stateful mode
+ * uses named channels per subtask; exactly-once uses source-partition channels and replayable
+ * source positions. Matching configurations share an SDK client within the task manager.
  *
  * <p>Create instances with {@link #builder()}.
  *
@@ -33,18 +32,24 @@ public final class SnowflakeSink<IN> implements Sink<IN> {
   private final DeliveryGuarantee deliveryGuarantee;
   private final Duration commitTimeout;
   private final String appId;
+  private final boolean statefulChannels;
+  private final SourcePositionExtractor<IN> sourcePositionExtractor;
 
   SnowflakeSink(
       ClientSpec clientSpec,
       SnowflakeRowSerializationSchema<IN> serializationSchema,
       DeliveryGuarantee deliveryGuarantee,
       Duration commitTimeout,
-      String appId) {
+      String appId,
+      boolean statefulChannels,
+      SourcePositionExtractor<IN> sourcePositionExtractor) {
     this.clientSpec = clientSpec;
     this.serializationSchema = serializationSchema;
     this.deliveryGuarantee = deliveryGuarantee;
     this.commitTimeout = commitTimeout;
     this.appId = appId;
+    this.statefulChannels = statefulChannels;
+    this.sourcePositionExtractor = sourcePositionExtractor;
   }
 
   public static <IN> SnowflakeSinkBuilder<IN> builder() {
@@ -60,11 +65,21 @@ public final class SnowflakeSink<IN> implements Sink<IN> {
         serializationSchema,
         deliveryGuarantee,
         commitTimeout,
-        appId);
+        appId,
+        statefulChannels,
+        sourcePositionExtractor);
   }
 
   ClientSpec getClientSpec() {
     return clientSpec;
+  }
+
+  boolean usesStatefulChannels() {
+    return statefulChannels;
+  }
+
+  SourcePositionExtractor<IN> getSourcePositionExtractor() {
+    return sourcePositionExtractor;
   }
 
   DeliveryGuarantee getDeliveryGuarantee() {

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory;
 import com.snowflake.labs.streaming.core.testing.TestKeys;
+import com.snowflake.labs.streaming.core.SnowflakeConnection;
 import java.time.Duration;
 import java.util.Collections;
 import org.apache.flink.connector.base.DeliveryGuarantee;
@@ -30,9 +31,12 @@ class SnowflakeSinkBuilderTest {
   void defaults() {
     SnowflakeSink<Long> sink = validBuilder().build("job-1");
     assertThat(sink.getDeliveryGuarantee()).isEqualTo(DeliveryGuarantee.AT_LEAST_ONCE);
-    assertThat(sink.getCommitTimeout()).isEqualTo(Duration.ofMinutes(2));
+    assertThat(sink.getCommitTimeout()).isEqualTo(Duration.ofMinutes(10));
+    assertThat(validBuilder().statefulChannels().build("job").getCommitTimeout())
+        .isEqualTo(Duration.ofMinutes(2));
     assertThat(sink.getClientSpec().getTarget().usesDefaultPipe()).isTrue();
     assertThat(sink.getAppId()).isEqualTo("job-1");
+    assertThat(sink.usesStatefulChannels()).isFalse();
   }
 
   @Test
@@ -40,10 +44,13 @@ class SnowflakeSinkBuilderTest {
     SnowflakeSink<Long> sink =
         validBuilder()
             .pipe("\"events_pipe\"")
-            .parameterOverride("max_append_bytes_to_buffer", "1048576")
+            .clientProperty("max_append_bytes_to_buffer", "1048576")
+            .parameterOverride("max_client_lag_seconds", "1")
             .build("job");
     assertThat(sink.getClientSpec().getTarget().getPipe()).isEqualTo("\"events_pipe\"");
     assertThat(sink.getClientSpec().getParameterOverrides())
+        .containsOnlyKeys("max_client_lag_seconds");
+    assertThat(sink.getClientSpec().getClientProperties())
         .containsEntry("max_append_bytes_to_buffer", "1048576");
   }
 
@@ -56,10 +63,59 @@ class SnowflakeSinkBuilderTest {
   }
 
   @Test
-  void rejectsExactlyOnce() {
+  void rejectsExactlyOnceWithoutExtractor() {
     assertThatThrownBy(
             () -> validBuilder().deliveryGuarantee(DeliveryGuarantee.EXACTLY_ONCE).build("job"))
         .hasMessageContaining("EXACTLY_ONCE");
+  }
+
+  @Test
+  void exactlyOnceImpliesStatefulAndSurvivesSerialization() throws Exception {
+    SnowflakeSink<Long> sink = validBuilder().exactlyOnce(v -> SourcePosition.of("p0", v))
+        .statefulChannels().build("job");
+    SnowflakeSink<Long> copy = InstantiationUtil.clone(sink, getClass().getClassLoader());
+    assertThat(copy.getDeliveryGuarantee()).isEqualTo(DeliveryGuarantee.EXACTLY_ONCE);
+    assertThat(copy.usesStatefulChannels()).isTrue();
+    assertThat(copy.getSourcePositionExtractor().extract(42L).toToken())
+        .isEqualTo("0000000000000000042:00000");
+  }
+
+  @Test
+  void rejectsNoneWithExactlyOnceInEitherOrder() {
+    assertThatThrownBy(() -> validBuilder().deliveryGuarantee(DeliveryGuarantee.NONE)
+        .exactlyOnce(v -> SourcePosition.of("p0", v)).build("job"))
+        .hasMessageContaining("NONE");
+    assertThatThrownBy(() -> validBuilder().exactlyOnce(v -> SourcePosition.of("p0", v))
+        .deliveryGuarantee(DeliveryGuarantee.NONE).build("job")).hasMessageContaining("NONE");
+  }
+
+  @Test
+  void statefulKeepsAtLeastOnceAndRequiresCredentials() {
+    assertThat(validBuilder().statefulChannels().build("job").getDeliveryGuarantee())
+        .isEqualTo(DeliveryGuarantee.AT_LEAST_ONCE);
+    assertThatThrownBy(() -> validBuilder().privateKey(null).build("job"))
+        .hasMessageContaining("privateKey");
+  }
+
+  @Test
+  void validatesAndFormatsSourcePositions() {
+    assertThat(SourcePosition.of("p", Long.MAX_VALUE, 99999).toToken())
+        .isEqualTo("9223372036854775807:99999");
+    assertThat(SourcePosition.of("p", 9, 1).toToken())
+        .isLessThan(SourcePosition.of("p", 10).toToken());
+    assertThatThrownBy(() -> SourcePosition.of("", 1)).hasMessageContaining("partitionKey");
+    assertThatThrownBy(() -> SourcePosition.of("p", -1)).hasMessageContaining("position");
+    assertThatThrownBy(() -> SourcePosition.of("p", 1, 100000)).hasMessageContaining("subIndex");
+    assertThatThrownBy(() -> SourcePosition.of("p", 1, -1)).hasMessageContaining("subIndex");
+  }
+
+  @Test
+  void connectionReplacesIndividualCredentialSettings() throws Exception {
+    SnowflakeSink<Long> sink = validBuilder().url(null).user(null).privateKey("ignored-invalid-key")
+        .connection(SnowflakeConnection.keyPair("acct.snowflakecomputing.com", "u", null,
+            TestKeys.pkcs8Pem(), null)).build("job");
+    assertThat(InstantiationUtil.clone(sink, getClass().getClassLoader()).getClientSpec())
+        .isEqualTo(sink.getClientSpec());
   }
 
   @Test

@@ -2,7 +2,9 @@ package com.snowflake.labs.streaming.flink;
 
 import com.snowflake.labs.streaming.core.ChannelWriter;
 import com.snowflake.labs.streaming.core.ClientSpec;
+import com.snowflake.labs.streaming.core.ElasticWriter;
 import com.snowflake.labs.streaming.core.IngestClientPool;
+import com.snowflake.labs.streaming.core.SourceAlignedWriter;
 import com.snowflake.labs.streaming.flink.context.DefaultSnowflakeSinkContext;
 import com.snowflake.labs.streaming.flink.context.SnowflakeSinkContext;
 import com.snowflake.labs.streaming.flink.serialization.SnowflakeRowSerializationSchema;
@@ -16,7 +18,7 @@ import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.metrics.Counter;
 import org.apache.flink.util.FlinkRuntimeException;
 
-/** Writes one subtask's records to its own Snowpipe Streaming channel. */
+/** Adapts a Flink subtask to elastic, subtask-sequence or source-aligned channel writers. */
 @Internal
 final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
 
@@ -25,6 +27,9 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
   private final DeliveryGuarantee deliveryGuarantee;
   private final Duration commitTimeout;
   private final ChannelWriter channel;
+  private final ElasticWriter elastic;
+  private final SourceAlignedWriter sourceAligned;
+  private final SourcePositionExtractor<IN> sourcePositionExtractor;
   private final Counter numRecordsSend;
   private final Counter numRecordsSendErrors;
 
@@ -35,11 +40,14 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
       SnowflakeRowSerializationSchema<IN> serializationSchema,
       DeliveryGuarantee deliveryGuarantee,
       Duration commitTimeout,
-      String appId)
+      String appId,
+      boolean statefulChannels,
+      SourcePositionExtractor<IN> sourcePositionExtractor)
       throws IOException {
     this.serializationSchema = serializationSchema;
     this.deliveryGuarantee = deliveryGuarantee;
     this.commitTimeout = commitTimeout;
+    this.sourcePositionExtractor = sourcePositionExtractor;
     this.sinkContext = new DefaultSnowflakeSinkContext(initContext, appId, deliveryGuarantee);
     this.numRecordsSend = initContext.metricGroup().getNumRecordsSendCounter();
     this.numRecordsSendErrors = initContext.metricGroup().getNumRecordsSendErrorsCounter();
@@ -51,7 +59,11 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
     }
 
     String channelName = channelName(appId, initContext.getTaskInfo().getIndexOfThisSubtask());
-    this.channel = ChannelWriter.open(pool, clientSpec, appId, channelName);
+    this.sourceAligned = sourcePositionExtractor == null ? null
+        : new SourceAlignedWriter(pool, clientSpec, appId);
+    this.channel = statefulChannels && sourceAligned == null
+        ? ChannelWriter.open(pool, clientSpec, appId, channelName) : null;
+    this.elastic = statefulChannels ? null : ElasticWriter.open(pool, clientSpec, appId);
   }
 
   static String channelName(String appId, int subtaskIndex) {
@@ -59,13 +71,25 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
   }
 
   @Override
-  public void write(IN element, Context context) throws IOException {
+  public void write(IN element, Context context) throws IOException, InterruptedException {
     Map<String, Object> row = serializationSchema.serialize(element, sinkContext);
     if (row == null) {
       return;
     }
     try {
-      channel.append(row);
+      if (sourceAligned != null) {
+        SourcePosition position = sourcePositionExtractor.extract(element);
+        if (position == null) {
+          throw new IOException("SourcePositionExtractor returned null");
+        }
+        if (!sourceAligned.append(row, position.getPartitionKey(), position.toToken())) {
+          return;
+        }
+      } else if (elastic != null) {
+        elastic.append(row);
+      } else {
+        channel.append(row);
+      }
     } catch (IOException e) {
       numRecordsSendErrors.inc();
       throw e;
@@ -75,18 +99,30 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
 
   /**
    * Called by Flink before each checkpoint barrier and at end of input. With a delivery guarantee
-   * the checkpoint does not complete until Snowflake has committed every row written so far.
+   * the checkpoint waits for every elastic acknowledgement or named-channel commit.
    */
   @Override
   public void flush(boolean endOfInput) throws IOException, InterruptedException {
     if (endOfInput || deliveryGuarantee != DeliveryGuarantee.NONE) {
-      channel.flushAndAwaitCommit(commitTimeout);
+      if (sourceAligned != null) {
+        sourceAligned.flushAndAwaitCommit(commitTimeout);
+      } else if (elastic != null) {
+        elastic.flushAndAwaitAck(commitTimeout);
+      } else {
+        channel.flushAndAwaitCommit(commitTimeout);
+      }
     }
   }
 
   @Override
   public void close() {
-    channel.close();
+    if (sourceAligned != null) {
+      sourceAligned.close();
+    } else if (elastic != null) {
+      elastic.close();
+    } else {
+      channel.close();
+    }
   }
 
   ChannelWriter channel() {

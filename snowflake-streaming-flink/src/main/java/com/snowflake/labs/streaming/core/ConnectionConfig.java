@@ -11,9 +11,8 @@ import java.util.Properties;
 /**
  * Account and credential settings for a Snowpipe Streaming client.
  *
- * <p>Only key-pair (JWT) authentication is supported for now. The private key is held in this
- * object and therefore travels with the job graph; a credential-provider hook that resolves keys
- * on the worker is a planned follow-up.
+ * <p>This key-pair configuration travels with the job graph. Use {@link SnowflakeConnection#custom}
+ * for application-supplied worker-side SDK configuration instead.
  */
 public final class ConnectionConfig implements Serializable {
   private static final long serialVersionUID = 1L;

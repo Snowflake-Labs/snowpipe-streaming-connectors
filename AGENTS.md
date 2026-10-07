@@ -37,15 +37,20 @@ mvn clean verify
 
 - **`core` has no Flink imports.** It moves into its own `snowflake-streaming-core` module when a
   second engine arrives. Engine modules adapt it; they don't reimplement client or channel logic.
-- **One SDK client per pipe per JVM.** It's shared through `IngestClientPool`, with one channel
-  per parallel writer. Don't create a client per writer: each client owns native buffers.
-- **Offset tokens are a per-channel sequence**, resumed from the channel's last committed token.
-  Checkpoint and commit hooks call `ChannelWriter.flushAndAwaitCommit`.
+- **Share SDK clients per pipe and matching configuration within a JVM.** `IngestClientPool`
+  keys include connection/customizer identity, properties and overrides. Clients own native buffers.
+- **Guarantee first.** Default at-least-once uses the shared elastic channel, with bounded
+  per-writer futures. Checkpoints wait for every writer-local durable acknowledgement, not visibility.
+  Never replace channel-wide callbacks or apply `orTimeout` to SDK futures.
+- **Stateful modes.** `statefulChannels()` retains per-subtask sequence tokens. `exactlyOnce`
+  uses lazy per-source-partition channels and fixed-width source tokens. Only initial replay up
+  to the open-time committed token is skipped; later non-increasing positions fail the task.
 - **On SDK errors, fail the task.** Don't reopen a channel in place: that discards rows the SDK
   buffered but didn't commit. The engine's checkpoint replay recovers them.
 - **The public API keeps the DeltaStream user experience.** Class names and builder methods match
   `deltastreaminc/flink-connector-snowflake`, so users migrate by changing imports. Keep that
-  compatibility when you extend the API. Don't copy code from that project.
+  compatibility when you extend the API; v2 migration adds `statefulChannels()` to preserve the
+  prior channel behavior. Don't copy code from that project.
 - **Naming.**
   - Packages: `com.snowflake.labs.streaming.<engine>`.
   - Artifacts and directories: `snowflake-streaming-<engine>`, with a Scala suffix where the
@@ -62,6 +67,9 @@ mvn clean verify
   - `account`, `host`, `user`, `role` and `application`.
   - `private_key`: base64 PKCS#8 DER, with no PEM headers.
   - `private_key_passphrase`, for encrypted keys.
+  - `clientProperty` routes to `setProperties`; `parameterOverride` to `setParameterOverrides`.
+    Customizers run on the task manager after these setters, before `build()`. Do not add
+    unreleased SDK calls to the connector; applications own their customizer's compatibility.
 - **Channel calls.** `channel.waitForCommit(Predicate<String>, Duration)` waits for a committed
   offset token. `ChannelStatus.getRowsErrorCount()` reports rows the server rejected.
 - **Errors.** `SFException.getErrorCodeName()` returns names like `InvalidChannelError`, not the

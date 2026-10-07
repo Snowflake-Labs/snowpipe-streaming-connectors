@@ -18,7 +18,16 @@ public final class SdkIngestClientFactory implements IngestClientFactory {
       String clientName,
       ChannelTarget target,
       Properties clientProperties,
-      Map<String, Object> parameterOverrides) {
+      Map<String, Object> parameterOverrides,
+      ClientBuilderCustomizer customizer) {
+    return configuredBuilder(clientName, target, clientProperties, parameterOverrides, customizer)
+        .build();
+  }
+
+  /** Prepares the SDK builder without creating a network client; also used by test factories. */
+  public static SnowflakeStreamingIngestClientFactory.Builder configuredBuilder(
+      String clientName, ChannelTarget target, Properties clientProperties,
+      Map<String, Object> parameterOverrides, ClientBuilderCustomizer customizer) {
     // tableBuilder targets the table's default pipe (<TABLE>-STREAMING); builder takes a pipe name
     // as given, so callers quote it themselves if it needs quoting.
     SnowflakeStreamingIngestClientFactory.Builder builder =
@@ -31,7 +40,10 @@ public final class SdkIngestClientFactory implements IngestClientFactory {
     if (!parameterOverrides.isEmpty()) {
       builder.setParameterOverrides(parameterOverrides);
     }
-    return builder.build();
+    if (customizer != null) {
+      customizer.customize(builder);
+    }
+    return builder;
   }
 
   private Object readResolve() {

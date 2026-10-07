@@ -7,7 +7,7 @@
   <!-- Placeholder coordinates: the publishing namespace is not decided yet. -->
   <groupId>com.snowflake.labs</groupId>
   <artifactId>snowflake-streaming-connectors-parent</artifactId>
-  <version>0.1.0-SNAPSHOT</version>
+  <version>0.2.0-SNAPSHOT</version>
   <packaging>pom</packaging>
 
   <name>Snowflake Streaming Connectors</name>
