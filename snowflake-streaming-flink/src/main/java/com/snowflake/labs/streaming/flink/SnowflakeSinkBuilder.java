@@ -174,7 +174,7 @@ public final class SnowflakeSinkBuilder<IN> {
   /**
    * Builds the sink.
    *
-   * @param appId names this sink's channels ({@code <appId>_<subtaskIndex>}). Keep it stable
+   * @param appId prefixes named channels (subtask index or sanitized source partition). Keep it stable
    *     across restarts and unique per sink writing to the same table; letters, digits, {@code _}
    *     and {@code -} only.
    */

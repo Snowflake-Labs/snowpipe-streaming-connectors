@@ -17,10 +17,9 @@ import org.slf4j.LoggerFactory;
 /**
  * Writes rows to one Snowpipe Streaming channel and tracks what Snowflake has committed.
  *
- * <p>Offset tokens are a per-channel sequence number, resumed from the channel's last committed
- * token when the channel opens. They identify progress, not source positions, so they support
- * at-least-once delivery: after a failure the engine replays from its last checkpoint and the
- * sequence simply continues.
+ * <p>Subtask mode uses per-channel sequence numbers resumed from committed progress, supporting
+ * at-least-once replay. Source-aligned mode uses fixed-width source tokens and skips already
+ * committed replay only until the first new append.
  *
  * <p>On any SDK error this class throws rather than reopening the channel in place. Reopening
  * would discard rows the SDK had buffered but not committed; failing lets the engine restart from

@@ -18,7 +18,7 @@ import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.metrics.Counter;
 import org.apache.flink.util.FlinkRuntimeException;
 
-/** Writes one subtask's records to its own Snowpipe Streaming channel. */
+/** Adapts a Flink subtask to elastic, subtask-sequence or source-aligned channel writers. */
 @Internal
 final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
 
@@ -99,7 +99,7 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
 
   /**
    * Called by Flink before each checkpoint barrier and at end of input. With a delivery guarantee
-   * the checkpoint does not complete until Snowflake has committed every row written so far.
+   * the checkpoint waits for every elastic acknowledgement or named-channel commit.
    */
   @Override
   public void flush(boolean endOfInput) throws IOException, InterruptedException {
