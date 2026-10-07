@@ -30,7 +30,9 @@ class SnowflakeSinkBuilderTest {
   void defaults() {
     SnowflakeSink<Long> sink = validBuilder().build("job-1");
     assertThat(sink.getDeliveryGuarantee()).isEqualTo(DeliveryGuarantee.AT_LEAST_ONCE);
-    assertThat(sink.getCommitTimeout()).isEqualTo(Duration.ofMinutes(2));
+    assertThat(sink.getCommitTimeout()).isEqualTo(Duration.ofMinutes(10));
+    assertThat(validBuilder().statefulChannels().build("job").getCommitTimeout())
+        .isEqualTo(Duration.ofMinutes(2));
     assertThat(sink.getClientSpec().getTarget().usesDefaultPipe()).isTrue();
     assertThat(sink.getAppId()).isEqualTo("job-1");
     assertThat(sink.usesStatefulChannels()).isFalse();

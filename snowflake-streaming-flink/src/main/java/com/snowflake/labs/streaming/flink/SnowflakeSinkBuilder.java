@@ -3,6 +3,7 @@ package com.snowflake.labs.streaming.flink;
 import com.snowflake.labs.streaming.core.ChannelTarget;
 import com.snowflake.labs.streaming.core.ClientSpec;
 import com.snowflake.labs.streaming.core.ConnectionConfig;
+import com.snowflake.labs.streaming.core.ElasticWriter;
 import com.snowflake.labs.streaming.core.IngestClientFactory;
 import com.snowflake.labs.streaming.core.SdkIngestClientFactory;
 import com.snowflake.labs.streaming.flink.serialization.SnowflakeRowSerializationSchema;
@@ -48,7 +49,7 @@ public final class SnowflakeSinkBuilder<IN> {
   private DeliveryGuarantee deliveryGuarantee = DeliveryGuarantee.AT_LEAST_ONCE;
   private boolean statefulChannels;
   private SourcePositionExtractor<IN> sourcePositionExtractor;
-  private Duration commitTimeout = Duration.ofMinutes(2);
+  private Duration commitTimeout;
   private final Map<String, String> parameterOverrides = new LinkedHashMap<>();
   private SnowflakeRowSerializationSchema<IN> serializationSchema;
   private IngestClientFactory ingestClientFactory = SdkIngestClientFactory.INSTANCE;
@@ -130,7 +131,7 @@ public final class SnowflakeSinkBuilder<IN> {
     return this;
   }
 
-  /** How long a checkpoint waits for Snowflake to commit before failing. Default two minutes. */
+  /** Checkpoint wait: defaults to ten minutes for elastic acks, two minutes for named commits. */
   public SnowflakeSinkBuilder<IN> commitTimeout(Duration commitTimeout) {
     this.commitTimeout = commitTimeout;
     return this;
@@ -175,7 +176,7 @@ public final class SnowflakeSinkBuilder<IN> {
     if (deliveryGuarantee == DeliveryGuarantee.NONE && sourcePositionExtractor != null) {
       throw new IllegalArgumentException("exactlyOnce cannot be combined with NONE");
     }
-    if (commitTimeout == null || commitTimeout.isNegative() || commitTimeout.isZero()) {
+    if (commitTimeout != null && (commitTimeout.isNegative() || commitTimeout.isZero())) {
       throw new IllegalArgumentException("commitTimeout must be positive");
     }
     ConnectionConfig connection = new ConnectionConfig(url, user, role, privateKey, keyPassphrase);
@@ -184,7 +185,10 @@ public final class SnowflakeSinkBuilder<IN> {
         new ClientSpec(connection, target, parameterOverrides, APPLICATION, ingestClientFactory);
     DeliveryGuarantee guarantee = sourcePositionExtractor == null
         ? deliveryGuarantee : DeliveryGuarantee.EXACTLY_ONCE;
-    return new SnowflakeSink<>(spec, serializationSchema, guarantee, commitTimeout, appId,
+    Duration timeout = commitTimeout != null ? commitTimeout
+        : statefulChannels || sourcePositionExtractor != null
+            ? Duration.ofMinutes(2) : ElasticWriter.DEFAULT_ACK_TIMEOUT;
+    return new SnowflakeSink<>(spec, serializationSchema, guarantee, timeout, appId,
         statefulChannels || sourcePositionExtractor != null, sourcePositionExtractor);
   }
 }

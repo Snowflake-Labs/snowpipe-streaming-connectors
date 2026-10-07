@@ -71,6 +71,7 @@ class SnowflakeSinkIT {
             .database(env("SNOWFLAKE_DATABASE"))
             .schema(env("SNOWFLAKE_SCHEMA"))
             .table(env("SNOWFLAKE_TABLE"))
+            .statefulChannels()
             .serializationSchema(
                 (id, ctx) -> {
                   Map<String, Object> row = new HashMap<>();

@@ -2,6 +2,7 @@ package com.snowflake.labs.streaming.flink;
 
 import com.snowflake.labs.streaming.core.ChannelWriter;
 import com.snowflake.labs.streaming.core.ClientSpec;
+import com.snowflake.labs.streaming.core.ElasticWriter;
 import com.snowflake.labs.streaming.core.IngestClientPool;
 import com.snowflake.labs.streaming.flink.context.DefaultSnowflakeSinkContext;
 import com.snowflake.labs.streaming.flink.context.SnowflakeSinkContext;
@@ -25,6 +26,7 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
   private final DeliveryGuarantee deliveryGuarantee;
   private final Duration commitTimeout;
   private final ChannelWriter channel;
+  private final ElasticWriter elastic;
   private final Counter numRecordsSend;
   private final Counter numRecordsSendErrors;
 
@@ -35,7 +37,8 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
       SnowflakeRowSerializationSchema<IN> serializationSchema,
       DeliveryGuarantee deliveryGuarantee,
       Duration commitTimeout,
-      String appId)
+      String appId,
+      boolean statefulChannels)
       throws IOException {
     this.serializationSchema = serializationSchema;
     this.deliveryGuarantee = deliveryGuarantee;
@@ -51,7 +54,8 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
     }
 
     String channelName = channelName(appId, initContext.getTaskInfo().getIndexOfThisSubtask());
-    this.channel = ChannelWriter.open(pool, clientSpec, appId, channelName);
+    this.channel = statefulChannels ? ChannelWriter.open(pool, clientSpec, appId, channelName) : null;
+    this.elastic = statefulChannels ? null : ElasticWriter.open(pool, clientSpec, appId);
   }
 
   static String channelName(String appId, int subtaskIndex) {
@@ -59,13 +63,17 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
   }
 
   @Override
-  public void write(IN element, Context context) throws IOException {
+  public void write(IN element, Context context) throws IOException, InterruptedException {
     Map<String, Object> row = serializationSchema.serialize(element, sinkContext);
     if (row == null) {
       return;
     }
     try {
-      channel.append(row);
+      if (elastic != null) {
+        elastic.append(row);
+      } else {
+        channel.append(row);
+      }
     } catch (IOException e) {
       numRecordsSendErrors.inc();
       throw e;
@@ -80,13 +88,21 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
   @Override
   public void flush(boolean endOfInput) throws IOException, InterruptedException {
     if (endOfInput || deliveryGuarantee != DeliveryGuarantee.NONE) {
-      channel.flushAndAwaitCommit(commitTimeout);
+      if (elastic != null) {
+        elastic.flushAndAwaitAck(commitTimeout);
+      } else {
+        channel.flushAndAwaitCommit(commitTimeout);
+      }
     }
   }
 
   @Override
   public void close() {
-    channel.close();
+    if (elastic != null) {
+      elastic.close();
+    } else {
+      channel.close();
+    }
   }
 
   ChannelWriter channel() {

@@ -60,7 +60,7 @@ class SnowflakeSinkMiniClusterTest {
   void writesEveryRecordOnceWithoutFailures() throws Exception {
     StreamExecutionEnvironment env = env();
     env.fromSequence(1, RECORDS)
-        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().build("mc"))
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().statefulChannels().build("mc"))
         .name("snowflake");
     env.execute("happy path");
 
@@ -93,6 +93,29 @@ class SnowflakeSinkMiniClusterTest {
     assertThat(committedIds())
         .containsAll(LongStream.rangeClosed(1, RECORDS).boxed().collect(Collectors.toList()));
     assertThat(FakeSnowflake.totalCommittedRows()).isGreaterThanOrEqualTo(RECORDS);
+    assertThat(FakeSnowflake.channels().keySet()).containsExactly("ELASTIC");
+  }
+
+  @Test
+  void elasticDefaultWritesEveryRecord() throws Exception {
+    StreamExecutionEnvironment env = env();
+    env.fromSequence(1, RECORDS)
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().build("elastic"));
+    env.execute("elastic happy path");
+    assertThat(FakeSnowflake.channels().keySet()).containsExactly("ELASTIC");
+    assertThat(FakeSnowflake.totalCommittedRows()).isEqualTo(RECORDS);
+    assertThat(FakeIngestClientFactory.created()).hasSize(1);
+  }
+
+  @Test
+  void statefulStillRecoversWithoutLoss() throws Exception {
+    StreamExecutionEnvironment env = env();
+    env.fromSequence(1, RECORDS).map(new FailOnce(RECORDS / 2))
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().statefulChannels().build("stateful"));
+    env.execute("stateful failover");
+    assertThat(FailOnce.FAILED.get()).isTrue();
+    assertThat(committedIds())
+        .containsAll(LongStream.rangeClosed(1, RECORDS).boxed().collect(Collectors.toList()));
   }
 
   /** Throws once, when it sees {@code failAt}, to force a restart from the last checkpoint. */

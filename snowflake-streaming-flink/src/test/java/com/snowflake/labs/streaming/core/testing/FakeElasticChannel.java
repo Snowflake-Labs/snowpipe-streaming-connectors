@@ -1,0 +1,116 @@
+package com.snowflake.labs.streaming.core.testing;
+
+import com.snowflake.ingest.streaming.ChannelStatus;
+import com.snowflake.ingest.streaming.ErrorDetail;
+import com.snowflake.ingest.streaming.SuccessDetail;
+import com.snowflake.ingest.streaming.SnowflakeStreamingIngestElasticChannel;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
+
+/** Controllable acks; successful acks persist rows independently of client lifetime. */
+public final class FakeElasticChannel implements SnowflakeStreamingIngestElasticChannel {
+  private final FakeIngestClient client;
+  private final List<Map<String, Object>> rows = new ArrayList<>();
+  private final List<CompletableFuture<Void>> acks = new ArrayList<>();
+  public volatile boolean holdAcks;
+
+  FakeElasticChannel(FakeIngestClient client) {
+    this.client = client;
+  }
+
+  @Override
+  public synchronized CompletableFuture<Void> appendRowWithWait(Map<String, Object> row, Object token) {
+    if (client.failAppends) {
+      throw new IllegalStateException("synchronous elastic failure");
+    }
+    rows.add(new HashMap<>(row));
+    CompletableFuture<Void> ack = new CompletableFuture<>();
+    acks.add(ack);
+    if (!holdAcks) {
+      acknowledge(acks.size() - 1);
+    }
+    return ack;
+  }
+
+  public synchronized void acknowledge(int index) {
+    if (!acks.get(index).isDone()) {
+      FakeSnowflake.channel("ELASTIC").commit(Collections.singletonList(rows.get(index)), null);
+      acks.get(index).complete(null);
+    }
+  }
+
+  public synchronized void fail(int index, Throwable error) {
+    acks.get(index).completeExceptionally(error);
+  }
+
+  public synchronized CompletableFuture<Void> ack(int index) {
+    return acks.get(index);
+  }
+
+  public synchronized int appendedCount() {
+    return acks.size();
+  }
+
+  @Override
+  public void appendRow(Map<String, Object> row, Object token) {
+    appendRowWithWait(row, token);
+  }
+
+  @Override
+  public void appendRows(Iterable<Map<String, Object>> rows, Object token) {
+    rows.forEach(row -> appendRow(row, token));
+  }
+
+  @Override
+  public CompletableFuture<Void> appendRowsWithWait(Iterable<Map<String, Object>> rows, Object token) {
+    List<CompletableFuture<Void>> futures = new ArrayList<>();
+    rows.forEach(row -> futures.add(appendRowWithWait(row, token)));
+    return CompletableFuture.allOf(futures.toArray(new CompletableFuture<?>[0]));
+  }
+
+  @Override
+  public void setErrorHandler(Consumer<ErrorDetail> handler) {
+    throw new AssertionError("must not replace shared channel callbacks");
+  }
+
+  @Override
+  public void setSuccessHandler(Consumer<SuccessDetail> handler) {
+    throw new AssertionError("must not replace shared channel callbacks");
+  }
+
+  @Override
+  public void initiateFlush() {}
+
+  @Override
+  public synchronized CompletableFuture<Void> waitForFlush(Duration timeout) {
+    return CompletableFuture.allOf(acks.toArray(new CompletableFuture<?>[0]));
+  }
+
+  @Override
+  public ChannelStatus getChannelStatus() {
+    return FakeSnowflake.channel("ELASTIC").status(getDBName(), getSchemaName(), getPipeName());
+  }
+
+  @Override
+  public boolean isClosed() { return client.isClosed(); }
+  @Override
+  public String getChannelName() { return "ELASTIC"; }
+  @Override
+  public String getDBName() { return client.getDBName(); }
+  @Override
+  public String getSchemaName() { return client.getSchemaName(); }
+  @Override
+  public String getPipeName() { return client.getPipeName(); }
+  @Override
+  public String getFullyQualifiedPipeName() {
+    return getDBName() + "." + getSchemaName() + "." + getPipeName();
+  }
+  @Override
+  public String getFullyQualifiedChannelName() { return getFullyQualifiedPipeName() + ".ELASTIC"; }
+}

@@ -69,7 +69,8 @@ public final class SnowflakeSink<IN> implements Sink<IN> {
         serializationSchema,
         deliveryGuarantee,
         commitTimeout,
-        appId);
+        appId,
+        statefulChannels);
   }
 
   ClientSpec getClientSpec() {

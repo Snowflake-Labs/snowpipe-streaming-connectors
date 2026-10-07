@@ -22,6 +22,7 @@ public final class FakeIngestClient implements SnowflakeStreamingIngestClient {
   private final Properties properties;
   private final Map<String, Object> parameterOverrides;
   private final Map<String, FakeChannel> channels = new ConcurrentHashMap<>();
+  private final FakeElasticChannel elastic = new FakeElasticChannel(this);
   private volatile boolean closed;
 
   /** When set, flushes buffer rows without committing them. */
@@ -140,8 +141,8 @@ public final class FakeIngestClient implements SnowflakeStreamingIngestClient {
   }
 
   @Override
-  public SnowflakeStreamingIngestElasticChannel getElasticChannel() {
-    throw new UnsupportedOperationException();
+  public FakeElasticChannel getElasticChannel() {
+    return elastic;
   }
 
   public void markClosed() {
