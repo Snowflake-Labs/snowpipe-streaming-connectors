@@ -40,6 +40,9 @@ public final class FakeChannel implements SnowflakeStreamingIngestChannel {
     }
     buffered.add(new HashMap<>(row));
     bufferedToken = offsetToken;
+    if (FakeIngestClientFactory.autoCommitAppends) {
+      initiateFlush();
+    }
   }
 
   @Override

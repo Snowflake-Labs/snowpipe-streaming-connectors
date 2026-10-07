@@ -1,0 +1,71 @@
+package com.snowflake.labs.streaming.core;
+
+import java.io.IOException;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+
+/** Lazily opens channels by source partition, independently of engine parallelism. */
+public final class SourceAlignedWriter implements AutoCloseable {
+  private final IngestClientPool pool;
+  private final ClientSpec spec;
+  private final String appId;
+  private final Map<String, ChannelWriter> channels = new LinkedHashMap<>();
+  private boolean closed;
+
+  public SourceAlignedWriter(IngestClientPool pool, ClientSpec spec, String appId) {
+    this.pool = pool;
+    this.spec = spec;
+    this.appId = appId;
+  }
+
+  public boolean append(Map<String, Object> row, String partitionKey, String token) throws IOException {
+    if (closed) {
+      throw new IOException("Source-aligned writer is closed");
+    }
+    ChannelWriter channel = channels.get(partitionKey);
+    if (channel == null) {
+      channel = ChannelWriter.openSourceAligned(pool, spec, appId, channelName(appId, partitionKey));
+      channels.put(partitionKey, channel);
+    }
+    return channel.appendSourceRow(row, token);
+  }
+
+  /** Escapes unsafe characters and the escape marker itself, so distinct partitions never alias. */
+  public static String channelName(String appId, String partitionKey) {
+    if (partitionKey == null || partitionKey.trim().isEmpty()) {
+      throw new IllegalArgumentException("partitionKey must be non-empty");
+    }
+    StringBuilder name = new StringBuilder(appId).append('_');
+    for (int index = 0; index < partitionKey.length(); index++) {
+      char character = partitionKey.charAt(index);
+      if (character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z'
+          || character >= '0' && character <= '9' || character == '-') {
+        name.append(character);
+      } else {
+        name.append('_').append(String.format(Locale.ROOT, "%04x", (int) character)).append('_');
+      }
+    }
+    if (name.length() > 255) {
+      throw new IllegalArgumentException("Source channel name exceeds 255 characters; shorten appId"
+          + " or partitionKey");
+    }
+    return name.toString();
+  }
+
+  public void flushAndAwaitCommit(Duration timeout) throws IOException, InterruptedException {
+    for (ChannelWriter channel : channels.values()) {
+      channel.flushAndAwaitCommit(timeout);
+    }
+  }
+
+  @Override
+  public void close() {
+    if (!closed) {
+      closed = true;
+      channels.values().forEach(ChannelWriter::close);
+      channels.clear();
+    }
+  }
+}

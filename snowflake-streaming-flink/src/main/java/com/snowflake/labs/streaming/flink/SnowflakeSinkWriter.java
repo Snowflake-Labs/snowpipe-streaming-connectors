@@ -4,6 +4,7 @@ import com.snowflake.labs.streaming.core.ChannelWriter;
 import com.snowflake.labs.streaming.core.ClientSpec;
 import com.snowflake.labs.streaming.core.ElasticWriter;
 import com.snowflake.labs.streaming.core.IngestClientPool;
+import com.snowflake.labs.streaming.core.SourceAlignedWriter;
 import com.snowflake.labs.streaming.flink.context.DefaultSnowflakeSinkContext;
 import com.snowflake.labs.streaming.flink.context.SnowflakeSinkContext;
 import com.snowflake.labs.streaming.flink.serialization.SnowflakeRowSerializationSchema;
@@ -27,6 +28,8 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
   private final Duration commitTimeout;
   private final ChannelWriter channel;
   private final ElasticWriter elastic;
+  private final SourceAlignedWriter sourceAligned;
+  private final SourcePositionExtractor<IN> sourcePositionExtractor;
   private final Counter numRecordsSend;
   private final Counter numRecordsSendErrors;
 
@@ -38,11 +41,13 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
       DeliveryGuarantee deliveryGuarantee,
       Duration commitTimeout,
       String appId,
-      boolean statefulChannels)
+      boolean statefulChannels,
+      SourcePositionExtractor<IN> sourcePositionExtractor)
       throws IOException {
     this.serializationSchema = serializationSchema;
     this.deliveryGuarantee = deliveryGuarantee;
     this.commitTimeout = commitTimeout;
+    this.sourcePositionExtractor = sourcePositionExtractor;
     this.sinkContext = new DefaultSnowflakeSinkContext(initContext, appId, deliveryGuarantee);
     this.numRecordsSend = initContext.metricGroup().getNumRecordsSendCounter();
     this.numRecordsSendErrors = initContext.metricGroup().getNumRecordsSendErrorsCounter();
@@ -54,7 +59,10 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
     }
 
     String channelName = channelName(appId, initContext.getTaskInfo().getIndexOfThisSubtask());
-    this.channel = statefulChannels ? ChannelWriter.open(pool, clientSpec, appId, channelName) : null;
+    this.sourceAligned = sourcePositionExtractor == null ? null
+        : new SourceAlignedWriter(pool, clientSpec, appId);
+    this.channel = statefulChannels && sourceAligned == null
+        ? ChannelWriter.open(pool, clientSpec, appId, channelName) : null;
     this.elastic = statefulChannels ? null : ElasticWriter.open(pool, clientSpec, appId);
   }
 
@@ -69,7 +77,15 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
       return;
     }
     try {
-      if (elastic != null) {
+      if (sourceAligned != null) {
+        SourcePosition position = sourcePositionExtractor.extract(element);
+        if (position == null) {
+          throw new IOException("SourcePositionExtractor returned null");
+        }
+        if (!sourceAligned.append(row, position.getPartitionKey(), position.toToken())) {
+          return;
+        }
+      } else if (elastic != null) {
         elastic.append(row);
       } else {
         channel.append(row);
@@ -88,7 +104,9 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
   @Override
   public void flush(boolean endOfInput) throws IOException, InterruptedException {
     if (endOfInput || deliveryGuarantee != DeliveryGuarantee.NONE) {
-      if (elastic != null) {
+      if (sourceAligned != null) {
+        sourceAligned.flushAndAwaitCommit(commitTimeout);
+      } else if (elastic != null) {
         elastic.flushAndAwaitAck(commitTimeout);
       } else {
         channel.flushAndAwaitCommit(commitTimeout);
@@ -98,7 +116,9 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
 
   @Override
   public void close() {
-    if (elastic != null) {
+    if (sourceAligned != null) {
+      sourceAligned.close();
+    } else if (elastic != null) {
       elastic.close();
     } else {
       channel.close();

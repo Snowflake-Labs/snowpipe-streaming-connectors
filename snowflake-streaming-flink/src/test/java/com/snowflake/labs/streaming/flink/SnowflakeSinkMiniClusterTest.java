@@ -7,9 +7,12 @@ import com.snowflake.labs.streaming.core.testing.FakeSnowflake;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.LongStream;
 import org.apache.flink.api.common.functions.MapFunction;
+import org.apache.flink.api.java.tuple.Tuple2;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.runtime.testutils.MiniClusterResourceConfiguration;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
@@ -36,6 +39,8 @@ class SnowflakeSinkMiniClusterTest {
   void reset() {
     FakeIngestClientFactory.reset();
     FailOnce.FAILED.set(false);
+    PartitionRecords.SEEN.clear();
+    PartitionRecords.REPLAYED.set(0);
   }
 
   private static StreamExecutionEnvironment env() {
@@ -116,6 +121,77 @@ class SnowflakeSinkMiniClusterTest {
     assertThat(FailOnce.FAILED.get()).isTrue();
     assertThat(committedIds())
         .containsAll(LongStream.rangeClosed(1, RECORDS).boxed().collect(Collectors.toList()));
+  }
+
+  private static SnowflakeSink<Tuple2<String, Long>> exactlyOnceSink(String appId) {
+    return SnowflakeSink.<Tuple2<String, Long>>builder()
+        .url("https://acct.snowflakecomputing.com").user("u")
+        .privateKey(com.snowflake.labs.streaming.core.testing.TestKeys.pkcs8Pem())
+        .database("DB").schema("PUBLIC").table("EVENTS")
+        .serializationSchema((record, ctx) -> Map.of("PARTITION", record.f0, "ID", record.f1))
+        .exactlyOnce(record -> SourcePosition.of(record.f0, record.f1))
+        .ingestClientFactory(FakeIngestClientFactory.INSTANCE).build(appId);
+  }
+
+  @Test
+  void sourceAlignedReplayAfterFailureHasNoDuplicates() throws Exception {
+    FakeIngestClientFactory.autoCommitAppends = true;
+    StreamExecutionEnvironment env = env();
+    // No completed checkpoint before failure: force replay of rows already committed by the SDK.
+    env.enableCheckpointing(60_000);
+    env.fromSequence(1, RECORDS).setParallelism(1)
+        .map(new PartitionRecords(true)).setParallelism(1)
+        .keyBy(record -> record.f0).sinkTo(exactlyOnceSink("exact"));
+    env.execute("exactly once recovery");
+    assertThat(FailOnce.FAILED.get()).isTrue();
+    assertThat(PartitionRecords.REPLAYED.get()).isPositive();
+    assertThat(FakeSnowflake.totalCommittedRows()).isEqualTo(RECORDS);
+    assertThat(committedIds()).hasSize((int) RECORDS);
+    assertThat(FakeSnowflake.channels().keySet())
+        .containsExactlyInAnyOrder("exact_p0", "exact_p1", "exact_p2");
+  }
+
+  @Test
+  void sourceAlignedChannelsSurviveSinkRescaling() throws Exception {
+    for (int parallelism : new int[] {1, 2}) {
+      StreamExecutionEnvironment env = env();
+      env.fromSequence(1, 100L * parallelism).setParallelism(1)
+          .map(new PartitionRecords(false)).setParallelism(1)
+          .keyBy(record -> record.f0).sinkTo(exactlyOnceSink("rescale"))
+          .setParallelism(parallelism);
+      env.execute("rescale to " + parallelism);
+    }
+    assertThat(FakeSnowflake.totalCommittedRows()).isEqualTo(200);
+    assertThat(committedIds()).hasSize(200);
+    assertThat(FakeSnowflake.channels().keySet())
+        .containsExactlyInAnyOrder("rescale_p0", "rescale_p1", "rescale_p2");
+  }
+
+  static final class PartitionRecords implements MapFunction<Long, Tuple2<String, Long>> {
+    static final Set<Long> SEEN = ConcurrentHashMap.newKeySet();
+    static final AtomicInteger REPLAYED = new AtomicInteger();
+    private final boolean fail;
+
+    PartitionRecords(boolean fail) { this.fail = fail; }
+
+    @Override
+    public Tuple2<String, Long> map(Long value) throws Exception {
+      if (!SEEN.add(value)) {
+        REPLAYED.incrementAndGet();
+      }
+      if (fail && value == RECORDS / 2 && FailOnce.FAILED.compareAndSet(false, true)) {
+        // Wait for a downstream commit, not just for the upstream source to have emitted rows.
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        while (FakeSnowflake.totalCommittedRows() == 0 && System.nanoTime() < deadline) {
+          Thread.sleep(5);
+        }
+        if (FakeSnowflake.totalCommittedRows() == 0) {
+          throw new AssertionError("No committed rows before injected failure");
+        }
+        throw new RuntimeException("injected failure after source-aligned commits");
+      }
+      return Tuple2.of("p" + (value % 3), value);
+    }
   }
 
   /** Throws once, when it sees {@code failAt}, to force a restart from the last checkpoint. */

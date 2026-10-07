@@ -13,6 +13,7 @@ public enum FakeIngestClientFactory implements IngestClientFactory {
   INSTANCE;
 
   private static final List<FakeIngestClient> CREATED = new CopyOnWriteArrayList<>();
+  public static volatile boolean autoCommitAppends;
 
   public static List<FakeIngestClient> created() {
     return CREATED;
@@ -20,6 +21,7 @@ public enum FakeIngestClientFactory implements IngestClientFactory {
 
   public static void reset() {
     CREATED.clear();
+    autoCommitAppends = false;
     FakeSnowflake.reset();
   }
 

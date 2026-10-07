@@ -59,9 +59,6 @@ public final class SnowflakeSink<IN> implements Sink<IN> {
 
   @Override
   public SinkWriter<IN> createWriter(WriterInitContext context) throws IOException {
-    if (sourcePositionExtractor != null) {
-      throw new UnsupportedOperationException("Source-aligned writer is not implemented yet");
-    }
     return new SnowflakeSinkWriter<>(
         context,
         IngestClientPool.shared(),
@@ -70,7 +67,8 @@ public final class SnowflakeSink<IN> implements Sink<IN> {
         deliveryGuarantee,
         commitTimeout,
         appId,
-        statefulChannels);
+        statefulChannels,
+        sourcePositionExtractor);
   }
 
   ClientSpec getClientSpec() {

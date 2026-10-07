@@ -38,6 +38,11 @@ public final class ChannelWriter implements AutoCloseable {
   private long lastAppended;
   private long lastCommitted;
   private long rowsErrorCount;
+  private boolean sourceAligned;
+  private String restoreToken;
+  private String lastSourceAppended;
+  private String lastSourceCommitted;
+  private boolean restoring;
 
   private ChannelWriter(
       IngestClientPool.Lease lease,
@@ -58,18 +63,40 @@ public final class ChannelWriter implements AutoCloseable {
   public static ChannelWriter open(
       IngestClientPool pool, ClientSpec spec, String clientNamePrefix, String channelName)
       throws IOException {
+    return open(pool, spec, clientNamePrefix, channelName, false);
+  }
+
+  static ChannelWriter openSourceAligned(
+      IngestClientPool pool, ClientSpec spec, String clientNamePrefix, String channelName)
+      throws IOException {
+    return open(pool, spec, clientNamePrefix, channelName, true);
+  }
+
+  private static ChannelWriter open(
+      IngestClientPool pool, ClientSpec spec, String clientNamePrefix, String channelName,
+      boolean sourceAligned) throws IOException {
     IngestClientPool.Lease lease = pool.acquire(spec, clientNamePrefix);
     try {
       SnowflakeStreamingIngestClient client = lease.client();
       OpenChannelResult result = client.openChannel(channelName, null);
       String committed = result.getChannelStatus().getLatestCommittedOffsetToken();
-      long resumeFrom = parseToken(committed, channelName);
+      long resumeFrom = sourceAligned ? 0 : parseToken(committed, channelName);
+      if (sourceAligned && committed != null && !validSourceToken(committed)) {
+        throw new IllegalStateException("Channel " + channelName
+            + " has an invalid source position token: " + committed + "; use a different appId");
+      }
       LOG.info(
           "Opened channel {} on {}; last committed offset token {}",
           channelName,
           spec.getTarget(),
           committed);
-      return new ChannelWriter(lease, result.getChannel(), channelName, resumeFrom);
+      ChannelWriter writer = new ChannelWriter(lease, result.getChannel(), channelName, resumeFrom);
+      writer.sourceAligned = sourceAligned;
+      writer.restoreToken = committed;
+      writer.lastSourceAppended = committed;
+      writer.lastSourceCommitted = committed;
+      writer.restoring = committed != null;
+      return writer;
     } catch (SFException e) {
       lease.close();
       throw new IOException(describe("open channel " + channelName, e), e);
@@ -97,6 +124,9 @@ public final class ChannelWriter implements AutoCloseable {
   }
 
   public void append(Map<String, Object> row) throws IOException {
+    if (sourceAligned) {
+      throw new IllegalStateException("A source-aligned channel requires a source token");
+    }
     long token = lastAppended + 1;
     try {
       channel.appendRow(row, Long.toString(token));
@@ -106,6 +136,28 @@ public final class ChannelWriter implements AutoCloseable {
     lastAppended = token;
   }
 
+  /** Returns false only for replay within the channel's initial restore-skip window. */
+  boolean appendSourceRow(Map<String, Object> row, String token) throws IOException {
+    if (!sourceAligned || !validSourceToken(token)) {
+      throw new IllegalArgumentException("Expected a source-aligned channel and valid source token");
+    }
+    if (restoring && token.compareTo(restoreToken) <= 0) {
+      return false;
+    }
+    if (lastSourceAppended != null && token.compareTo(lastSourceAppended) <= 0) {
+      throw new IOException("Source ordering violated on channel " + channelName
+          + ": position " + token + " is at or below last appended " + lastSourceAppended);
+    }
+    try {
+      channel.appendRow(row, token);
+    } catch (SFException e) {
+      throw new IOException(describe("append to channel " + channelName, e), e);
+    }
+    restoring = false;
+    lastSourceAppended = token;
+    return true;
+  }
+
   /**
    * Blocks until Snowflake has committed every row appended so far, or fails.
    *
@@ -113,6 +165,10 @@ public final class ChannelWriter implements AutoCloseable {
    *     an error
    */
   public void flushAndAwaitCommit(Duration timeout) throws IOException, InterruptedException {
+    if (sourceAligned) {
+      flushSourceAndAwaitCommit(timeout);
+      return;
+    }
     final long target = lastAppended;
     if (target <= lastCommitted) {
       return;
@@ -143,6 +199,34 @@ public final class ChannelWriter implements AutoCloseable {
     }
     lastCommitted = target;
     checkRowErrors();
+  }
+
+  private void flushSourceAndAwaitCommit(Duration timeout) throws IOException, InterruptedException {
+    final String target = lastSourceAppended;
+    if (target == null || target.equals(lastSourceCommitted)) {
+      return;
+    }
+    try {
+      channel.initiateFlush();
+      channel.waitForCommit(token -> validSourceToken(token) && token.compareTo(target) >= 0, timeout)
+          .get(timeout.toMillis() + 5_000, TimeUnit.MILLISECONDS);
+    } catch (ExecutionException | TimeoutException | SFException e) {
+      throw new IOException("Waiting for source position " + target + " on channel "
+          + channelName + " failed", e);
+    }
+    lastSourceCommitted = target;
+    checkRowErrors();
+  }
+
+  private static boolean validSourceToken(String token) {
+    if (token == null || !token.matches("[0-9]{19}:[0-9]{5}")) {
+      return false;
+    }
+    try {
+      return Long.parseLong(token.substring(0, 19)) >= 0;
+    } catch (NumberFormatException e) {
+      return false;
+    }
   }
 
   /**
