@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory;
 import com.snowflake.labs.streaming.core.testing.FakeSnowflake;
-import com.snowflake.labs.streaming.core.SnowflakeConnection;
 import com.snowflake.labs.streaming.core.ClientBuilderCustomizer;
 import com.snowflake.ingest.streaming.SnowflakeStreamingIngestClientFactory;
 import java.util.Map;
@@ -174,8 +173,7 @@ class SnowflakeSinkMiniClusterTest {
   @Test
   void customizerRunsOnlyOnTaskManagerAfterJobSerialization() throws Exception {
     SnowflakeSink<Long> sink = SnowflakeSinkBuilderTest.validBuilder().privateKey(null)
-        .connection(SnowflakeConnection.custom("acct.snowflakecomputing.com", "u", "r",
-            new WorkerCustomizer())).build("custom");
+        .customizeClient(new WorkerCustomizer()).build("custom");
     assertThat(WorkerCustomizer.CALLED_THREADS).isEmpty();
     StreamExecutionEnvironment env = env();
     env.fromSequence(1, 100).sinkTo(sink).name("customized-sink");

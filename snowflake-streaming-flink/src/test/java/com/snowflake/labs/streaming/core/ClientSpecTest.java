@@ -15,7 +15,7 @@ import org.junit.jupiter.api.Test;
 
 class ClientSpecTest {
   private static ClientSpec spec(Map<String, String> properties, Map<String, String> overrides) {
-    return new ClientSpec(SnowflakeConnection.keyPair("acct.snowflakecomputing.com", "u", "r",
+    return new ClientSpec(new ConnectionConfig("acct.snowflakecomputing.com", "u", "r",
         TestKeys.pkcs8Pem(), null), new ChannelTarget("DB", "PUBLIC", "T", null),
         properties, overrides, "test", FakeIngestClientFactory.INSTANCE);
   }

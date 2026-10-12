@@ -5,7 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory;
 import com.snowflake.labs.streaming.core.testing.TestKeys;
-import com.snowflake.labs.streaming.core.SnowflakeConnection;
+import com.snowflake.labs.streaming.core.ClientBuilderCustomizer;
+import com.snowflake.ingest.streaming.SnowflakeStreamingIngestClientFactory;
 import java.time.Duration;
 import java.util.Collections;
 import org.apache.flink.connector.base.DeliveryGuarantee;
@@ -110,12 +111,26 @@ class SnowflakeSinkBuilderTest {
   }
 
   @Test
-  void connectionReplacesIndividualCredentialSettings() throws Exception {
-    SnowflakeSink<Long> sink = validBuilder().url(null).user(null).privateKey("ignored-invalid-key")
-        .connection(SnowflakeConnection.keyPair("acct.snowflakecomputing.com", "u", null,
-            TestKeys.pkcs8Pem(), null)).build("job");
+  void customizeClientReplacesThePrivateKey() throws Exception {
+    SnowflakeSink<Long> sink = validBuilder().privateKey(null)
+        .customizeClient(new NoOpCustomizer()).build("job");
     assertThat(InstantiationUtil.clone(sink, getClass().getClassLoader()).getClientSpec())
         .isEqualTo(sink.getClientSpec());
+  }
+
+  @Test
+  void requiresAPrivateKeyOrACustomizer() {
+    assertThatThrownBy(() -> validBuilder().privateKey(null).build("job"))
+        .hasMessageContaining("privateKey").hasMessageContaining("customizeClient");
+    assertThatThrownBy(() -> validBuilder().privateKey(null).customizeClient(new NoOpCustomizer())
+        .user(null).build("job")).hasMessageContaining("user");
+  }
+
+  static final class NoOpCustomizer implements ClientBuilderCustomizer {
+    @Override
+    public String id() { return "no-op"; }
+    @Override
+    public void customize(SnowflakeStreamingIngestClientFactory.Builder builder) {}
   }
 
   @Test

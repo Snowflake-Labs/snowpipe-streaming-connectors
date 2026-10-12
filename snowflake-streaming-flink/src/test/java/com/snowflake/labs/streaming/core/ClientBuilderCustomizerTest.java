@@ -11,7 +11,7 @@ import java.util.Collections;
 import org.apache.flink.util.InstantiationUtil;
 import org.junit.jupiter.api.Test;
 
-class SnowflakeConnectionTest {
+class ClientBuilderCustomizerTest {
   static final class Customizer implements ClientBuilderCustomizer {
     private final String id;
     Customizer(String id) { this.id = id; }
@@ -21,10 +21,14 @@ class SnowflakeConnectionTest {
     public void customize(SnowflakeStreamingIngestClientFactory.Builder builder) {}
   }
 
+  private static ConnectionConfig customized(String id) {
+    return new ConnectionConfig("https://acct.snowflakecomputing.com", "u", "r", null, null,
+        new Customizer(id));
+  }
+
   private static ClientSpec spec(String id) {
-    return new ClientSpec(SnowflakeConnection.custom("https://acct.snowflakecomputing.com",
-        "u", "r", new Customizer(id)), new ChannelTarget("DB", "PUBLIC", "T", null),
-        Collections.singletonMap("secret-setting", "do-not-print"), "test",
+    return new ClientSpec(customized(id), new ChannelTarget("DB", "PUBLIC", "T", null),
+        Collections.singletonMap("secret-setting", "do-not-print"), Collections.emptyMap(), "test",
         FakeIngestClientFactory.INSTANCE);
   }
 
@@ -45,13 +49,17 @@ class SnowflakeConnectionTest {
   }
 
   @Test
-  void keyPairAndCustomPropertiesAreSeparate() {
-    SnowflakeConnection keyPair = SnowflakeConnection.keyPair("acct.snowflakecomputing.com",
-        "u", "r", TestKeys.pkcs8Pem(), null);
-    assertThat(keyPair.toClientProperties("test")).containsKey("private_key");
-    assertThat(keyPair.toString()).doesNotContain(TestKeys.pkcs8Pem());
-    assertThat(spec("id").clientProperties()).doesNotContainKey("private_key")
-        .containsEntry("host", "acct.snowflakecomputing.com").containsEntry("user", "u");
-    assertThatThrownBy(() -> spec(" ")).hasMessageContaining("customizer id");
+  void customizerReplacesTheKeyButKeepsIdentity() {
+    assertThat(customized("id").toClientProperties("test")).doesNotContainKey("private_key")
+        .containsEntry("host", "acct.snowflakecomputing.com").containsEntry("user", "u")
+        .containsEntry("role", "r");
+    ConnectionConfig both = new ConnectionConfig("https://acct.snowflakecomputing.com", "u", "r",
+        TestKeys.pkcs8Pem(), null, new Customizer("tuning"));
+    assertThat(both.toClientProperties("test")).containsKey("private_key");
+    assertThat(both).isNotEqualTo(new ConnectionConfig("https://acct.snowflakecomputing.com",
+        "u", "r", TestKeys.pkcs8Pem(), null));
+    assertThatThrownBy(() -> customized(" ")).hasMessageContaining("customizer id");
+    assertThatThrownBy(() -> new ConnectionConfig("https://acct.snowflakecomputing.com", "u", "r",
+        null, "pass", new Customizer("id"))).hasMessageContaining("keyPassphrase");
   }
 }

@@ -126,10 +126,10 @@ public class EventSerializer implements SnowflakeRowSerializationSchema<Event> {
 
 | Builder method | Required | Description |
 |---|---|---|
-| `url` | without `connection` | Account URL, such as `https://myorg-myaccount.snowflakecomputing.com`. |
-| `user` | without `connection` | Snowflake user. |
+| `url` | yes | Account URL, such as `https://myorg-myaccount.snowflakecomputing.com`. |
+| `user` | yes | Snowflake user. |
 | `role` | no | Role to ingest with. Defaults to the user's default role. |
-| `privateKey` | without `connection` | PKCS#8 private key, as PEM or base64. |
+| `privateKey` | without `customizeClient` | PKCS#8 private key, as PEM or base64. |
 | `keyPassphrase` | no | Passphrase for an encrypted private key. |
 | `database`, `schema`, `table` | yes | Target table. |
 | `pipe` | no | Named pipe to stream through. Defaults to the table's default pipe, `<TABLE>-STREAMING`. Quote case-sensitive names, for example `"\"events_pipe\""`. |
@@ -137,9 +137,9 @@ public class EventSerializer implements SnowflakeRowSerializationSchema<Event> {
 | `deliveryGuarantee` | no | `AT_LEAST_ONCE` (default) or `NONE`; `EXACTLY_ONCE` requires an extractor. |
 | `statefulChannels()` | no | Opts into one ordered named channel per subtask. Redundant with `exactlyOnce`. |
 | `exactlyOnce(extractor)` | no | Enables source-aligned exactly-once and implies stateful channels. Cannot combine with `NONE`. |
-| `connection` | no | `SnowflakeConnection.keyPair(...)` or `.custom(...)`; replaces individual URL, user, role and key settings. |
+| `customizeClient(customizer)` | without `privateKey` | Customizes each SDK client before it is built, for example to supply an OAuth token provider. See [Authentication](#authentication). |
 | `commitTimeout` | no | Wait for elastic acknowledgements (default 10 minutes), or each named channel's commit (default 2 minutes). |
-| `clientProperty(key, value)` | no | Passes to SDK `setProperties`, overriding the connection property with the same name. |
+| `clientProperty(key, value)` | no | Passes to SDK `setProperties`, overriding the sink's own property with the same name. |
 | `parameterOverride(key, value)` | no | Passes to SDK `setParameterOverrides`, separately from client properties. |
 | `build(appId)` | yes | Builds the sink. `appId` names its channels. See [Channels](#channels). |
 
@@ -256,25 +256,62 @@ partition key rather than truncating it.
 
 Use a new `appId` when switching between subtask-sequence and source-position token formats.
 
-### Connections and SDK settings
+### Authentication
 
-`SnowflakeConnection` and `ClientBuilderCustomizer` live in `com.snowflake.labs.streaming.core`:
+`url`, `user` and `role` always identify the account and the ingest identity. Authenticate with
+a key pair:
 
 ```java
-builder.connection(SnowflakeConnection.keyPair(url, user, role, privateKeyPem, passphrase));
-builder.connection(SnowflakeConnection.custom(url, user, role, customizer));
+builder.url(url).user("FLINK_USER").role("FLINK_INGEST").privateKey(privateKeyPem);
 ```
 
-A customizer implements `String id()` and
-`void customize(SnowflakeStreamingIngestClientFactory.Builder builder)`. It travels with the job
-and runs on the task manager before the SDK client is built, after connection properties and
-parameter overrides are applied. Create runtime-only providers there rather than capturing them
-in the job graph. Its stable, non-secret `id()` participates in pool equality: use different IDs
-for different credentials or configuration, and the same ID only for interchangeable setup.
+or with your own code, through `customizeClient`. For example, External OAuth with tokens from
+your identity library:
 
-The connector compiles against released SDK **1.8.1**. A customizer can use APIs supplied by the
-application's compatible SDK; the connector does not call unreleased token-provider APIs itself.
-Application-specific authentication and SDK compatibility need their own integration tests.
+```java
+import com.snowflake.ingest.streaming.SnowflakeStreamingIngestClientFactory;
+import com.snowflake.labs.streaming.core.ClientBuilderCustomizer;
+
+public final class BrokerOAuth implements ClientBuilderCustomizer {
+  private final String brokerSettings; // settings only: this object is serialized with the job
+
+  public BrokerOAuth(String brokerSettings) {
+    this.brokerSettings = brokerSettings;
+  }
+
+  @Override
+  public String id() {
+    return "broker-oauth:" + brokerSettings; // stable and non-secret
+  }
+
+  @Override
+  public void customize(SnowflakeStreamingIngestClientFactory.Builder builder) {
+    IdentityBroker broker = IdentityBroker.create(brokerSettings); // runs on the task manager
+    builder.setOAuthTokenProvider(broker::accessToken);
+  }
+}
+
+builder.url(url).user("FLINK_USER").role("FLINK_INGEST")
+    .customizeClient(new BrokerOAuth(settings));
+```
+
+A customizer follows three rules:
+
+- **Hold settings, not live objects.** Flink serializes it into the job graph. Create token
+  providers and library clients inside `customize`.
+- **`customize` runs on the task manager** once per SDK client, after the sink's connection
+  properties and parameter overrides are applied and before the client is built.
+- **`id()` decides client sharing.** Sinks with the same settings and an equal ID share one SDK
+  client per task manager. Keep it stable and free of secrets; give different credentials
+  different IDs.
+
+The connector compiles against released SDK **1.8.1**, which has no token-provider API, and never
+calls one itself. `setOAuthTokenProvider` above comes from a preview SDK build that the
+application supplies. The SDK change in review names it `setAuthTokenProvider`, taking an
+`AuthTokenProvider`, and requires the client property `authorization_type=OAuth` (set it with
+`clientProperty`). Test your customizer against the SDK version you deploy.
+
+### SDK settings
 
 Use `clientProperty` for SDK client configuration, and `parameterOverride` for SDK parameter
 overrides. The connector passes these through rather than validating SDK-specific names or

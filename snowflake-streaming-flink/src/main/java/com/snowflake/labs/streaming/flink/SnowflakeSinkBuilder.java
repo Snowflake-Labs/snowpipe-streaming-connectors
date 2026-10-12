@@ -1,11 +1,12 @@
 package com.snowflake.labs.streaming.flink;
 
 import com.snowflake.labs.streaming.core.ChannelTarget;
+import com.snowflake.labs.streaming.core.ClientBuilderCustomizer;
 import com.snowflake.labs.streaming.core.ClientSpec;
+import com.snowflake.labs.streaming.core.ConnectionConfig;
 import com.snowflake.labs.streaming.core.ElasticWriter;
 import com.snowflake.labs.streaming.core.IngestClientFactory;
 import com.snowflake.labs.streaming.core.SdkIngestClientFactory;
-import com.snowflake.labs.streaming.core.SnowflakeConnection;
 import com.snowflake.labs.streaming.flink.serialization.SnowflakeRowSerializationSchema;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -42,7 +43,7 @@ public final class SnowflakeSinkBuilder<IN> {
   private String role;
   private String privateKey;
   private String keyPassphrase;
-  private SnowflakeConnection connection;
+  private ClientBuilderCustomizer customizer;
   private String database;
   private String schema;
   private String table;
@@ -87,9 +88,13 @@ public final class SnowflakeSinkBuilder<IN> {
     return this;
   }
 
-  /** Uses this connection instead of the individual URL, user, role and key settings. */
-  public SnowflakeSinkBuilder<IN> connection(SnowflakeConnection connection) {
-    this.connection = Objects.requireNonNull(connection, "connection");
+  /**
+   * Customizes each SDK client on the task manager, just before it is built. Use it to supply
+   * authentication the sink has no setting for, such as an OAuth token provider; {@link #privateKey}
+   * is then not needed. {@link #url}, {@link #user} and {@link #role} still apply.
+   */
+  public SnowflakeSinkBuilder<IN> customizeClient(ClientBuilderCustomizer customizer) {
+    this.customizer = Objects.requireNonNull(customizer, "customizer");
     return this;
   }
 
@@ -145,7 +150,7 @@ public final class SnowflakeSinkBuilder<IN> {
     return this;
   }
 
-  /** Passes a property to SDK setProperties; overrides the connection's property of the same name. */
+  /** Passes a property to SDK setProperties; overrides the sink's own property of the same name. */
   public SnowflakeSinkBuilder<IN> clientProperty(String key, String value) {
     this.clientProperties.put(Objects.requireNonNull(key, "key"),
         Objects.requireNonNull(value, "value"));
@@ -195,11 +200,15 @@ public final class SnowflakeSinkBuilder<IN> {
     if (commitTimeout != null && (commitTimeout.isNegative() || commitTimeout.isZero())) {
       throw new IllegalArgumentException("commitTimeout must be positive");
     }
-    SnowflakeConnection resolvedConnection = connection != null ? connection
-        : SnowflakeConnection.keyPair(url, user, role, privateKey, keyPassphrase);
+    if (customizer == null && (privateKey == null || privateKey.trim().isEmpty())) {
+      throw new IllegalArgumentException(
+          "Set privateKey, or customizeClient(...) to supply authentication such as OAuth");
+    }
+    ConnectionConfig connection =
+        new ConnectionConfig(url, user, role, privateKey, keyPassphrase, customizer);
     ChannelTarget target = new ChannelTarget(database, schema, table, pipe);
     ClientSpec spec =
-        new ClientSpec(resolvedConnection, target, clientProperties, parameterOverrides,
+        new ClientSpec(connection, target, clientProperties, parameterOverrides,
             APPLICATION, ingestClientFactory);
     DeliveryGuarantee guarantee = sourcePositionExtractor == null
         ? deliveryGuarantee : DeliveryGuarantee.EXACTLY_ONCE;
