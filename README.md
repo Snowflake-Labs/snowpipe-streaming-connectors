@@ -384,7 +384,7 @@ these environment variables are set:
 ## Contributing
 
 Issues and pull requests are welcome. Please run `mvn clean verify` before you open a pull
-request. [AGENTS.md](AGENTS.md) describes the project layout and design rules.
+request. Keep engine-independent code in `core` and Flink-specific code in `flink`.
 
 ## License
 
