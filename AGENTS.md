@@ -38,7 +38,9 @@ mvn clean verify
 - **`core` has no Flink imports.** It moves into its own `snowflake-streaming-core` module when a
   second engine arrives. Engine modules adapt it; they don't reimplement client or channel logic.
 - **Share SDK clients per pipe and matching configuration within a JVM.** `IngestClientPool`
-  keys include connection/customizer identity, properties and overrides. Clients own native buffers.
+  keys include logical clientId, connection settings, callback presence, properties and overrides.
+  clientId defaults to appId, works without a customizer, and prefixes unique runtime SDK names.
+  appId independently owns stable channel names. Clients own native buffers.
 - **Guarantee first.** Default at-least-once uses the shared elastic channel, with bounded
   per-writer futures. Checkpoints wait for every writer-local durable acknowledgement, not visibility.
   Never replace channel-wide callbacks or apply `orTimeout` to SDK futures.
@@ -68,11 +70,11 @@ mvn clean verify
   - `private_key`: base64 PKCS#8 DER, with no PEM headers.
   - `private_key_passphrase`, for encrypted keys.
   - `clientProperty` routes to `setProperties`; `parameterOverride` to `setParameterOverrides`.
-    Serializable lambdas (`customizeClient(id, callback)`) run on the task manager after these setters, before
+    Serializable lambdas (`customizeClient(callback)`) run on the task manager after these setters, before
     `build()`. Do not add unreleased SDK calls to the connector; applications own their
     customizer's compatibility. Authentication is `privateKey`, a customizer, or both; there is
     no separate connection object, so `url`, `user` and `role` are always builder settings.
-    The explicit non-secret ID controls pooling; different credentials or callback behavior require
+    The non-secret sink clientId controls pooling; different credentials or callback behavior require
     different IDs. Capture settings only, not a live SDK/provider client.
 - **Channel calls.** `channel.waitForCommit(Predicate<String>, Duration)` waits for a committed
   offset token. `ChannelStatus.getRowsErrorCount()` reports rows the server rejected.

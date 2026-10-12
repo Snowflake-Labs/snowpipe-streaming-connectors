@@ -43,7 +43,7 @@ public final class SnowflakeSinkBuilder<IN> {
   private String role;
   private String privateKey;
   private String keyPassphrase;
-  private String customizerId;
+  private String clientId;
   private ClientBuilderCustomizer customizer;
   private String database;
   private String schema;
@@ -77,6 +77,20 @@ public final class SnowflakeSinkBuilder<IN> {
     return this;
   }
 
+  /**
+   * Logical client identity, independent of authentication and channel names. Defaults to the
+   * {@code appId} passed to {@link #build}. Matching IDs, targets and settings share one SDK client
+   * within a JVM; physical SDK names append a unique suffix. Keep this value non-secret and use
+   * different IDs for different callback credentials or behavior, which cannot be compared.
+   */
+  public SnowflakeSinkBuilder<IN> clientId(String clientId) {
+    if (clientId == null || clientId.trim().isEmpty()) {
+      throw new IllegalArgumentException("clientId must be set");
+    }
+    this.clientId = clientId.trim();
+    return this;
+  }
+
   /** PKCS#8 private key for key-pair authentication, as PEM or bare base64. */
   public SnowflakeSinkBuilder<IN> privateKey(String privateKey) {
     this.privateKey = privateKey;
@@ -97,17 +111,11 @@ public final class SnowflakeSinkBuilder<IN> {
    * <p>The callback may be a lambda with arbitrary setup logic. Capture serializable settings, not
    * live clients. Repeated calls replace the previous customization; they do not accumulate.
    *
-   * @param id stable, non-secret identity for this setup. Matching settings and IDs share one client
-   *     per pipe within a JVM. Use different IDs for different credentials or callback behavior.
    * @param customizer runs after properties and overrides, before the SDK client is built
+   * @see #clientId
    */
-  public SnowflakeSinkBuilder<IN> customizeClient(String id, ClientBuilderCustomizer customizer) {
-    Objects.requireNonNull(customizer, "customizer");
-    if (id == null || id.trim().isEmpty()) {
-      throw new IllegalArgumentException("customizer id must be set");
-    }
-    this.customizerId = id.trim();
-    this.customizer = customizer;
+  public SnowflakeSinkBuilder<IN> customizeClient(ClientBuilderCustomizer customizer) {
+    this.customizer = Objects.requireNonNull(customizer, "customizer");
     return this;
   }
 
@@ -218,10 +226,10 @@ public final class SnowflakeSinkBuilder<IN> {
           "Set privateKey, or customizeClient(...) to supply authentication such as OAuth");
     }
     ConnectionConfig connection =
-        new ConnectionConfig(url, user, role, privateKey, keyPassphrase, customizerId, customizer);
+        new ConnectionConfig(url, user, role, privateKey, keyPassphrase, customizer);
     ChannelTarget target = new ChannelTarget(database, schema, table, pipe);
     ClientSpec spec =
-        new ClientSpec(connection, target, clientProperties, parameterOverrides,
+        new ClientSpec(clientId == null ? appId : clientId, connection, target, clientProperties, parameterOverrides,
             APPLICATION, ingestClientFactory);
     DeliveryGuarantee guarantee = sourcePositionExtractor == null
         ? deliveryGuarantee : DeliveryGuarantee.EXACTLY_ONCE;

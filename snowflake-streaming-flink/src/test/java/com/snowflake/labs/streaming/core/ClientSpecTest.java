@@ -14,7 +14,7 @@ import org.junit.jupiter.api.Test;
 
 class ClientSpecTest {
   private static ClientSpec spec(Map<String, String> properties, Map<String, String> overrides) {
-    return new ClientSpec(new ConnectionConfig("acct.snowflakecomputing.com", "u", "r",
+    return new ClientSpec("app", new ConnectionConfig("acct.snowflakecomputing.com", "u", "r",
         TestKeys.pkcs8Pem(), null), new ChannelTarget("DB", "PUBLIC", "T", null),
         properties, overrides, "test", FakeIngestClientFactory.INSTANCE);
   }
@@ -27,7 +27,7 @@ class ClientSpecTest {
     ClientSpec spec = spec(properties, Map.of("max_client_lag_seconds", "1"));
     properties.put("max_append_bytes_to_buffer", "2");
     IngestClientPool pool = new IngestClientPool(Duration.ofSeconds(1));
-    try (IngestClientPool.Lease lease = pool.acquire(spec, "app")) {
+    try (IngestClientPool.Lease lease = pool.acquire(spec)) {
       FakeIngestClient client = (FakeIngestClient) lease.client();
       assertThat(client.properties()).containsEntry("max_append_bytes_to_buffer", "1048576")
           .doesNotContainKey("max_client_lag_seconds");

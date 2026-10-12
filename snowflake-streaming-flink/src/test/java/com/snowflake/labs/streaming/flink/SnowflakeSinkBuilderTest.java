@@ -35,6 +35,7 @@ class SnowflakeSinkBuilderTest {
         .isEqualTo(Duration.ofMinutes(2));
     assertThat(sink.getClientSpec().getTarget().usesDefaultPipe()).isTrue();
     assertThat(sink.getAppId()).isEqualTo("job-1");
+    assertThat(sink.getClientSpec().getClientId()).isEqualTo("job-1");
     assertThat(sink.usesStatefulChannels()).isFalse();
   }
 
@@ -111,7 +112,7 @@ class SnowflakeSinkBuilderTest {
   @Test
   void customizeClientReplacesThePrivateKey() throws Exception {
     SnowflakeSink<Long> sink = validBuilder().privateKey(null)
-        .customizeClient("no-op", builder -> {}).build("job");
+        .clientId("no-op").customizeClient(builder -> {}).build("job");
     assertThat(InstantiationUtil.clone(sink, getClass().getClassLoader()).getClientSpec())
         .isEqualTo(sink.getClientSpec());
   }
@@ -120,18 +121,41 @@ class SnowflakeSinkBuilderTest {
   void requiresAPrivateKeyOrACustomizer() {
     assertThatThrownBy(() -> validBuilder().privateKey(null).build("job"))
         .hasMessageContaining("privateKey").hasMessageContaining("customizeClient");
-    assertThatThrownBy(() -> validBuilder().privateKey(null).customizeClient("no-op", builder -> {})
+    assertThatThrownBy(() -> validBuilder().privateKey(null).customizeClient(builder -> {})
         .user(null).build("job")).hasMessageContaining("user");
   }
 
   @Test
   void requiresACallbackAndNonBlankSharingId() {
-    assertThatThrownBy(() -> validBuilder().customizeClient("id", null))
+    assertThatThrownBy(() -> validBuilder().customizeClient(null))
         .hasMessageContaining("customizer");
-    assertThatThrownBy(() -> validBuilder().customizeClient(null, builder -> {}))
-        .hasMessageContaining("customizer id");
-    assertThatThrownBy(() -> validBuilder().customizeClient(" ", builder -> {}))
-        .hasMessageContaining("customizer id");
+    assertThatThrownBy(() -> validBuilder().clientId(null)).hasMessageContaining("clientId");
+    assertThatThrownBy(() -> validBuilder().clientId(" ")).hasMessageContaining("clientId");
+  }
+
+  @Test
+  void explicitIdentityIsIndependentOfChannelIdentityAndSetterOrder() throws Exception {
+    SnowflakeSink<Long> first = validBuilder().clientId("shared-client")
+        .customizeClient(builder -> {}).build("first-channel");
+    SnowflakeSink<Long> second = validBuilder().customizeClient(builder -> {})
+        .clientId("shared-client").build("second-channel");
+    assertThat(first.getClientSpec()).isEqualTo(second.getClientSpec());
+    assertThat(first.getAppId()).isEqualTo("first-channel");
+    assertThat(second.getAppId()).isEqualTo("second-channel");
+    assertThat(SnowflakeSinkWriter.channelName(first.getAppId(), 0)).isEqualTo("first-channel_0");
+    assertThat(InstantiationUtil.clone(first, getClass().getClassLoader()).getClientSpec())
+        .isEqualTo(first.getClientSpec());
+    assertThat(validBuilder().build("a").getClientSpec())
+        .isNotEqualTo(validBuilder().build("b").getClientSpec());
+    assertThat(validBuilder().clientId("shared-client").build("first-channel").getClientSpec())
+        .isNotEqualTo(first.getClientSpec()); // No callback must not reuse a customized client.
+  }
+
+  @Test
+  void defaultIdentityResolvesPerBuildWithoutMutatingBuilder() {
+    SnowflakeSinkBuilder<Long> builder = validBuilder().customizeClient(sdk -> {});
+    assertThat(builder.build("first").getClientSpec().getClientId()).isEqualTo("first");
+    assertThat(builder.build("second").getClientSpec().getClientId()).isEqualTo("second");
   }
 
   @Test

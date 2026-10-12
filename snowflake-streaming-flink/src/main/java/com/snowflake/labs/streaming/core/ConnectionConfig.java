@@ -24,21 +24,19 @@ public final class ConnectionConfig implements Serializable {
   private final String privateKey;
   private final String privateKeyPassphrase;
   private final ClientBuilderCustomizer customizer;
-  private final String customizerId;
 
   /** Key-pair authentication. */
   public ConnectionConfig(
       String url, String user, String role, String privateKey, String privateKeyPassphrase) {
-    this(url, user, role, privateKey, privateKeyPassphrase, null, null);
+    this(url, user, role, privateKey, privateKeyPassphrase, null);
   }
 
   /**
    * @param privateKey may be null when {@code customizer} supplies authentication
-   * @param customizerId non-secret sharing identity; null only when there is no customizer
    * @param customizer may be null for key-pair authentication
    */
   public ConnectionConfig(String url, String user, String role, String privateKey,
-      String privateKeyPassphrase, String customizerId, ClientBuilderCustomizer customizer) {
+      String privateKeyPassphrase, ClientBuilderCustomizer customizer) {
     this.url = requireNonBlank(url, "url");
     this.user = requireNonBlank(user, "user");
     this.role = blankToNull(role);
@@ -49,10 +47,6 @@ public final class ConnectionConfig implements Serializable {
       throw new IllegalArgumentException("keyPassphrase is set without a privateKey");
     }
     this.customizer = customizer;
-    if (customizer == null && customizerId != null) {
-      throw new IllegalArgumentException("customizer id is set without a customizer");
-    }
-    this.customizerId = customizer == null ? null : requireNonBlank(customizerId, "customizer id");
     // Fail at job-construction time rather than on the task managers.
     hostOf(this.url);
     if (this.privateKey != null) {
@@ -157,6 +151,7 @@ public final class ConnectionConfig implements Serializable {
 
   @Override
   public boolean equals(Object o) {
+    // Callback equivalence is the caller's clientId contract in ClientSpec, not lambda identity.
     if (this == o) {
       return true;
     }
@@ -169,17 +164,17 @@ public final class ConnectionConfig implements Serializable {
         && Objects.equals(role, that.role)
         && Objects.equals(privateKey, that.privateKey)
         && Objects.equals(privateKeyPassphrase, that.privateKeyPassphrase)
-        && Objects.equals(customizerId, that.customizerId);
+        && (customizer != null) == (that.customizer != null);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(url, user, role, privateKey, privateKeyPassphrase, customizerId);
+    return Objects.hash(url, user, role, privateKey, privateKeyPassphrase, customizer != null);
   }
 
   @Override
   public String toString() {
-    // Never print credentials. Customizer IDs are caller-provided and may carry secrets too.
+    // Never print credentials or callback captures.
     return "ConnectionConfig{url=" + url + ", user=" + user + ", role=" + role
         + (customizer == null ? "" : ", customized") + "}";
   }

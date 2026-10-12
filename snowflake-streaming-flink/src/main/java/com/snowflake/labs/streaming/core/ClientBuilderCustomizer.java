@@ -9,7 +9,7 @@ import java.io.Serializable;
  *
  * <p>Flink serializes the callback and everything it captures into the job graph. Capture serializable
  * settings only; create live objects, such as token providers, inside {@link #customize}.
- * The separate ID passed to {@code customizeClient(id, callback)} controls client sharing.
+ * The sink's {@code clientId} controls client sharing, independently of this callback.
  */
 @FunctionalInterface
 public interface ClientBuilderCustomizer extends Serializable {

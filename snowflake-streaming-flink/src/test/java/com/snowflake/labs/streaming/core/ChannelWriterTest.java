@@ -33,7 +33,7 @@ class ChannelWriterTest {
 
   @Test
   void appendsWithIncreasingTokensAndCommitsOnFlush() throws Exception {
-    try (ChannelWriter w = ChannelWriter.open(pool, spec, "app", "app_0")) {
+    try (ChannelWriter w = ChannelWriter.open(pool, spec, "app_0")) {
       w.append(row(1));
       w.append(row(2));
       assertThat(w.getLastAppendedOffset()).isEqualTo(2);
@@ -50,7 +50,7 @@ class ChannelWriterTest {
   @Test
   void resumesFromCommittedToken() throws Exception {
     FakeSnowflake.channel("app_0").setCommittedToken("41");
-    try (ChannelWriter w = ChannelWriter.open(pool, spec, "app", "app_0")) {
+    try (ChannelWriter w = ChannelWriter.open(pool, spec, "app_0")) {
       assertThat(w.getLastCommittedOffset()).isEqualTo(41);
       w.append(row(1));
       w.flushAndAwaitCommit(Duration.ofSeconds(1));
@@ -60,7 +60,7 @@ class ChannelWriterTest {
 
   @Test
   void flushWithNothingNewDoesNotWait() throws Exception {
-    try (ChannelWriter w = ChannelWriter.open(pool, spec, "app", "app_0")) {
+    try (ChannelWriter w = ChannelWriter.open(pool, spec, "app_0")) {
       client().holdCommits = true;
       w.flushAndAwaitCommit(Duration.ofMillis(1)); // would time out if it waited
     }
@@ -68,7 +68,7 @@ class ChannelWriterTest {
 
   @Test
   void failsWhenCommitDoesNotArrive() throws Exception {
-    try (ChannelWriter w = ChannelWriter.open(pool, spec, "app", "app_0")) {
+    try (ChannelWriter w = ChannelWriter.open(pool, spec, "app_0")) {
       client().holdCommits = true;
       w.append(row(1));
       assertThatThrownBy(() -> w.flushAndAwaitCommit(Duration.ofMillis(10)))
@@ -80,7 +80,7 @@ class ChannelWriterTest {
 
   @Test
   void wrapsSdkAppendErrors() throws Exception {
-    try (ChannelWriter w = ChannelWriter.open(pool, spec, "app", "app_0")) {
+    try (ChannelWriter w = ChannelWriter.open(pool, spec, "app_0")) {
       client().failAppends = true;
       assertThatThrownBy(() -> w.append(row(1)))
           .isInstanceOf(IOException.class)
@@ -93,7 +93,7 @@ class ChannelWriterTest {
   @Test
   void rejectsForeignOffsetTokens() {
     FakeSnowflake.channel("app_0").setCommittedToken("kafka-partition-3");
-    assertThatThrownBy(() -> ChannelWriter.open(pool, spec, "app", "app_0"))
+    assertThatThrownBy(() -> ChannelWriter.open(pool, spec, "app_0"))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("did not write");
     // The lease taken for the failed open must be released.
@@ -102,7 +102,7 @@ class ChannelWriterTest {
 
   @Test
   void recordsRowErrorsAfterCommit() throws Exception {
-    try (ChannelWriter w = ChannelWriter.open(pool, spec, "app", "app_0")) {
+    try (ChannelWriter w = ChannelWriter.open(pool, spec, "app_0")) {
       w.append(row(1));
       FakeSnowflake.channel("app_0").setRowsErrorCount(1);
       w.flushAndAwaitCommit(Duration.ofSeconds(1));
@@ -112,7 +112,7 @@ class ChannelWriterTest {
 
   @Test
   void closeReleasesLeaseAndDropsUnflushedRows() throws Exception {
-    ChannelWriter w = ChannelWriter.open(pool, spec, "app", "app_0");
+    ChannelWriter w = ChannelWriter.open(pool, spec, "app_0");
     FakeIngestClient client = client();
     w.append(row(1));
     w.close();

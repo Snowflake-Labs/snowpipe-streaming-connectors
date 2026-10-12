@@ -129,6 +129,7 @@ public class EventSerializer implements SnowflakeRowSerializationSchema<Event> {
 | `url` | yes | Account URL, such as `https://myorg-myaccount.snowflakecomputing.com`. |
 | `user` | yes | Snowflake user. |
 | `role` | no | Role to ingest with. Defaults to the user's default role. |
+| `clientId` | no | Non-secret logical client identity and SDK name prefix; defaults to `build(appId)`. Matching IDs, targets and settings share a client within a JVM. Independent of channel names. |
 | `privateKey` | without `customizeClient` | PKCS#8 private key, as PEM or base64. |
 | `keyPassphrase` | no | Passphrase for an encrypted private key. |
 | `database`, `schema`, `table` | yes | Target table. |
@@ -137,7 +138,7 @@ public class EventSerializer implements SnowflakeRowSerializationSchema<Event> {
 | `deliveryGuarantee` | no | `AT_LEAST_ONCE` (default) or `NONE`; `EXACTLY_ONCE` requires an extractor. |
 | `statefulChannels()` | no | Opts into one ordered named channel per subtask. Redundant with `exactlyOnce`. |
 | `exactlyOnce(extractor)` | no | Enables source-aligned exactly-once and implies stateful channels. Cannot combine with `NONE`. |
-| `customizeClient(id, callback)` | without `privateKey` | Runs a serializable lambda on the SDK builder before building each client. The non-secret ID controls client sharing. See [Authentication](#authentication). |
+| `customizeClient(callback)` | without `privateKey` | Runs a serializable lambda on the SDK builder before building each client. See [Authentication](#authentication). |
 | `commitTimeout` | no | Wait for elastic acknowledgements (default 10 minutes), or each named channel's commit (default 2 minutes). |
 | `clientProperty(key, value)` | no | Passes to SDK `setProperties`, overriding the sink's own property with the same name. |
 | `parameterOverride(key, value)` | no | Passes to SDK `setParameterOverrides`, separately from client properties. |
@@ -270,7 +271,8 @@ your identity library:
 
 ```java
 builder.url(url).user("FLINK_USER").role("FLINK_INGEST")
-    .customizeClient("corporate-oauth-v1", sdkBuilder -> {
+    .clientId("corporate-ingest")
+    .customizeClient(sdkBuilder -> {
         IdentityBroker broker = IdentityBroker.create(brokerSettings);
         sdkBuilder.setOAuthTokenProvider(() -> broker.accessToken());
     });
@@ -282,29 +284,39 @@ creates an SDK client; the inner lambda fetches a fresh token whenever the SDK a
 The outer lambda can contain multiple statements and configure other SDK builder options as well.
 It configures the builder; the connector calls `build()`.
 
-A customizer follows three rules:
+A customizer follows these rules:
 
 - **Capture settings, not live objects.** `ClientBuilderCustomizer` is a serializable functional
   interface. Flink serializes the lambda and its captures into the job graph. Create token
   providers and library clients inside the lambda.
 - **The callback runs on the task manager** once per SDK client, after the sink's connection
   properties and parameter overrides are applied and before the client is built.
-- **The first argument decides client sharing.** Sinks with the same settings, pipe and ID share
-  one SDK client within a JVM. Keep the ID stable and free of secrets. Use different IDs for
-  different credentials or callback behavior: the connector does not compare lambda bodies or
-  captured settings. Repeated `customizeClient` calls replace the callback rather than composing it.
+- Repeated `customizeClient` calls replace the callback rather than composing it.
 
 The connector compiles against released SDK **1.8.1**, which has no token-provider API, and never
 calls one itself. `setOAuthTokenProvider` above comes from a preview SDK build that the
 application supplies. The customer example uses private SDK **1.9.0.7**. Do not assume later SDKs
 have the same callback API; compile and test your customization against the exact SDK you deploy.
 
+### Client identity and sharing
+
+`clientId` is a sink setting for both key-pair and customized clients. It defaults to `build(appId)`;
+different application IDs therefore use separate clients unless you explicitly set the same client ID.
+Within a JVM, sinks share a client only when the logical ID, target, connection properties, parameter
+overrides and customization presence match. Callback bodies and captured settings cannot be compared:
+use different client IDs for different callback credentials or behavior.
+
+Each physical SDK client is named `<clientId>-<UUID>`; the non-secret ID appears in logs.
+`appId` still determines named channels and recovery identity. Changing `clientId` does not rename
+those channels. Sharing a client does not mean sharing a named channel: keep `appId` unique per sink
+writing to the same target and stable across restarts.
+
 ### SDK settings
 
 Use `clientProperty` for SDK client configuration, and `parameterOverride` for SDK parameter
 overrides. The connector passes these through rather than validating SDK-specific names or
 values. Routing is locally tested; the effects of individual memory or lag settings have not
-been verified against a live service. Settings and customizer identity must match to share clients.
+been verified against a live service. Settings and logical client identity must match to share clients.
 
 ### Errors
 

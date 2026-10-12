@@ -174,7 +174,7 @@ class SnowflakeSinkMiniClusterTest {
   void customizerRunsOnlyOnTaskManagerAfterJobSerialization() throws Exception {
     WorkerCustomizer settings = new WorkerCustomizer();
     SnowflakeSink<Long> sink = SnowflakeSinkBuilderTest.validBuilder().privateKey(null)
-        .customizeClient("test-worker-provider", builder -> settings.customize(builder)).build("custom");
+        .clientId("test-worker-provider").customizeClient(builder -> settings.customize(builder)).build("custom");
     assertThat(WorkerCustomizer.CALLED_THREADS).isEmpty();
     StreamExecutionEnvironment env = env();
     env.fromSequence(1, 100).sinkTo(sink).name("customized-sink");

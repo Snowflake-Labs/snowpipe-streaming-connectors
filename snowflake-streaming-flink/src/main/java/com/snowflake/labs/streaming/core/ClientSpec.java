@@ -11,6 +11,7 @@ import java.util.Properties;
 public final class ClientSpec implements Serializable {
   private static final long serialVersionUID = 1L;
 
+  private final String clientId;
   private final ConnectionConfig connection;
   private final ChannelTarget target;
   private final LinkedHashMap<String, String> parameterOverrides;
@@ -19,27 +20,35 @@ public final class ClientSpec implements Serializable {
   private final IngestClientFactory factory;
 
   public ClientSpec(
+      String clientId,
       ConnectionConfig connection,
       ChannelTarget target,
       Map<String, String> parameterOverrides,
       String application,
       IngestClientFactory factory) {
-    this(connection, target, Collections.emptyMap(), parameterOverrides, application, factory);
+    this(clientId, connection, target, Collections.emptyMap(), parameterOverrides, application, factory);
   }
 
   public ClientSpec(
+      String clientId,
       ConnectionConfig connection,
       ChannelTarget target,
       Map<String, String> clientProperties,
       Map<String, String> parameterOverrides,
       String application,
       IngestClientFactory factory) {
+    this.clientId = ConnectionConfig.requireNonBlank(clientId, "clientId");
     this.connection = Objects.requireNonNull(connection, "connection");
     this.target = Objects.requireNonNull(target, "target");
     this.parameterOverrides = new LinkedHashMap<>(parameterOverrides);
     this.clientProperties = new LinkedHashMap<>(clientProperties);
     this.application = Objects.requireNonNull(application, "application");
     this.factory = Objects.requireNonNull(factory, "factory");
+  }
+
+  /** Logical pooling identity and prefix for unique physical SDK client names. */
+  public String getClientId() {
+    return clientId;
   }
 
   public ChannelTarget getTarget() {
@@ -82,7 +91,8 @@ public final class ClientSpec implements Serializable {
       return false;
     }
     ClientSpec that = (ClientSpec) o;
-    return connection.equals(that.connection)
+    return clientId.equals(that.clientId)
+        && connection.equals(that.connection)
         && target.equals(that.target)
         && parameterOverrides.equals(that.parameterOverrides)
         && clientProperties.equals(that.clientProperties)
@@ -92,7 +102,7 @@ public final class ClientSpec implements Serializable {
 
   @Override
   public int hashCode() {
-    return Objects.hash(connection, target, clientProperties, parameterOverrides, application, factory);
+    return Objects.hash(clientId, connection, target, clientProperties, parameterOverrides, application, factory);
   }
 
   @Override
