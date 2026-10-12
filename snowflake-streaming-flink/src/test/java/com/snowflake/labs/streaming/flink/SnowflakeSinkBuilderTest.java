@@ -5,8 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory;
 import com.snowflake.labs.streaming.core.testing.TestKeys;
-import com.snowflake.labs.streaming.core.ClientBuilderCustomizer;
-import com.snowflake.ingest.streaming.SnowflakeStreamingIngestClientFactory;
 import java.time.Duration;
 import java.util.Collections;
 import org.apache.flink.connector.base.DeliveryGuarantee;
@@ -113,7 +111,7 @@ class SnowflakeSinkBuilderTest {
   @Test
   void customizeClientReplacesThePrivateKey() throws Exception {
     SnowflakeSink<Long> sink = validBuilder().privateKey(null)
-        .customizeClient(new NoOpCustomizer()).build("job");
+        .customizeClient("no-op", builder -> {}).build("job");
     assertThat(InstantiationUtil.clone(sink, getClass().getClassLoader()).getClientSpec())
         .isEqualTo(sink.getClientSpec());
   }
@@ -122,15 +120,18 @@ class SnowflakeSinkBuilderTest {
   void requiresAPrivateKeyOrACustomizer() {
     assertThatThrownBy(() -> validBuilder().privateKey(null).build("job"))
         .hasMessageContaining("privateKey").hasMessageContaining("customizeClient");
-    assertThatThrownBy(() -> validBuilder().privateKey(null).customizeClient(new NoOpCustomizer())
+    assertThatThrownBy(() -> validBuilder().privateKey(null).customizeClient("no-op", builder -> {})
         .user(null).build("job")).hasMessageContaining("user");
   }
 
-  static final class NoOpCustomizer implements ClientBuilderCustomizer {
-    @Override
-    public String id() { return "no-op"; }
-    @Override
-    public void customize(SnowflakeStreamingIngestClientFactory.Builder builder) {}
+  @Test
+  void requiresACallbackAndNonBlankSharingId() {
+    assertThatThrownBy(() -> validBuilder().customizeClient("id", null))
+        .hasMessageContaining("customizer");
+    assertThatThrownBy(() -> validBuilder().customizeClient(null, builder -> {}))
+        .hasMessageContaining("customizer id");
+    assertThatThrownBy(() -> validBuilder().customizeClient(" ", builder -> {}))
+        .hasMessageContaining("customizer id");
   }
 
   @Test

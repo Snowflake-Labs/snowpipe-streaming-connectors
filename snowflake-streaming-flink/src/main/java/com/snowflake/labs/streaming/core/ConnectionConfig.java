@@ -29,15 +29,16 @@ public final class ConnectionConfig implements Serializable {
   /** Key-pair authentication. */
   public ConnectionConfig(
       String url, String user, String role, String privateKey, String privateKeyPassphrase) {
-    this(url, user, role, privateKey, privateKeyPassphrase, null);
+    this(url, user, role, privateKey, privateKeyPassphrase, null, null);
   }
 
   /**
    * @param privateKey may be null when {@code customizer} supplies authentication
+   * @param customizerId non-secret sharing identity; null only when there is no customizer
    * @param customizer may be null for key-pair authentication
    */
   public ConnectionConfig(String url, String user, String role, String privateKey,
-      String privateKeyPassphrase, ClientBuilderCustomizer customizer) {
+      String privateKeyPassphrase, String customizerId, ClientBuilderCustomizer customizer) {
     this.url = requireNonBlank(url, "url");
     this.user = requireNonBlank(user, "user");
     this.role = blankToNull(role);
@@ -48,7 +49,10 @@ public final class ConnectionConfig implements Serializable {
       throw new IllegalArgumentException("keyPassphrase is set without a privateKey");
     }
     this.customizer = customizer;
-    this.customizerId = customizer == null ? null : requireNonBlank(customizer.id(), "customizer id");
+    if (customizer == null && customizerId != null) {
+      throw new IllegalArgumentException("customizer id is set without a customizer");
+    }
+    this.customizerId = customizer == null ? null : requireNonBlank(customizerId, "customizer id");
     // Fail at job-construction time rather than on the task managers.
     hostOf(this.url);
     if (this.privateKey != null) {

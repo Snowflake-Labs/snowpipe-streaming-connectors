@@ -43,6 +43,7 @@ public final class SnowflakeSinkBuilder<IN> {
   private String role;
   private String privateKey;
   private String keyPassphrase;
+  private String customizerId;
   private ClientBuilderCustomizer customizer;
   private String database;
   private String schema;
@@ -92,9 +93,21 @@ public final class SnowflakeSinkBuilder<IN> {
    * Customizes each SDK client on the task manager, just before it is built. Use it to supply
    * authentication the sink has no setting for, such as an OAuth token provider; {@link #privateKey}
    * is then not needed. {@link #url}, {@link #user} and {@link #role} still apply.
+   *
+   * <p>The callback may be a lambda with arbitrary setup logic. Capture serializable settings, not
+   * live clients. Repeated calls replace the previous customization; they do not accumulate.
+   *
+   * @param id stable, non-secret identity for this setup. Matching settings and IDs share one client
+   *     per pipe within a JVM. Use different IDs for different credentials or callback behavior.
+   * @param customizer runs after properties and overrides, before the SDK client is built
    */
-  public SnowflakeSinkBuilder<IN> customizeClient(ClientBuilderCustomizer customizer) {
-    this.customizer = Objects.requireNonNull(customizer, "customizer");
+  public SnowflakeSinkBuilder<IN> customizeClient(String id, ClientBuilderCustomizer customizer) {
+    Objects.requireNonNull(customizer, "customizer");
+    if (id == null || id.trim().isEmpty()) {
+      throw new IllegalArgumentException("customizer id must be set");
+    }
+    this.customizerId = id.trim();
+    this.customizer = customizer;
     return this;
   }
 
@@ -205,7 +218,7 @@ public final class SnowflakeSinkBuilder<IN> {
           "Set privateKey, or customizeClient(...) to supply authentication such as OAuth");
     }
     ConnectionConfig connection =
-        new ConnectionConfig(url, user, role, privateKey, keyPassphrase, customizer);
+        new ConnectionConfig(url, user, role, privateKey, keyPassphrase, customizerId, customizer);
     ChannelTarget target = new ChannelTarget(database, schema, table, pipe);
     ClientSpec spec =
         new ClientSpec(connection, target, clientProperties, parameterOverrides,

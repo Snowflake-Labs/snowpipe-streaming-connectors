@@ -137,7 +137,7 @@ public class EventSerializer implements SnowflakeRowSerializationSchema<Event> {
 | `deliveryGuarantee` | no | `AT_LEAST_ONCE` (default) or `NONE`; `EXACTLY_ONCE` requires an extractor. |
 | `statefulChannels()` | no | Opts into one ordered named channel per subtask. Redundant with `exactlyOnce`. |
 | `exactlyOnce(extractor)` | no | Enables source-aligned exactly-once and implies stateful channels. Cannot combine with `NONE`. |
-| `customizeClient(customizer)` | without `privateKey` | Customizes each SDK client before it is built, for example to supply an OAuth token provider. See [Authentication](#authentication). |
+| `customizeClient(id, callback)` | without `privateKey` | Runs a serializable lambda on the SDK builder before building each client. The non-secret ID controls client sharing. See [Authentication](#authentication). |
 | `commitTimeout` | no | Wait for elastic acknowledgements (default 10 minutes), or each named channel's commit (default 2 minutes). |
 | `clientProperty(key, value)` | no | Passes to SDK `setProperties`, overriding the sink's own property with the same name. |
 | `parameterOverride(key, value)` | no | Passes to SDK `setParameterOverrides`, separately from client properties. |
@@ -269,47 +269,35 @@ or with your own code, through `customizeClient`. For example, External OAuth wi
 your identity library:
 
 ```java
-import com.snowflake.ingest.streaming.SnowflakeStreamingIngestClientFactory;
-import com.snowflake.labs.streaming.core.ClientBuilderCustomizer;
-
-public final class BrokerOAuth implements ClientBuilderCustomizer {
-  private final String brokerSettings; // settings only: this object is serialized with the job
-
-  public BrokerOAuth(String brokerSettings) {
-    this.brokerSettings = brokerSettings;
-  }
-
-  @Override
-  public String id() {
-    return "broker-oauth:" + brokerSettings; // stable and non-secret
-  }
-
-  @Override
-  public void customize(SnowflakeStreamingIngestClientFactory.Builder builder) {
-    IdentityBroker broker = IdentityBroker.create(brokerSettings); // runs on the task manager
-    builder.setOAuthTokenProvider(broker::accessToken);
-  }
-}
-
 builder.url(url).user("FLINK_USER").role("FLINK_INGEST")
-    .customizeClient(new BrokerOAuth(settings));
+    .customizeClient("corporate-oauth-v1", sdkBuilder -> {
+        IdentityBroker broker = IdentityBroker.create(brokerSettings);
+        sdkBuilder.setOAuthTokenProvider(() -> broker.accessToken());
+    });
 ```
+
+`IdentityBroker` is a placeholder for your identity library. Capture serializable `brokerSettings`,
+not a live broker or the enclosing application configuration. The outer lambda runs when a worker
+creates an SDK client; the inner lambda fetches a fresh token whenever the SDK asks for one.
+The outer lambda can contain multiple statements and configure other SDK builder options as well.
+It configures the builder; the connector calls `build()`.
 
 A customizer follows three rules:
 
-- **Hold settings, not live objects.** Flink serializes it into the job graph. Create token
-  providers and library clients inside `customize`.
-- **`customize` runs on the task manager** once per SDK client, after the sink's connection
+- **Capture settings, not live objects.** `ClientBuilderCustomizer` is a serializable functional
+  interface. Flink serializes the lambda and its captures into the job graph. Create token
+  providers and library clients inside the lambda.
+- **The callback runs on the task manager** once per SDK client, after the sink's connection
   properties and parameter overrides are applied and before the client is built.
-- **`id()` decides client sharing.** Sinks with the same settings and an equal ID share one SDK
-  client per task manager. Keep it stable and free of secrets; give different credentials
-  different IDs.
+- **The first argument decides client sharing.** Sinks with the same settings, pipe and ID share
+  one SDK client within a JVM. Keep the ID stable and free of secrets. Use different IDs for
+  different credentials or callback behavior: the connector does not compare lambda bodies or
+  captured settings. Repeated `customizeClient` calls replace the callback rather than composing it.
 
 The connector compiles against released SDK **1.8.1**, which has no token-provider API, and never
 calls one itself. `setOAuthTokenProvider` above comes from a preview SDK build that the
-application supplies. The SDK change in review names it `setAuthTokenProvider`, taking an
-`AuthTokenProvider`, and requires the client property `authorization_type=OAuth` (set it with
-`clientProperty`). Test your customizer against the SDK version you deploy.
+application supplies. The customer example uses private SDK **1.9.0.7**. Do not assume later SDKs
+have the same callback API; compile and test your customization against the exact SDK you deploy.
 
 ### SDK settings
 

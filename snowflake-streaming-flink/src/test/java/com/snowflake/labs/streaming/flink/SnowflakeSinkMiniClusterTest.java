@@ -172,8 +172,9 @@ class SnowflakeSinkMiniClusterTest {
 
   @Test
   void customizerRunsOnlyOnTaskManagerAfterJobSerialization() throws Exception {
+    WorkerCustomizer settings = new WorkerCustomizer();
     SnowflakeSink<Long> sink = SnowflakeSinkBuilderTest.validBuilder().privateKey(null)
-        .customizeClient(new WorkerCustomizer()).build("custom");
+        .customizeClient("test-worker-provider", builder -> settings.customize(builder)).build("custom");
     assertThat(WorkerCustomizer.CALLED_THREADS).isEmpty();
     StreamExecutionEnvironment env = env();
     env.fromSequence(1, 100).sinkTo(sink).name("customized-sink");
@@ -190,8 +191,6 @@ class SnowflakeSinkMiniClusterTest {
       input.defaultReadObject();
       deserialized = true;
     }
-    @Override
-    public String id() { return "test-worker-provider"; }
     @Override
     public void customize(SnowflakeStreamingIngestClientFactory.Builder builder) {
       if (!deserialized) {
