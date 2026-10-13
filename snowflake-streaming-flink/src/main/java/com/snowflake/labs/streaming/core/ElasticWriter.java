@@ -25,15 +25,15 @@ public final class ElasticWriter implements AutoCloseable {
     this.maxInFlight = maxInFlight;
   }
 
-  public static ElasticWriter open(IngestClientPool pool, ClientSpec spec, String appId) {
-    return open(pool, spec, appId, DEFAULT_MAX_IN_FLIGHT);
+  public static ElasticWriter open(IngestClientPool pool, ClientSpec spec) {
+    return open(pool, spec, DEFAULT_MAX_IN_FLIGHT);
   }
 
-  static ElasticWriter open(IngestClientPool pool, ClientSpec spec, String appId, int maxInFlight) {
+  static ElasticWriter open(IngestClientPool pool, ClientSpec spec, int maxInFlight) {
     if (maxInFlight <= 0) {
       throw new IllegalArgumentException("maxInFlight must be positive");
     }
-    IngestClientPool.Lease lease = pool.acquire(spec, appId);
+    IngestClientPool.Lease lease = pool.acquire(spec);
     try {
       return new ElasticWriter(lease, maxInFlight);
     } catch (RuntimeException e) {

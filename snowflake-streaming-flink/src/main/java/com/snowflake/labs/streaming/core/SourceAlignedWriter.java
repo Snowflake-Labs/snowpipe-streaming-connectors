@@ -26,7 +26,7 @@ public final class SourceAlignedWriter implements AutoCloseable {
     }
     ChannelWriter channel = channels.get(partitionKey);
     if (channel == null) {
-      channel = ChannelWriter.openSourceAligned(pool, spec, appId, channelName(appId, partitionKey));
+      channel = ChannelWriter.openSourceAligned(pool, spec, channelName(appId, partitionKey));
       channels.put(partitionKey, channel);
     }
     return channel.appendSourceRow(row, token);

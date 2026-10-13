@@ -8,7 +8,7 @@ with the high-performance architecture.
 |---|---|---|
 | [`snowflake-streaming-flink`](snowflake-streaming-flink) | Apache Flink 2.1 | Preview |
 
-> **Preview.** This project is under active development and has not been released. APIs and
+> **Preview 0.3.0.** Distributed as versioned source, not a supported product release. APIs and
 > configuration may change before 1.0. It is a community project, not an official Snowflake
 > product, and is not covered by Snowflake Support.
 
@@ -20,8 +20,8 @@ with the high-performance architecture.
   Snowpipe Streaming SDK, with no staging files and no warehouse.
 - **At-least-once by default.** Each Flink checkpoint waits for durable acknowledgements from the
   elastic channel. Opt into ordered stateful channels or source-aligned exactly-once delivery.
-- **Efficient on task managers.** All writers for the same table in a task manager share one
-  SDK client when their connection and tuning settings match.
+- **Efficient on task managers.** Writers with matching logical client IDs, targets, connection
+  and tuning settings share one SDK client within a task manager.
 - **Default or named pipes.** Stream into a table through its default pipe, or through a pipe
   you define to transform or cluster data in flight.
 
@@ -45,12 +45,13 @@ with the high-performance architecture.
 
 ### Installation
 
-Releases aren't published to Maven Central yet. To use the connector before then, build it from
-source and install it into your local Maven repository:
+Version 0.3.0 is not published to Maven Central. Build the `v0.3.0` source tag (or the matching
+source archive) and install it into your local Maven repository:
 
 ```bash
 git clone <this repository>
 cd snowflake-streaming-connectors
+git checkout v0.3.0
 mvn clean install -DskipTests
 ```
 
@@ -60,12 +61,26 @@ Then add the dependency to your job:
 <dependency>
   <groupId>com.snowflake.labs</groupId>
   <artifactId>snowflake-streaming-flink</artifactId>
-  <version>0.2.0-SNAPSHOT</version>
+  <version>0.3.0</version>
 </dependency>
 ```
 
 Flink itself (`flink-streaming-java`) is a `provided` dependency. Package the connector, and the
 Snowpipe Streaming SDK it brings in, into your job jar.
+
+### Changes in 0.3.0
+
+- Replace `connection(SnowflakeConnection...)` with the sink's `url`, `user`, `role` and
+  `privateKey` settings, or supply authentication in `customizeClient(callback)`.
+- `ClientBuilderCustomizer` is now a serializable functional interface; pass a lambda rather
+  than implementing an `id()` method. There is no two-argument `customizeClient` overload.
+- Use sink-level `clientId` for logical client sharing and SDK name prefixes. It defaults to
+  `build(appId)`, so different applications no longer share by settings alone. Physical SDK
+  names have unique suffixes; recovery channel names still depend on `appId`.
+
+These are breaking changes from the earlier 0.2.0 snapshot. Delivery guarantees and offset-token
+formats are unchanged. The connector still compiles against public SDK 1.8.1; applications own
+compatibility with any alternate SDK they supply.
 
 ### Quick start
 
@@ -126,10 +141,11 @@ public class EventSerializer implements SnowflakeRowSerializationSchema<Event> {
 
 | Builder method | Required | Description |
 |---|---|---|
-| `url` | without `connection` | Account URL, such as `https://myorg-myaccount.snowflakecomputing.com`. |
-| `user` | without `connection` | Snowflake user. |
+| `url` | yes | Account URL, such as `https://myorg-myaccount.snowflakecomputing.com`. |
+| `user` | yes | Snowflake user. |
 | `role` | no | Role to ingest with. Defaults to the user's default role. |
-| `privateKey` | without `connection` | PKCS#8 private key, as PEM or base64. |
+| `clientId` | no | Non-secret logical client identity and SDK name prefix; defaults to `build(appId)`. Matching IDs, targets and settings share a client within a JVM. Independent of channel names. |
+| `privateKey` | without `customizeClient` | PKCS#8 private key, as PEM or base64. |
 | `keyPassphrase` | no | Passphrase for an encrypted private key. |
 | `database`, `schema`, `table` | yes | Target table. |
 | `pipe` | no | Named pipe to stream through. Defaults to the table's default pipe, `<TABLE>-STREAMING`. Quote case-sensitive names, for example `"\"events_pipe\""`. |
@@ -137,9 +153,9 @@ public class EventSerializer implements SnowflakeRowSerializationSchema<Event> {
 | `deliveryGuarantee` | no | `AT_LEAST_ONCE` (default) or `NONE`; `EXACTLY_ONCE` requires an extractor. |
 | `statefulChannels()` | no | Opts into one ordered named channel per subtask. Redundant with `exactlyOnce`. |
 | `exactlyOnce(extractor)` | no | Enables source-aligned exactly-once and implies stateful channels. Cannot combine with `NONE`. |
-| `connection` | no | `SnowflakeConnection.keyPair(...)` or `.custom(...)`; replaces individual URL, user, role and key settings. |
+| `customizeClient(callback)` | without `privateKey` | Runs a serializable lambda on the SDK builder before building each client. See [Authentication](#authentication). |
 | `commitTimeout` | no | Wait for elastic acknowledgements (default 10 minutes), or each named channel's commit (default 2 minutes). |
-| `clientProperty(key, value)` | no | Passes to SDK `setProperties`, overriding the connection property with the same name. |
+| `clientProperty(key, value)` | no | Passes to SDK `setProperties`, overriding the sink's own property with the same name. |
 | `parameterOverride(key, value)` | no | Passes to SDK `setParameterOverrides`, separately from client properties. |
 | `build(appId)` | yes | Builds the sink. `appId` names its channels. See [Channels](#channels). |
 
@@ -256,30 +272,66 @@ partition key rather than truncating it.
 
 Use a new `appId` when switching between subtask-sequence and source-position token formats.
 
-### Connections and SDK settings
+### Authentication
 
-`SnowflakeConnection` and `ClientBuilderCustomizer` live in `com.snowflake.labs.streaming.core`:
+`url`, `user` and `role` always identify the account and the ingest identity. Authenticate with
+a key pair:
 
 ```java
-builder.connection(SnowflakeConnection.keyPair(url, user, role, privateKeyPem, passphrase));
-builder.connection(SnowflakeConnection.custom(url, user, role, customizer));
+builder.url(url).user("FLINK_USER").role("FLINK_INGEST").privateKey(privateKeyPem);
 ```
 
-A customizer implements `String id()` and
-`void customize(SnowflakeStreamingIngestClientFactory.Builder builder)`. It travels with the job
-and runs on the task manager before the SDK client is built, after connection properties and
-parameter overrides are applied. Create runtime-only providers there rather than capturing them
-in the job graph. Its stable, non-secret `id()` participates in pool equality: use different IDs
-for different credentials or configuration, and the same ID only for interchangeable setup.
+or with your own code, through `customizeClient`. For example, External OAuth with tokens from
+your identity library:
 
-The connector compiles against released SDK **1.8.1**. A customizer can use APIs supplied by the
-application's compatible SDK; the connector does not call unreleased token-provider APIs itself.
-Application-specific authentication and SDK compatibility need their own integration tests.
+```java
+builder.url(url).user("FLINK_USER").role("FLINK_INGEST")
+    .clientId("corporate-ingest")
+    .customizeClient(sdkBuilder -> {
+        IdentityBroker broker = IdentityBroker.create(brokerSettings);
+        sdkBuilder.setOAuthTokenProvider(() -> broker.accessToken());
+    });
+```
+
+`IdentityBroker` is a placeholder for your identity library. Capture serializable `brokerSettings`,
+not a live broker or the enclosing application configuration. The outer lambda runs when a worker
+creates an SDK client; the inner lambda fetches a fresh token whenever the SDK asks for one.
+The outer lambda can contain multiple statements and configure other SDK builder options as well.
+It configures the builder; the connector calls `build()`.
+
+A customizer follows these rules:
+
+- **Capture settings, not live objects.** `ClientBuilderCustomizer` is a serializable functional
+  interface. Flink serializes the lambda and its captures into the job graph. Create token
+  providers and library clients inside the lambda.
+- **The callback runs on the task manager** once per SDK client, after the sink's connection
+  properties and parameter overrides are applied and before the client is built.
+- Repeated `customizeClient` calls replace the callback rather than composing it.
+
+The connector compiles against released SDK **1.8.1**, which has no token-provider API, and never
+calls one itself. `setOAuthTokenProvider` above comes from a preview SDK build that the
+application supplies. The customer example uses private SDK **1.9.0.7**. Do not assume later SDKs
+have the same callback API; compile and test your customization against the exact SDK you deploy.
+
+### Client identity and sharing
+
+`clientId` is a sink setting for both key-pair and customized clients. It defaults to `build(appId)`;
+different application IDs therefore use separate clients unless you explicitly set the same client ID.
+Within a JVM, sinks share a client only when the logical ID, target, connection properties, parameter
+overrides and customization presence match. Callback bodies and captured settings cannot be compared:
+use different client IDs for different callback credentials or behavior.
+
+Each physical SDK client is named `<clientId>-<UUID>`; the non-secret ID appears in logs.
+`appId` still determines named channels and recovery identity. Changing `clientId` does not rename
+those channels. Sharing a client does not mean sharing a named channel: keep `appId` unique per sink
+writing to the same target and stable across restarts.
+
+### SDK settings
 
 Use `clientProperty` for SDK client configuration, and `parameterOverride` for SDK parameter
 overrides. The connector passes these through rather than validating SDK-specific names or
 values. Routing is locally tested; the effects of individual memory or lag settings have not
-been verified against a live service. Settings and customizer identity must match to share clients.
+been verified against a live service. Settings and logical client identity must match to share clients.
 
 ### Errors
 
@@ -359,7 +411,7 @@ these environment variables are set:
 ## Contributing
 
 Issues and pull requests are welcome. Please run `mvn clean verify` before you open a pull
-request. [AGENTS.md](AGENTS.md) describes the project layout and design rules.
+request. Keep engine-independent code in `core` and Flink-specific code in `flink`.
 
 ## License
 

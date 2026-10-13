@@ -60,21 +60,21 @@ public final class ChannelWriter implements AutoCloseable {
    * channel cannot be opened.
    */
   public static ChannelWriter open(
-      IngestClientPool pool, ClientSpec spec, String clientNamePrefix, String channelName)
+      IngestClientPool pool, ClientSpec spec, String channelName)
       throws IOException {
-    return open(pool, spec, clientNamePrefix, channelName, false);
+    return open(pool, spec, channelName, false);
   }
 
   static ChannelWriter openSourceAligned(
-      IngestClientPool pool, ClientSpec spec, String clientNamePrefix, String channelName)
+      IngestClientPool pool, ClientSpec spec, String channelName)
       throws IOException {
-    return open(pool, spec, clientNamePrefix, channelName, true);
+    return open(pool, spec, channelName, true);
   }
 
   private static ChannelWriter open(
-      IngestClientPool pool, ClientSpec spec, String clientNamePrefix, String channelName,
+      IngestClientPool pool, ClientSpec spec, String channelName,
       boolean sourceAligned) throws IOException {
-    IngestClientPool.Lease lease = pool.acquire(spec, clientNamePrefix);
+    IngestClientPool.Lease lease = pool.acquire(spec);
     try {
       SnowflakeStreamingIngestClient client = lease.client();
       OpenChannelResult result = client.openChannel(channelName, null);

@@ -33,7 +33,7 @@ public final class IngestClientPool {
   }
 
   /** Leases a client for {@code spec}, creating one if none is open. */
-  public synchronized Lease acquire(ClientSpec spec, String clientNamePrefix) {
+  public synchronized Lease acquire(ClientSpec spec) {
     Entry entry = entries.get(spec);
     if (entry != null && entry.client.isClosed()) {
       LOG.warn("Shared Snowpipe Streaming client {} is closed; replacing it", entry.clientName);
@@ -41,7 +41,7 @@ public final class IngestClientPool {
       entry = null;
     }
     if (entry == null) {
-      String clientName = clientNamePrefix + "-" + UUID.randomUUID().toString().substring(0, 8);
+      String clientName = spec.getClientId() + "-" + UUID.randomUUID();
       SnowflakeStreamingIngestClient client =
           spec.getFactory()
               .create(

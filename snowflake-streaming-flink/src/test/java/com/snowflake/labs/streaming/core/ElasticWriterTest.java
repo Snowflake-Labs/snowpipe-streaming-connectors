@@ -30,7 +30,7 @@ class ElasticWriterTest {
 
   @Test
   void waitsForEveryAckIncludingOutOfOrderAndKeepsTimedOutFutures() throws Exception {
-    try (ElasticWriter writer = ElasticWriter.open(pool, spec, "app")) {
+    try (ElasticWriter writer = ElasticWriter.open(pool, spec)) {
       fake().holdAcks = true;
       writer.append(Collections.singletonMap("ID", 1));
       writer.append(Collections.singletonMap("ID", 2));
@@ -45,8 +45,8 @@ class ElasticWriterTest {
 
   @Test
   void isolatesWritersOnTheSharedChannel() throws Exception {
-    try (ElasticWriter first = ElasticWriter.open(pool, spec, "app");
-        ElasticWriter second = ElasticWriter.open(pool, spec, "app")) {
+    try (ElasticWriter first = ElasticWriter.open(pool, spec);
+        ElasticWriter second = ElasticWriter.open(pool, spec)) {
       fake().holdAcks = true;
       first.append(Collections.singletonMap("ID", 1));
       second.append(Collections.singletonMap("ID", 2));
@@ -64,7 +64,7 @@ class ElasticWriterTest {
   @Test
   void blocksAtBoundAndResumesAfterAck() throws Exception {
     ExecutorService executor = Executors.newSingleThreadExecutor();
-    try (ElasticWriter writer = ElasticWriter.open(pool, spec, "app", 1)) {
+    try (ElasticWriter writer = ElasticWriter.open(pool, spec, 1)) {
       fake().holdAcks = true;
       writer.append(Collections.singletonMap("ID", 1));
       CountDownLatch started = new CountDownLatch(1);
@@ -88,7 +88,7 @@ class ElasticWriterTest {
 
   @Test
   void retainsFirstAsyncFailureAndRejectsLaterWrites() throws Exception {
-    try (ElasticWriter writer = ElasticWriter.open(pool, spec, "app")) {
+    try (ElasticWriter writer = ElasticWriter.open(pool, spec)) {
       fake().holdAcks = true;
       writer.append(Collections.singletonMap("ID", 1));
       writer.append(Collections.singletonMap("ID", 2));
@@ -104,7 +104,7 @@ class ElasticWriterTest {
 
   @Test
   void synchronousFailureFailsFlushToo() throws Exception {
-    try (ElasticWriter writer = ElasticWriter.open(pool, spec, "app")) {
+    try (ElasticWriter writer = ElasticWriter.open(pool, spec)) {
       FakeIngestClientFactory.created().get(0).failAppends = true;
       assertThatThrownBy(() -> writer.append(Collections.singletonMap("ID", 1)))
           .hasMessageContaining("synchronous elastic failure");

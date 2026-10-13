@@ -62,8 +62,8 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
     this.sourceAligned = sourcePositionExtractor == null ? null
         : new SourceAlignedWriter(pool, clientSpec, appId);
     this.channel = statefulChannels && sourceAligned == null
-        ? ChannelWriter.open(pool, clientSpec, appId, channelName) : null;
-    this.elastic = statefulChannels ? null : ElasticWriter.open(pool, clientSpec, appId);
+        ? ChannelWriter.open(pool, clientSpec, channelName) : null;
+    this.elastic = statefulChannels ? null : ElasticWriter.open(pool, clientSpec);
   }
 
   static String channelName(String appId, int subtaskIndex) {

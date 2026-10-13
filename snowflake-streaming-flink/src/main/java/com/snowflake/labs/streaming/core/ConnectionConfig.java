@@ -9,10 +9,11 @@ import java.util.Objects;
 import java.util.Properties;
 
 /**
- * Account and credential settings for a Snowpipe Streaming client.
+ * Account, identity and authentication settings for a Snowpipe Streaming client.
  *
- * <p>This key-pair configuration travels with the job graph. Use {@link SnowflakeConnection#custom}
- * for application-supplied worker-side SDK configuration instead.
+ * <p>Authentication is a private key, a {@link ClientBuilderCustomizer} that supplies it on the
+ * task manager (for example an OAuth token provider), or both. Everything here travels with the
+ * job graph.
  */
 public final class ConnectionConfig implements Serializable {
   private static final long serialVersionUID = 1L;
@@ -22,17 +23,35 @@ public final class ConnectionConfig implements Serializable {
   private final String role;
   private final String privateKey;
   private final String privateKeyPassphrase;
+  private final ClientBuilderCustomizer customizer;
 
+  /** Key-pair authentication. */
   public ConnectionConfig(
       String url, String user, String role, String privateKey, String privateKeyPassphrase) {
+    this(url, user, role, privateKey, privateKeyPassphrase, null);
+  }
+
+  /**
+   * @param privateKey may be null when {@code customizer} supplies authentication
+   * @param customizer may be null for key-pair authentication
+   */
+  public ConnectionConfig(String url, String user, String role, String privateKey,
+      String privateKeyPassphrase, ClientBuilderCustomizer customizer) {
     this.url = requireNonBlank(url, "url");
     this.user = requireNonBlank(user, "user");
     this.role = blankToNull(role);
-    this.privateKey = requireNonBlank(privateKey, "privateKey");
+    this.privateKey = customizer == null ? requireNonBlank(privateKey, "privateKey")
+        : blankToNull(privateKey);
     this.privateKeyPassphrase = blankToNull(privateKeyPassphrase);
+    if (this.privateKey == null && this.privateKeyPassphrase != null) {
+      throw new IllegalArgumentException("keyPassphrase is set without a privateKey");
+    }
+    this.customizer = customizer;
     // Fail at job-construction time rather than on the task managers.
     hostOf(this.url);
-    encodePrivateKey(this.privateKey, this.privateKeyPassphrase != null);
+    if (this.privateKey != null) {
+      encodePrivateKey(this.privateKey, this.privateKeyPassphrase != null);
+    }
   }
 
   public String getUser() {
@@ -53,12 +72,18 @@ public final class ConnectionConfig implements Serializable {
     if (role != null) {
       props.put("role", role);
     }
-    props.put("private_key", encodePrivateKey(privateKey, privateKeyPassphrase != null));
+    if (privateKey != null) {
+      props.put("private_key", encodePrivateKey(privateKey, privateKeyPassphrase != null));
+    }
     if (privateKeyPassphrase != null) {
       props.put("private_key_passphrase", privateKeyPassphrase);
     }
     props.put("application", application);
     return props;
+  }
+
+  ClientBuilderCustomizer customizer() {
+    return customizer;
   }
 
   /**
@@ -126,6 +151,7 @@ public final class ConnectionConfig implements Serializable {
 
   @Override
   public boolean equals(Object o) {
+    // Callback equivalence is the caller's clientId contract in ClientSpec, not lambda identity.
     if (this == o) {
       return true;
     }
@@ -136,19 +162,21 @@ public final class ConnectionConfig implements Serializable {
     return url.equals(that.url)
         && user.equals(that.user)
         && Objects.equals(role, that.role)
-        && privateKey.equals(that.privateKey)
-        && Objects.equals(privateKeyPassphrase, that.privateKeyPassphrase);
+        && Objects.equals(privateKey, that.privateKey)
+        && Objects.equals(privateKeyPassphrase, that.privateKeyPassphrase)
+        && (customizer != null) == (that.customizer != null);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(url, user, role, privateKey, privateKeyPassphrase);
+    return Objects.hash(url, user, role, privateKey, privateKeyPassphrase, customizer != null);
   }
 
   @Override
   public String toString() {
-    // Never print credentials.
-    return "ConnectionConfig{url=" + url + ", user=" + user + ", role=" + role + "}";
+    // Never print credentials or callback captures.
+    return "ConnectionConfig{url=" + url + ", user=" + user + ", role=" + role
+        + (customizer == null ? "" : ", customized") + "}";
   }
 
   static String requireNonBlank(String value, String name) {

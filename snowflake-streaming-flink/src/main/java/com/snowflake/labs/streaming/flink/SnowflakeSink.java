@@ -17,7 +17,8 @@ import org.apache.flink.connector.base.DeliveryGuarantee;
  *
  * <p>The default elastic mode waits for durable acknowledgements at checkpoints. Stateful mode
  * uses named channels per subtask; exactly-once uses source-partition channels and replayable
- * source positions. Matching configurations share an SDK client within the task manager.
+ * source positions. Matching logical client IDs and configurations share an SDK client within
+ * the task manager; channel identity remains separate.
  *
  * <p>Create instances with {@link #builder()}.
  *

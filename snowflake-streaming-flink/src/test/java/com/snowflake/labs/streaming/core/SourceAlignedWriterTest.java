@@ -99,6 +99,25 @@ class SourceAlignedWriterTest {
   }
 
   @Test
+  void changingLogicalClientIdentityPreservesRecoveryChannels() throws Exception {
+    try (SourceAlignedWriter first = new SourceAlignedWriter(pool,
+        IngestClientPoolTest.spec("T", "first-client"), "stable-app")) {
+      append(first, "p0", 0);
+      first.flushAndAwaitCommit(Duration.ofSeconds(1));
+    }
+    try (SourceAlignedWriter restored = new SourceAlignedWriter(pool,
+        IngestClientPoolTest.spec("T", "replacement-client"), "stable-app")) {
+      assertThat(append(restored, "p0", 0)).isFalse();
+      assertThat(append(restored, "p0", 1)).isTrue();
+      restored.flushAndAwaitCommit(Duration.ofSeconds(1));
+    }
+    assertThat(FakeSnowflake.channels().keySet()).containsExactly("stable-app_p0");
+    assertThat(FakeSnowflake.totalCommittedRows()).isEqualTo(2);
+    assertThat(FakeIngestClientFactory.created().get(0).getClientName()).startsWith("first-client-");
+    assertThat(FakeIngestClientFactory.created().get(1).getClientName()).startsWith("replacement-client-");
+  }
+
+  @Test
   void sanitizedNamesCannotCollide() {
     assertThat(SourceAlignedWriter.channelName("app", "topic-1")).isEqualTo("app_topic-1");
     assertThat(SourceAlignedWriter.channelName("app", "a/b"))
