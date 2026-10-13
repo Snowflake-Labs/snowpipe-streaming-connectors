@@ -325,6 +325,44 @@ class AcknowledgementWaitTest {
   }
 
   @Test
+  void namedCommitArrivingBeforeTheDeadlineSucceeds() throws Exception {
+    try (ChannelWriter writer = ChannelWriter.open(pool, spec, "app_0")) {
+      client().holdCommits = true;
+      writer.append(row(1));
+      Future<?> releaser = executor.submit(() -> {
+        Thread.sleep(150);
+        client().releaseCommits();
+        return null;
+      });
+      long start = System.nanoTime();
+      writer.flushAndAwaitCommit(Duration.ofSeconds(5));
+      assertThat(elapsedMillis(start)).isGreaterThanOrEqualTo(100);
+      releaser.get(5, TimeUnit.SECONDS);
+      assertThat(writer.getLastCommittedOffset()).isEqualTo(1);
+    }
+  }
+
+  @Test
+  void channelClosedDuringCommitWaitFailsWithTheSdkCause() throws Exception {
+    try (ChannelWriter writer = ChannelWriter.open(pool, spec, "app_0")) {
+      client().holdCommits = true;
+      writer.append(row(1));
+      Future<?> closer = executor.submit(() -> {
+        Thread.sleep(100);
+        client().channel("app_0").close();
+        return null;
+      });
+      assertThatThrownBy(() -> writer.flushAndAwaitCommit(Duration.ofSeconds(5)))
+          .isInstanceOf(IOException.class)
+          .hasMessageStartingWith("Waiting for Snowflake to commit offset token 1 on channel app_0"
+              + " (last committed 0) failed: Failed to commit:")
+          .hasCauseInstanceOf(SFException.class);
+      closer.get(5, TimeUnit.SECONDS);
+      assertThat(writer.getLastCommittedOffset()).isZero();
+    }
+  }
+
+  @Test
   void interruptedNamedCommitWaitPropagatesWithoutCancellingSdkFuture() throws Exception {
     ChannelWriter writer = ChannelWriter.open(pool, spec, "app_0");
     client().holdCommits = true;

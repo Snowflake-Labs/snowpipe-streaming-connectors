@@ -73,8 +73,28 @@ public final class FakeChannel implements SnowflakeStreamingIngestChannel {
       pendingCommitWait = f;
       return f;
     }
-    // SDK 1.8.1 completes an expired wait with this exception type and message.
-    f.completeExceptionally(new TimeoutException("Wait for commit timed out"));
+    // Like SDK 1.8.1: poll until committed, closed, or the deadline, then report the timeout.
+    long deadline = System.nanoTime() + timeout.toNanos();
+    Thread poller = new Thread(() -> {
+      while (!f.isDone()) {
+        if (predicate.test(state.committedToken())) {
+          f.complete(null);
+        } else if (closed) {
+          f.completeExceptionally(
+              new SFException(ErrorCode.CLOSED_CHANNEL_ERROR, "channel " + name + " is closed"));
+        } else if (System.nanoTime() - deadline >= 0) {
+          f.completeExceptionally(new TimeoutException("Wait for commit timed out"));
+        } else {
+          try {
+            Thread.sleep(2);
+          } catch (InterruptedException e) {
+            return;
+          }
+        }
+      }
+    }, "fake-commit-wait-" + name);
+    poller.setDaemon(true);
+    poller.start();
     return f;
   }
 

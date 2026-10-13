@@ -2,6 +2,7 @@ package com.snowflake.labs.streaming.core.testing;
 
 import com.snowflake.ingest.streaming.ChannelStatusBatch;
 import com.snowflake.ingest.streaming.OpenChannelResult;
+import com.snowflake.ingest.streaming.SFException;
 import com.snowflake.ingest.streaming.SnowflakeStreamingIngestClient;
 import com.snowflake.ingest.streaming.SnowflakeStreamingIngestElasticChannel;
 import java.time.Duration;
@@ -26,13 +27,13 @@ public final class FakeIngestClient implements SnowflakeStreamingIngestClient {
   private volatile boolean closed;
 
   /** When set, flushes buffer rows without committing them. */
-  public volatile boolean holdCommits;
+  public volatile boolean holdCommits = FakeIngestClientFactory.holdCommits;
 
   /** When set, appends throw an SDK error. */
   public volatile boolean failAppends;
 
   /** When set, unsatisfied commit waits stay pending instead of timing out, like a hung SDK. */
-  public volatile boolean stallCommitWaits;
+  public volatile boolean stallCommitWaits = FakeIngestClientFactory.stallCommitWaits;
 
   public FakeIngestClient(
       String name,
@@ -91,6 +92,18 @@ public final class FakeIngestClient implements SnowflakeStreamingIngestClient {
   @Override
   public void initiateFlush() {
     channels.values().forEach(FakeChannel::initiateFlush);
+  }
+
+  /** Stops holding commits and commits every open channel's buffered rows. */
+  public void releaseCommits() {
+    holdCommits = false;
+    for (FakeChannel channel : channels.values()) {
+      try {
+        channel.initiateFlush();
+      } catch (SFException closed) {
+        // Closed channels dropped their buffered rows.
+      }
+    }
   }
 
   @Override
