@@ -18,7 +18,7 @@ public final class FakeElasticChannel implements SnowflakeStreamingIngestElastic
   private final FakeIngestClient client;
   private final List<Map<String, Object>> rows = new ArrayList<>();
   private final List<CompletableFuture<Void>> acks = new ArrayList<>();
-  public volatile boolean holdAcks;
+  public volatile boolean holdAcks = FakeIngestClientFactory.holdElasticAcks;
 
   FakeElasticChannel(FakeIngestClient client) {
     this.client = client;

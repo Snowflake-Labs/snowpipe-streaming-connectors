@@ -25,6 +25,7 @@ public final class FakeChannel implements SnowflakeStreamingIngestChannel {
   private final List<Map<String, Object>> buffered = new ArrayList<>();
   private String bufferedToken;
   private volatile boolean closed;
+  private volatile CompletableFuture<Void> pendingCommitWait;
 
   FakeChannel(FakeIngestClient client, String name) {
     this.client = client;
@@ -68,8 +69,18 @@ public final class FakeChannel implements SnowflakeStreamingIngestChannel {
       return CompletableFuture.completedFuture(null);
     }
     CompletableFuture<Void> f = new CompletableFuture<>();
-    f.completeExceptionally(new TimeoutException("fake commit did not arrive"));
+    if (client.stallCommitWaits) {
+      pendingCommitWait = f;
+      return f;
+    }
+    // SDK 1.8.1 completes an expired wait with this exception type and message.
+    f.completeExceptionally(new TimeoutException("Wait for commit timed out"));
     return f;
+  }
+
+  /** The last commit wait left pending by {@link FakeIngestClient#stallCommitWaits}. */
+  public CompletableFuture<Void> pendingCommitWait() {
+    return pendingCommitWait;
   }
 
   @Override

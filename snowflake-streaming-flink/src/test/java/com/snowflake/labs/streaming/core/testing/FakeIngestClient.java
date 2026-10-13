@@ -31,6 +31,9 @@ public final class FakeIngestClient implements SnowflakeStreamingIngestClient {
   /** When set, appends throw an SDK error. */
   public volatile boolean failAppends;
 
+  /** When set, unsatisfied commit waits stay pending instead of timing out, like a hung SDK. */
+  public volatile boolean stallCommitWaits;
+
   public FakeIngestClient(
       String name,
       String database,

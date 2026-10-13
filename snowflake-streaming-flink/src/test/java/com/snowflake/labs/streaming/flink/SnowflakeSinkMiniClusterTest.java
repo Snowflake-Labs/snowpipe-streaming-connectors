@@ -2,20 +2,24 @@ package com.snowflake.labs.streaming.flink;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.snowflake.labs.streaming.core.testing.FakeIngestClient;
 import com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory;
 import com.snowflake.labs.streaming.core.testing.FakeSnowflake;
 import com.snowflake.labs.streaming.core.ClientBuilderCustomizer;
 import com.snowflake.ingest.streaming.SnowflakeStreamingIngestClientFactory;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.LongStream;
+import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.api.common.functions.MapFunction;
 import org.apache.flink.api.java.tuple.Tuple2;
 import org.apache.flink.configuration.Configuration;
+import org.apache.flink.core.execution.JobClient;
 import org.apache.flink.runtime.testutils.MiniClusterResourceConfiguration;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.test.junit5.MiniClusterExtension;
@@ -182,6 +186,37 @@ class SnowflakeSinkMiniClusterTest {
     assertThat(WorkerCustomizer.CALLED_THREADS).hasSize(1)
         .allSatisfy(thread -> assertThat(thread).contains("customized-sink"));
     assertThat(FakeSnowflake.totalCommittedRows()).isEqualTo(100);
+  }
+
+  @Test
+  void cancellingAJobBlockedOnStalledAcknowledgementsReleasesTheClient() throws Exception {
+    FakeIngestClientFactory.holdElasticAcks = true;
+    StreamExecutionEnvironment env = env();
+    env.fromSequence(1, 1_000_000).sinkTo(SnowflakeSinkBuilderTest.validBuilder().build("stalled"));
+    JobClient job = env.executeAsync("stalled acknowledgements");
+    // Both writers share one client and stop at the 10,000-row in-flight bound.
+    long saturated = 2L * 10_000;
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    while (System.nanoTime() < deadline && (FakeIngestClientFactory.created().isEmpty()
+        || FakeIngestClientFactory.created().get(0).getElasticChannel().appendedCount() < saturated)) {
+      Thread.sleep(10);
+    }
+    FakeIngestClient client = FakeIngestClientFactory.created().get(0);
+    assertThat(client.getElasticChannel().appendedCount()).isEqualTo(saturated);
+    Thread.sleep(200);
+    assertThat(client.getElasticChannel().appendedCount()).isEqualTo(saturated);
+    assertThat(job.getJobStatus().get(10, TimeUnit.SECONDS)).isEqualTo(JobStatus.RUNNING);
+
+    job.cancel().get(30, TimeUnit.SECONDS);
+    deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    while (System.nanoTime() < deadline
+        && job.getJobStatus().get(10, TimeUnit.SECONDS) != JobStatus.CANCELED) {
+      Thread.sleep(10);
+    }
+    assertThat(job.getJobStatus().get(10, TimeUnit.SECONDS)).isEqualTo(JobStatus.CANCELED);
+    assertThat(client.isClosed()).isTrue();
+    assertThat(FakeIngestClientFactory.created()).hasSize(1);
+    assertThat(client.getElasticChannel().appendedCount()).isEqualTo(saturated);
   }
 
   static final class WorkerCustomizer implements ClientBuilderCustomizer {
