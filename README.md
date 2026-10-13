@@ -421,6 +421,12 @@ these environment variables are set:
 | `SNOWFLAKE_PRIVATE_KEY_PASSPHRASE` | Optional, for an encrypted key |
 | `SNOWFLAKE_DATABASE`, `SNOWFLAKE_SCHEMA`, `SNOWFLAKE_TABLE` | A table with columns `ID NUMBER, NAME VARCHAR, ATTRS VARIANT` |
 
+`SnowflakeSinkLiveValidationIT` additionally requires `SNOWFLAKE_LIVE_VALIDATION=true`. It streams
+about 750,000 rows across every delivery mode, with a saturated elastic run, real commit and
+acknowledgement timeouts, and live job cancellation. It writes each scenario's `appId` to
+`ATTRS:app` and prints it, so you can reconcile row counts in SQL. Run it on its own with
+`mvn clean verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=SnowflakeSinkLiveValidationIT`.
+
 ## Contributing
 
 Issues and pull requests are welcome. Please run `mvn clean verify` before you open a pull
