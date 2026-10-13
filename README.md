@@ -254,7 +254,9 @@ env.getCheckpointConfig().setCheckpointTimeout(15 * 60 * 1000L);
 ```
 
 Unaligned checkpoints do not bypass the sink's acknowledgement or commit wait. Ten minutes is
-the default elastic progress timeout, to allow for SDK retries; avoid short values. Because an
+the default elastic progress timeout, to allow for SDK retries; avoid short values. In live testing
+with SDK 1.8.1, the first acknowledgement after a writer filled its in-flight bound took longer than
+1.5 seconds, so a progress timeout of a few seconds or less can fail a healthy job. Because an
 elastic checkpoint wait continues while acknowledgements keep arriving, Flink's checkpoint timeout
 bounds its total duration. Named-channel commit waits instead have a fixed deadline per channel: the
 SDK ends its wait after `commitTimeout`, and the sink allows 5 more seconds for an SDK wait that never
