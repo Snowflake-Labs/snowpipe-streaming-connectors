@@ -8,7 +8,7 @@ with the high-performance architecture.
 |---|---|---|
 | [`snowflake-streaming-flink`](snowflake-streaming-flink) | Apache Flink 2.1 | Preview |
 
-> **Preview.** This project is under active development and has not been released. APIs and
+> **Preview 0.3.0.** Distributed as versioned source, not a supported product release. APIs and
 > configuration may change before 1.0. It is a community project, not an official Snowflake
 > product, and is not covered by Snowflake Support.
 
@@ -20,8 +20,8 @@ with the high-performance architecture.
   Snowpipe Streaming SDK, with no staging files and no warehouse.
 - **At-least-once by default.** Each Flink checkpoint waits for durable acknowledgements from the
   elastic channel. Opt into ordered stateful channels or source-aligned exactly-once delivery.
-- **Efficient on task managers.** All writers for the same table in a task manager share one
-  SDK client when their connection and tuning settings match.
+- **Efficient on task managers.** Writers with matching logical client IDs, targets, connection
+  and tuning settings share one SDK client within a task manager.
 - **Default or named pipes.** Stream into a table through its default pipe, or through a pipe
   you define to transform or cluster data in flight.
 
@@ -45,12 +45,13 @@ with the high-performance architecture.
 
 ### Installation
 
-Releases aren't published to Maven Central yet. To use the connector before then, build it from
-source and install it into your local Maven repository:
+Version 0.3.0 is not published to Maven Central. Build the `v0.3.0` source tag (or the matching
+source archive) and install it into your local Maven repository:
 
 ```bash
 git clone <this repository>
 cd snowflake-streaming-connectors
+git checkout v0.3.0
 mvn clean install -DskipTests
 ```
 
@@ -60,12 +61,26 @@ Then add the dependency to your job:
 <dependency>
   <groupId>com.snowflake.labs</groupId>
   <artifactId>snowflake-streaming-flink</artifactId>
-  <version>0.2.0-SNAPSHOT</version>
+  <version>0.3.0</version>
 </dependency>
 ```
 
 Flink itself (`flink-streaming-java`) is a `provided` dependency. Package the connector, and the
 Snowpipe Streaming SDK it brings in, into your job jar.
+
+### Changes in 0.3.0
+
+- Replace `connection(SnowflakeConnection...)` with the sink's `url`, `user`, `role` and
+  `privateKey` settings, or supply authentication in `customizeClient(callback)`.
+- `ClientBuilderCustomizer` is now a serializable functional interface; pass a lambda rather
+  than implementing an `id()` method. There is no two-argument `customizeClient` overload.
+- Use sink-level `clientId` for logical client sharing and SDK name prefixes. It defaults to
+  `build(appId)`, so different applications no longer share by settings alone. Physical SDK
+  names have unique suffixes; recovery channel names still depend on `appId`.
+
+These are breaking changes from the earlier 0.2.0 snapshot. Delivery guarantees and offset-token
+formats are unchanged. The connector still compiles against public SDK 1.8.1; applications own
+compatibility with any alternate SDK they supply.
 
 ### Quick start
 
