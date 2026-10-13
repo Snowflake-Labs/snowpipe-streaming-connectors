@@ -30,41 +30,42 @@ class ElasticWriterTest {
 
   @Test
   void waitsForEveryAckIncludingOutOfOrderAndKeepsTimedOutFutures() throws Exception {
-    try (ElasticWriter writer = ElasticWriter.open(pool, spec)) {
+    try (ElasticWriter writer = ElasticWriter.open(pool, spec, Duration.ofMillis(50))) {
       fake().holdAcks = true;
       writer.append(Collections.singletonMap("ID", 1));
       writer.append(Collections.singletonMap("ID", 2));
       fake().acknowledge(1);
-      assertThatThrownBy(() -> writer.flushAndAwaitAck(Duration.ofMillis(10)))
-          .isInstanceOf(IOException.class).hasMessageContaining("1 elastic acknowledgements");
+      assertThatThrownBy(writer::flushAndAwaitAck)
+          .isInstanceOf(IOException.class).hasMessageContaining("1 of this writer's appends");
       assertThat(fake().ack(0)).isNotDone();
       fake().acknowledge(0);
-      writer.flushAndAwaitAck(Duration.ofSeconds(1));
+      writer.flushAndAwaitAck();
+      assertThat(writer.outstanding()).isZero();
     }
   }
 
   @Test
   void isolatesWritersOnTheSharedChannel() throws Exception {
-    try (ElasticWriter first = ElasticWriter.open(pool, spec);
-        ElasticWriter second = ElasticWriter.open(pool, spec)) {
+    try (ElasticWriter first = ElasticWriter.open(pool, spec, Duration.ofSeconds(1));
+        ElasticWriter second = ElasticWriter.open(pool, spec, Duration.ofSeconds(1))) {
       fake().holdAcks = true;
       first.append(Collections.singletonMap("ID", 1));
       second.append(Collections.singletonMap("ID", 2));
       fake().acknowledge(1);
-      second.flushAndAwaitAck(Duration.ofMillis(10));
+      second.flushAndAwaitAck();
       fake().fail(0, new IOException("first failed"));
-      assertThatThrownBy(() -> first.flushAndAwaitAck(Duration.ofSeconds(1)))
+      assertThatThrownBy(first::flushAndAwaitAck)
           .hasMessageContaining("first failed");
       first.close();
       assertThat(fake().isClosed()).isFalse();
-      second.flushAndAwaitAck(Duration.ofMillis(10));
+      second.flushAndAwaitAck();
     }
   }
 
   @Test
   void blocksAtBoundAndResumesAfterAck() throws Exception {
     ExecutorService executor = Executors.newSingleThreadExecutor();
-    try (ElasticWriter writer = ElasticWriter.open(pool, spec, 1)) {
+    try (ElasticWriter writer = ElasticWriter.open(pool, spec, 1, Duration.ofSeconds(5))) {
       fake().holdAcks = true;
       writer.append(Collections.singletonMap("ID", 1));
       CountDownLatch started = new CountDownLatch(1);
@@ -80,7 +81,7 @@ class ElasticWriterTest {
       fake().acknowledge(0);
       blocked.get(1, TimeUnit.SECONDS);
       fake().acknowledge(1);
-      writer.flushAndAwaitAck(Duration.ofSeconds(1));
+      writer.flushAndAwaitAck();
     } finally {
       executor.shutdownNow();
     }
@@ -88,28 +89,44 @@ class ElasticWriterTest {
 
   @Test
   void retainsFirstAsyncFailureAndRejectsLaterWrites() throws Exception {
-    try (ElasticWriter writer = ElasticWriter.open(pool, spec)) {
+    try (ElasticWriter writer = ElasticWriter.open(pool, spec, Duration.ofSeconds(1))) {
       fake().holdAcks = true;
       writer.append(Collections.singletonMap("ID", 1));
       writer.append(Collections.singletonMap("ID", 2));
       fake().fail(1, new IOException("first failure"));
       fake().fail(0, new IOException("second failure"));
-      assertThatThrownBy(() -> writer.flushAndAwaitAck(Duration.ofSeconds(1)))
+      assertThatThrownBy(writer::flushAndAwaitAck)
           .hasMessageContaining("first failure");
       assertThatThrownBy(() -> writer.append(Collections.singletonMap("ID", 3)))
           .hasMessageContaining("first failure");
       assertThat(fake().appendedCount()).isEqualTo(2);
+      assertThat(writer.outstanding()).isZero();
     }
   }
 
   @Test
   void synchronousFailureFailsFlushToo() throws Exception {
-    try (ElasticWriter writer = ElasticWriter.open(pool, spec)) {
+    try (ElasticWriter writer = ElasticWriter.open(pool, spec, Duration.ofSeconds(1))) {
       FakeIngestClientFactory.created().get(0).failAppends = true;
       assertThatThrownBy(() -> writer.append(Collections.singletonMap("ID", 1)))
           .hasMessageContaining("synchronous elastic failure");
-      assertThatThrownBy(() -> writer.flushAndAwaitAck(Duration.ofSeconds(1)))
+      assertThat(writer.outstanding()).isZero();
+      assertThatThrownBy(writer::flushAndAwaitAck)
           .hasMessageContaining("synchronous elastic failure");
+    }
+  }
+
+  @Test
+  void synchronousErrorPropagatesAndReleasesItsSlot() throws Exception {
+    try (ElasticWriter writer = ElasticWriter.open(pool, spec, 1, Duration.ofSeconds(1))) {
+      AssertionError error = new AssertionError("native failure");
+      fake().appendError = error;
+      assertThatThrownBy(() -> writer.append(Collections.singletonMap("ID", 1))).isSameAs(error);
+      assertThat(writer.outstanding()).isZero();
+      fake().appendError = null;
+      assertThatThrownBy(() -> writer.append(Collections.singletonMap("ID", 2)))
+          .isInstanceOf(IOException.class).hasCause(error);
+      assertThat(fake().appendedCount()).isZero();
     }
   }
 }

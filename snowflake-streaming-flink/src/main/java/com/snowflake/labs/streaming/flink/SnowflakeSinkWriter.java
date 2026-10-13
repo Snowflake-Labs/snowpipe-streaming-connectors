@@ -63,7 +63,7 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
         : new SourceAlignedWriter(pool, clientSpec, appId);
     this.channel = statefulChannels && sourceAligned == null
         ? ChannelWriter.open(pool, clientSpec, channelName) : null;
-    this.elastic = statefulChannels ? null : ElasticWriter.open(pool, clientSpec);
+    this.elastic = statefulChannels ? null : ElasticWriter.open(pool, clientSpec, commitTimeout);
   }
 
   static String channelName(String appId, int subtaskIndex) {
@@ -99,7 +99,8 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
 
   /**
    * Called by Flink before each checkpoint barrier and at end of input. With a delivery guarantee
-   * the checkpoint waits for every elastic acknowledgement or named-channel commit.
+   * the checkpoint waits for every elastic acknowledgement or named-channel commit. Elastic waits
+   * fail only after {@code commitTimeout} without acknowledgement progress.
    */
   @Override
   public void flush(boolean endOfInput) throws IOException, InterruptedException {
@@ -107,7 +108,7 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
       if (sourceAligned != null) {
         sourceAligned.flushAndAwaitCommit(commitTimeout);
       } else if (elastic != null) {
-        elastic.flushAndAwaitAck(commitTimeout);
+        elastic.flushAndAwaitAck();
       } else {
         channel.flushAndAwaitCommit(commitTimeout);
       }

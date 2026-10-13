@@ -19,6 +19,8 @@ public final class FakeElasticChannel implements SnowflakeStreamingIngestElastic
   private final List<Map<String, Object>> rows = new ArrayList<>();
   private final List<CompletableFuture<Void>> acks = new ArrayList<>();
   public volatile boolean holdAcks = FakeIngestClientFactory.holdElasticAcks;
+  /** When set, appends throw this error synchronously. */
+  public volatile Error appendError;
 
   FakeElasticChannel(FakeIngestClient client) {
     this.client = client;
@@ -26,6 +28,9 @@ public final class FakeElasticChannel implements SnowflakeStreamingIngestElastic
 
   @Override
   public synchronized CompletableFuture<Void> appendRowWithWait(Map<String, Object> row, Object token) {
+    if (appendError != null) {
+      throw appendError;
+    }
     if (client.failAppends) {
       throw new IllegalStateException("synchronous elastic failure");
     }
@@ -47,6 +52,14 @@ public final class FakeElasticChannel implements SnowflakeStreamingIngestElastic
 
   public synchronized void fail(int index, Throwable error) {
     acks.get(index).completeExceptionally(error);
+  }
+
+  /** Stops holding acknowledgements and acknowledges every pending append. */
+  public synchronized void release() {
+    holdAcks = false;
+    for (int index = 0; index < acks.size(); index++) {
+      acknowledge(index);
+    }
   }
 
   public synchronized CompletableFuture<Void> ack(int index) {

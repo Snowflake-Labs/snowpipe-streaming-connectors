@@ -154,7 +154,7 @@ public class EventSerializer implements SnowflakeRowSerializationSchema<Event> {
 | `statefulChannels()` | no | Opts into one ordered named channel per subtask. Redundant with `exactlyOnce`. |
 | `exactlyOnce(extractor)` | no | Enables source-aligned exactly-once and implies stateful channels. Cannot combine with `NONE`. |
 | `customizeClient(callback)` | without `privateKey` | Runs a serializable lambda on the SDK builder before building each client. See [Authentication](#authentication). |
-| `commitTimeout` | no | Wait for elastic acknowledgements (default 10 minutes), or each named channel's commit (default 2 minutes). |
+| `commitTimeout` | no | Elastic modes: the longest wait with no acknowledgement progress, at a checkpoint or when a writer is at its in-flight bound (default 10 minutes). Named channels: each channel's commit wait (default 2 minutes). |
 | `clientProperty(key, value)` | no | Passes to SDK `setProperties`, overriding the sink's own property with the same name. |
 | `parameterOverride(key, value)` | no | Passes to SDK `setParameterOverrides`, separately from client properties. |
 | `build(appId)` | yes | Builds the sink. `appId` names its channels. See [Channels](#channels). |
@@ -189,8 +189,13 @@ combining `exactlyOnce` with `NONE`, in either call order.
 Elastic durable acknowledgements mean Snowflake has buffered the data durably, **not** that it is
 queryable or free of row-processing errors. The sink bounds outstanding appends to 10,000 per
 writer and blocks writes at that bound. Acknowledgements may complete out of order; each writer
-waits for all of its own appends, without replacing shared channel callbacks. After a wait timeout,
-the original futures remain tracked, not cancelled or resubmitted in place.
+waits for all of its own appends, without replacing shared channel callbacks.
+
+Elastic waits are bounded by progress rather than by total time. A blocked write or a checkpoint
+wait fails the task only when none of the writer's acknowledgements completes for `commitTimeout`.
+Each acknowledgement restarts that timer, so slow acknowledgements that keep arriving never fail a
+wait. The error names the target, the outstanding count and the bound. After a timeout, the original
+futures remain tracked, not cancelled or resubmitted in place; recovery replays from the last checkpoint.
 
 With at-least-once delivery, recovery can replay accepted rows, creating duplicates. Include a
 stable event identifier for downstream deduplication. Stateful at-least-once uses new sequence
@@ -249,9 +254,12 @@ env.getCheckpointConfig().setCheckpointTimeout(15 * 60 * 1000L);
 ```
 
 Unaligned checkpoints do not bypass the sink's acknowledgement or commit wait. Ten minutes is
-the default elastic wait to allow SDK retries; avoid short per-append deadlines. For many named
-channels, allow for sequential commit waits. Size task-manager memory for both JVM heap and SDK
-native buffers; the in-flight row-count bound is not a byte limit.
+the default elastic progress timeout, to allow for SDK retries; avoid short values. Because an
+elastic checkpoint wait continues while acknowledgements keep arriving, Flink's checkpoint timeout
+bounds its total duration. Named-channel commit waits instead have a fixed deadline per channel: the
+SDK ends its wait after `commitTimeout`, and the sink allows 5 more seconds for an SDK wait that never
+completes. For many named channels, allow for sequential commit waits. Size task-manager memory for
+both JVM heap and SDK native buffers; the in-flight row-count bound is not a byte limit.
 
 ### Channels
 
@@ -343,6 +351,10 @@ been verified against a live service. Settings and logical client identity must 
 - **Connection and channel errors.** These fail the Flink task. Flink restarts from the last
   checkpoint according to the job's restart strategy. The sink never reopens a failed channel
   in place; recovery requires source replay.
+- **Stalled waits.** An elastic wait with no acknowledgement progress for `commitTimeout`, or a
+  named-channel commit that doesn't arrive in time, fails the task with a timeout naming the
+  target or channel. Cancelling the job interrupts any wait and releases the SDK client; pending
+  SDK work is never cancelled or resubmitted by the sink.
 
 ### Metrics
 
@@ -393,8 +405,9 @@ Requires JDK 11 or later and Maven 3.9 or later.
 mvn clean verify
 ```
 
-This runs unit and Flink MiniCluster tests against in-memory SDK fakes, covering held, failed and
-out-of-order elastic acknowledgements, restart replay, source-position ordering, rescaling, and
+This runs unit and Flink MiniCluster tests against in-memory SDK fakes, covering held, failed,
+slow, stalled and out-of-order elastic acknowledgements, stalled and failed commit waits,
+interruption and job cancellation, restart replay, source-position ordering, rescaling, and
 worker-side customizers. To ensure the real-account test cannot run, use
 `env -u SNOWFLAKE_URL mvn clean verify`. The
 integration test, `SnowflakeSinkIT`, streams 10,000 rows into a real table and runs only when

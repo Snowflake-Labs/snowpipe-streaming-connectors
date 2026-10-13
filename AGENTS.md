@@ -43,7 +43,8 @@ mvn clean verify
   appId independently owns stable channel names. Clients own native buffers.
 - **Guarantee first.** Default at-least-once uses the shared elastic channel, with bounded
   per-writer futures. Checkpoints wait for every writer-local durable acknowledgement, not visibility.
-  Never replace channel-wide callbacks or apply `orTimeout` to SDK futures.
+  Elastic waits (saturated append, flush) fail after `commitTimeout` without ack progress, never on
+  total duration. Never replace channel-wide callbacks or apply `orTimeout` to SDK futures.
 - **Stateful modes.** `statefulChannels()` retains per-subtask sequence tokens. `exactlyOnce`
   uses lazy per-source-partition channels and fixed-width source tokens. Only initial replay up
   to the open-time committed token is skipped; later non-increasing positions fail the task.

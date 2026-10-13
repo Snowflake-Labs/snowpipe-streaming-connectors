@@ -165,7 +165,11 @@ public final class SnowflakeSinkBuilder<IN> {
     return this;
   }
 
-  /** Checkpoint wait: defaults to ten minutes for elastic acks, two minutes for named commits. */
+  /**
+   * Elastic modes: the longest wait without acknowledgement progress, at checkpoints and when a
+   * writer is at its in-flight bound (default ten minutes). Named channels: each channel's commit
+   * wait (default two minutes).
+   */
   public SnowflakeSinkBuilder<IN> commitTimeout(Duration commitTimeout) {
     this.commitTimeout = commitTimeout;
     return this;
@@ -235,7 +239,7 @@ public final class SnowflakeSinkBuilder<IN> {
         ? deliveryGuarantee : DeliveryGuarantee.EXACTLY_ONCE;
     Duration timeout = commitTimeout != null ? commitTimeout
         : statefulChannels || sourcePositionExtractor != null
-            ? Duration.ofMinutes(2) : ElasticWriter.DEFAULT_ACK_TIMEOUT;
+            ? Duration.ofMinutes(2) : ElasticWriter.DEFAULT_PROGRESS_TIMEOUT;
     return new SnowflakeSink<>(spec, serializationSchema, guarantee, timeout, appId,
         statefulChannels || sourcePositionExtractor != null, sourcePositionExtractor);
   }

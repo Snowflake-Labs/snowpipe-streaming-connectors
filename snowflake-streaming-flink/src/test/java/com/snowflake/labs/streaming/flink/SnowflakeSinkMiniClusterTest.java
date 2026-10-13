@@ -1,12 +1,14 @@
 package com.snowflake.labs.streaming.flink;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.snowflake.labs.streaming.core.testing.FakeIngestClient;
 import com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory;
 import com.snowflake.labs.streaming.core.testing.FakeSnowflake;
 import com.snowflake.labs.streaming.core.ClientBuilderCustomizer;
 import com.snowflake.ingest.streaming.SnowflakeStreamingIngestClientFactory;
+import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -23,6 +25,7 @@ import org.apache.flink.core.execution.JobClient;
 import org.apache.flink.runtime.testutils.MiniClusterResourceConfiguration;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.test.junit5.MiniClusterExtension;
+import org.apache.flink.util.ExceptionUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -192,31 +195,114 @@ class SnowflakeSinkMiniClusterTest {
   void cancellingAJobBlockedOnStalledAcknowledgementsReleasesTheClient() throws Exception {
     FakeIngestClientFactory.holdElasticAcks = true;
     StreamExecutionEnvironment env = env();
+    // No checkpoint flush can intervene: both writers block at the in-flight bound.
+    env.enableCheckpointing(600_000);
     env.fromSequence(1, 1_000_000).sinkTo(SnowflakeSinkBuilderTest.validBuilder().build("stalled"));
     JobClient job = env.executeAsync("stalled acknowledgements");
-    // Both writers share one client and stop at the 10,000-row in-flight bound.
-    long saturated = 2L * 10_000;
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-    while (System.nanoTime() < deadline && (FakeIngestClientFactory.created().isEmpty()
-        || FakeIngestClientFactory.created().get(0).getElasticChannel().appendedCount() < saturated)) {
-      Thread.sleep(10);
-    }
-    FakeIngestClient client = FakeIngestClientFactory.created().get(0);
-    assertThat(client.getElasticChannel().appendedCount()).isEqualTo(saturated);
-    Thread.sleep(200);
-    assertThat(client.getElasticChannel().appendedCount()).isEqualTo(saturated);
-    assertThat(job.getJobStatus().get(10, TimeUnit.SECONDS)).isEqualTo(JobStatus.RUNNING);
+    try {
+      // Both writers share one client and stop at the 10,000-row in-flight bound.
+      long saturated = 2L * 10_000;
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      while (System.nanoTime() < deadline && (FakeIngestClientFactory.created().isEmpty()
+          || FakeIngestClientFactory.created().get(0).getElasticChannel().appendedCount() < saturated)) {
+        Thread.sleep(10);
+      }
+      FakeIngestClient client = FakeIngestClientFactory.created().get(0);
+      assertThat(client.getElasticChannel().appendedCount()).isEqualTo(saturated);
+      Thread.sleep(200);
+      assertThat(client.getElasticChannel().appendedCount()).isEqualTo(saturated);
+      assertThat(job.getJobStatus().get(10, TimeUnit.SECONDS)).isEqualTo(JobStatus.RUNNING);
 
-    job.cancel().get(30, TimeUnit.SECONDS);
-    deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-    while (System.nanoTime() < deadline
-        && job.getJobStatus().get(10, TimeUnit.SECONDS) != JobStatus.CANCELED) {
-      Thread.sleep(10);
+      job.cancel().get(30, TimeUnit.SECONDS);
+      deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      while (System.nanoTime() < deadline
+          && job.getJobStatus().get(10, TimeUnit.SECONDS) != JobStatus.CANCELED) {
+        Thread.sleep(10);
+      }
+      assertThat(job.getJobStatus().get(10, TimeUnit.SECONDS)).isEqualTo(JobStatus.CANCELED);
+      assertThat(client.isClosed()).isTrue();
+      assertThat(FakeIngestClientFactory.created()).hasSize(1);
+      assertThat(client.getElasticChannel().appendedCount()).isEqualTo(saturated);
+    } finally {
+      cancelIfRunning(job);
     }
-    assertThat(job.getJobStatus().get(10, TimeUnit.SECONDS)).isEqualTo(JobStatus.CANCELED);
-    assertThat(client.isClosed()).isTrue();
-    assertThat(FakeIngestClientFactory.created()).hasSize(1);
-    assertThat(client.getElasticChannel().appendedCount()).isEqualTo(saturated);
+  }
+
+  /** Frees the shared MiniCluster's slots for later tests even when an assertion fails. */
+  private static void cancelIfRunning(JobClient job) throws Exception {
+    if (!job.getJobStatus().get(10, TimeUnit.SECONDS).isGloballyTerminalState()) {
+      job.cancel().get(30, TimeUnit.SECONDS);
+    }
+  }
+
+  private static void assertFailsWithStall(StreamExecutionEnvironment env, String waitingFor) {
+    assertThatThrownBy(() -> env.execute("stalled"))
+        .satisfies(error -> assertThat(ExceptionUtils.findThrowableWithMessage(error,
+            "No elastic acknowledgement progress for PT0.3S while waiting " + waitingFor))
+            .as(ExceptionUtils.stringifyException(error)).isPresent());
+  }
+
+  @Test
+  void stalledCheckpointFailsTheJobWithTheStallCause() {
+    FakeIngestClientFactory.holdElasticAcks = true;
+    StreamExecutionEnvironment env = env();
+    // Below the in-flight bound and long enough that a checkpoint flush is the stalled wait.
+    env.fromSequence(1, 5_000).map(new Throttle())
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().commitTimeout(Duration.ofMillis(300))
+            .build("stalled-checkpoint"));
+    assertFailsWithStall(env, "for every acknowledgement");
+    assertThat(FakeSnowflake.totalCommittedRows()).isZero();
+  }
+
+  @Test
+  void stalledEndOfInputFailsTheJobWithTheStallCause() {
+    FakeIngestClientFactory.holdElasticAcks = true;
+    StreamExecutionEnvironment env = env();
+    env.enableCheckpointing(600_000); // Only the end-of-input flush waits.
+    env.fromSequence(1, 100)
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().commitTimeout(Duration.ofMillis(300))
+            .build("stalled-end"));
+    assertFailsWithStall(env, "for every acknowledgement");
+  }
+
+  @Test
+  void stalledSaturatedWriterFailsTheJobEvenWhenNoCheckpointCanRun() {
+    FakeIngestClientFactory.holdElasticAcks = true;
+    StreamExecutionEnvironment env = env();
+    env.enableCheckpointing(600_000);
+    env.fromSequence(1, 1_000_000)
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().commitTimeout(Duration.ofMillis(300))
+            .build("stalled-append"));
+    assertFailsWithStall(env, "to append below the in-flight bound");
+  }
+
+  @Test
+  void restartsAfterAStallAndDeliversEveryRecordOnceProgressResumes() throws Exception {
+    FakeIngestClientFactory.holdElasticAcks = true;
+    StreamExecutionEnvironment env = env();
+    env.setParallelism(1);
+    env.fromSequence(1, RECORDS)
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().commitTimeout(Duration.ofMillis(300))
+            .build("stall-recovery"));
+    JobClient job = env.executeAsync("stall then recovery");
+    try {
+      // The stalled attempt releases its lease, closing the client.
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      while (System.nanoTime() < deadline && (FakeIngestClientFactory.created().isEmpty()
+          || !FakeIngestClientFactory.created().get(0).isClosed())) {
+        Thread.sleep(5);
+      }
+      assertThat(FakeIngestClientFactory.created().get(0).isClosed()).isTrue();
+      FakeIngestClientFactory.holdElasticAcks = false;
+      FakeIngestClientFactory.created().forEach(client -> client.getElasticChannel().release());
+      job.getJobExecutionResult().get(60, TimeUnit.SECONDS);
+    } finally {
+      cancelIfRunning(job);
+    }
+
+    assertThat(FakeIngestClientFactory.created().size()).isGreaterThan(1);
+    assertThat(committedIds())
+        .containsAll(LongStream.rangeClosed(1, RECORDS).boxed().collect(Collectors.toList()));
   }
 
   static final class WorkerCustomizer implements ClientBuilderCustomizer {
@@ -260,6 +346,15 @@ class SnowflakeSinkMiniClusterTest {
         throw new RuntimeException("injected failure after source-aligned commits");
       }
       return Tuple2.of("p" + (value % 3), value);
+    }
+  }
+
+  /** Slows each record so the job outlives several checkpoint intervals. */
+  static final class Throttle implements MapFunction<Long, Long> {
+    @Override
+    public Long map(Long value) throws Exception {
+      Thread.sleep(10);
+      return value;
     }
   }
 
