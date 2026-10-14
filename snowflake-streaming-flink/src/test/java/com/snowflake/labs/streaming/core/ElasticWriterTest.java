@@ -55,7 +55,7 @@ class ElasticWriterTest {
       second.flushAndAwaitAck();
       fake().fail(0, new IOException("first failed"));
       assertThatThrownBy(first::flushAndAwaitAck)
-          .hasMessageContaining("first failed");
+          .cause().hasMessage("first failed");
       first.close();
       assertThat(fake().isClosed()).isFalse();
       second.flushAndAwaitAck();
@@ -96,9 +96,9 @@ class ElasticWriterTest {
       fake().fail(1, new IOException("first failure"));
       fake().fail(0, new IOException("second failure"));
       assertThatThrownBy(writer::flushAndAwaitAck)
-          .hasMessageContaining("first failure");
+          .cause().hasMessage("first failure");
       assertThatThrownBy(() -> writer.append(Collections.singletonMap("ID", 3)))
-          .hasMessageContaining("first failure");
+          .cause().hasMessage("first failure");
       assertThat(fake().appendedCount()).isEqualTo(2);
       assertThat(writer.outstanding()).isZero();
     }
@@ -109,10 +109,10 @@ class ElasticWriterTest {
     try (ElasticWriter writer = ElasticWriter.open(pool, spec, Duration.ofSeconds(1))) {
       FakeIngestClientFactory.created().get(0).failAppends = true;
       assertThatThrownBy(() -> writer.append(Collections.singletonMap("ID", 1)))
-          .hasMessageContaining("synchronous elastic failure");
+          .cause().hasMessage("synchronous elastic failure");
       assertThat(writer.outstanding()).isZero();
       assertThatThrownBy(writer::flushAndAwaitAck)
-          .hasMessageContaining("synchronous elastic failure");
+          .cause().hasMessage("synchronous elastic failure");
     }
   }
 

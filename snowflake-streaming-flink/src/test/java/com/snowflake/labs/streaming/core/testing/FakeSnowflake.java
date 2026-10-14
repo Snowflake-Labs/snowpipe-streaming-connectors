@@ -9,7 +9,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * In-memory stand-in for the server side of Snowpipe Streaming: what each channel has committed.
+ * In-memory stand-in for server progress and row processing, not a simulation of transport.
  * Shared JVM-wide so state survives writer restarts inside a MiniCluster.
  */
 public final class FakeSnowflake {
@@ -38,8 +38,14 @@ public final class FakeSnowflake {
   public static final class ChannelState {
     private final String name;
     private final List<Map<String, Object>> committedRows = new ArrayList<>();
+    private final List<Map<String, Object>> durableRows = new ArrayList<>();
+    private final List<Map<String, Object>> pendingMaterialization = new ArrayList<>();
+    private final List<Map<String, Object>> rejectedRows = new ArrayList<>();
     private String committedToken;
     private long rowsErrorCount;
+    private String lastErrorMessage = "fake row error";
+    private boolean holdMaterialization;
+    private boolean rejectOnCommit;
 
     ChannelState(String name) {
       this.name = name;
@@ -58,10 +64,54 @@ public final class FakeSnowflake {
     }
 
     synchronized void commit(List<Map<String, Object>> rows, String token) {
-      committedRows.addAll(rows);
+      durableRows.addAll(rows);
+      pendingMaterialization.addAll(rows);
+      if (!holdMaterialization) {
+        processPending(rejectOnCommit);
+      }
       if (token != null) {
         committedToken = token;
       }
+    }
+
+    public synchronized List<Map<String, Object>> durableRows() {
+      return new ArrayList<>(durableRows);
+    }
+
+    public synchronized List<Map<String, Object>> rejectedRows() {
+      return new ArrayList<>(rejectedRows);
+    }
+
+    /** Holds processing after durability, for elastic acknowledgement characterization. */
+    public synchronized void holdMaterialization() {
+      holdMaterialization = true;
+    }
+
+    /** Named-channel processing rejects rows but still advances committed progress. */
+    public synchronized void rejectOnCommit() {
+      rejectOnCommit = true;
+    }
+
+    public synchronized void rejectPending() {
+      processPending(true);
+    }
+
+    public synchronized void materializePending() {
+      processPending(false);
+    }
+
+    private void processPending(boolean reject) {
+      if (reject) {
+        rejectedRows.addAll(pendingMaterialization);
+        rowsErrorCount += pendingMaterialization.size();
+      } else {
+        committedRows.addAll(pendingMaterialization);
+      }
+      pendingMaterialization.clear();
+    }
+
+    public synchronized void setLastErrorMessage(String message) {
+      lastErrorMessage = message;
     }
 
     public synchronized void setRowsErrorCount(long count) {
@@ -78,10 +128,10 @@ public final class FakeSnowflake {
           committedToken,
           Instant.EPOCH,
           committedRows.size(),
-          committedRows.size(),
+          committedRows.size() + rejectedRows.size(),
           rowsErrorCount,
           rowsErrorCount > 0 ? committedToken : null,
-          rowsErrorCount > 0 ? "fake row error" : null,
+          rowsErrorCount > 0 ? lastErrorMessage : null,
           rowsErrorCount > 0 ? Instant.now() : null,
           null,
           Instant.now());

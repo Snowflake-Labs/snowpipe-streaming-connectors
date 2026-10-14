@@ -46,7 +46,10 @@ class ElasticDeadlineTest {
         assertThat(writer.outstanding()).isEqualTo(1);
       }
       clock.set(100);
-      assertThatThrownBy(writer::timeUntilAckDeadlineNanos).hasMessageContaining("acknowledgement timed out");
+      assertThatThrownBy(writer::timeUntilAckDeadlineNanos)
+          .hasMessageContaining("acknowledgement timed out")
+          .hasMessageContaining("PT0.0000001S").hasMessageContaining("operation=acknowledge elapsedMs=0")
+          .hasMessageContaining("target=DB.PUBLIC.T").hasMessageContaining("channel=ELASTIC");
       assertThatThrownBy(() -> append(writer)).hasMessageContaining("acknowledgement timed out");
       assertThat(fake().ack(0)).isNotDone().isNotCancelled();
       fake().acknowledge(0);

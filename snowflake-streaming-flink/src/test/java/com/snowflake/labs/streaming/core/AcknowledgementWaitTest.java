@@ -264,8 +264,9 @@ class AcknowledgementWaitTest {
       long start = System.nanoTime();
       assertThatThrownBy(() -> writer.flushAndAwaitCommit(Duration.ofMillis(50)))
           .isInstanceOf(IOException.class)
-          .hasMessage("Timed out after PT0.05S waiting for Snowflake to commit offset token 1 on"
+          .hasMessageStartingWith("Timed out after PT0.05S waiting for Snowflake to commit offset token 1 on"
               + " channel app_0 (last committed 0); the SDK commit wait did not complete")
+          .hasMessageContaining("sdkFutureGuard=PT5S").hasMessageContaining("elapsedMs=")
           .hasCauseInstanceOf(TimeoutException.class);
       assertThat(elapsedMillis(start)).isBetween(5_000L, 15_000L);
       assertThat(client().channel("app_0").pendingCommitWait()).isNotCancelled();
@@ -279,7 +280,7 @@ class AcknowledgementWaitTest {
       writer.append(row(1));
       assertThatThrownBy(() -> writer.flushAndAwaitCommit(Duration.ofMillis(10)))
           .isInstanceOf(IOException.class)
-          .hasMessage("Timed out after PT0.01S waiting for Snowflake to commit offset token 1 on"
+          .hasMessageStartingWith("Timed out after PT0.01S waiting for Snowflake to commit offset token 1 on"
               + " channel app_0 (last committed 0)")
           .cause().isInstanceOf(TimeoutException.class).hasMessage("Wait for commit timed out");
       assertThat(writer.getLastCommittedOffset()).isZero();
@@ -293,7 +294,7 @@ class AcknowledgementWaitTest {
       client().holdCommits = true;
       assertThatThrownBy(() -> writer.flushAndAwaitCommit(Duration.ofMillis(10)))
           .isInstanceOf(IOException.class)
-          .hasMessage("Timed out after PT0.01S waiting for Snowflake to commit offset token "
+          .hasMessageStartingWith("Timed out after PT0.01S waiting for Snowflake to commit offset token "
               + token(1) + " on channel app_p0 (last committed none)")
           .cause().isInstanceOf(TimeoutException.class).hasMessage("Wait for commit timed out");
     }
@@ -316,8 +317,8 @@ class AcknowledgementWaitTest {
       assertThatThrownBy(() -> flushing.get(5, TimeUnit.SECONDS))
           .cause().isInstanceOf(IOException.class)
           .hasMessageContaining("Waiting for Snowflake to commit offset token " + token(1)
-              + " on channel app_p0 (last committed none) failed: Failed to commit:"
-              + " InvalidChannelError")
+              + " on channel app_p0 (last committed none) failed:")
+          .hasMessageContaining("sdkCode=InvalidChannelError")
           .hasCause(original);
     }
   }
@@ -353,7 +354,7 @@ class AcknowledgementWaitTest {
       assertThatThrownBy(() -> writer.flushAndAwaitCommit(Duration.ofSeconds(5)))
           .isInstanceOf(IOException.class)
           .hasMessageStartingWith("Waiting for Snowflake to commit offset token 1 on channel app_0"
-              + " (last committed 0) failed: Failed to commit:")
+              + " (last committed 0) failed:")
           .hasCauseInstanceOf(SFException.class);
       closer.get(5, TimeUnit.SECONDS);
       assertThat(writer.getLastCommittedOffset()).isZero();

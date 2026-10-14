@@ -31,6 +31,11 @@ public final class FakeIngestClient implements SnowflakeStreamingIngestClient {
 
   /** When set, appends throw an SDK error. */
   public volatile boolean failAppends;
+  public volatile RuntimeException appendFailure;
+  public volatile RuntimeException openFailure = FakeIngestClientFactory.openFailure;
+  public volatile RuntimeException closeFailure;
+  public int openCalls;
+  public int closeCalls;
 
   /** When set, unsatisfied commit waits stay pending instead of timing out, like a hung SDK. */
   public volatile boolean stallCommitWaits = FakeIngestClientFactory.stallCommitWaits;
@@ -69,6 +74,10 @@ public final class FakeIngestClient implements SnowflakeStreamingIngestClient {
 
   @Override
   public OpenChannelResult openChannel(String channelName, String offsetToken) {
+    openCalls++;
+    if (openFailure != null) {
+      throw openFailure;
+    }
     FakeSnowflake.ChannelState state = FakeSnowflake.channel(channelName);
     if (offsetToken != null) {
       state.setCommittedToken(offsetToken);
@@ -85,7 +94,11 @@ public final class FakeIngestClient implements SnowflakeStreamingIngestClient {
 
   @Override
   public CompletableFuture<Void> close(boolean waitForFlush, Duration timeout) {
+    closeCalls++;
     closed = true;
+    if (closeFailure != null) {
+      return CompletableFuture.failedFuture(closeFailure);
+    }
     return CompletableFuture.completedFuture(null);
   }
 

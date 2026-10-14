@@ -24,25 +24,38 @@ snowflake-streaming-flink/       Flink module (directory name = artifactId)
 ## Build and test
 
 ```bash
-mvn clean verify
+env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION mvn clean verify
 ```
 
 - Always build with `clean`. IDE builds that write into `target/` can leave stale classes that
   cause misleading compile or JUnit errors.
 - Unit tests and `SnowflakeSinkMiniClusterTest` run against fakes and need no credentials.
-- `SnowflakeSinkIT` runs against a real account only when the `SNOWFLAKE_*` variables listed in
-  the README are set. Otherwise it's skipped. Never commit credentials, keys or `profile.json`.
+- Disable real-account tests explicitly with both gates unset as above. Running `SnowflakeSinkIT`
+  or `SnowflakeSinkLiveValidationIT` requires separate approval, even when credentials are available.
+  See the README for their environment gates. Never commit credentials, keys or `profile.json`.
 
 ## Design rules
 
 - **`core` has no Flink imports.** It moves into its own `snowflake-streaming-core` module when a
   second engine arrives. Engine modules adapt it; they don't reimplement client or channel logic.
+- **One fixed table/pipe per sink.** Preserve Flink parallelism and all existing delivery modes.
+  Dynamic destination routing, multi-pipe coordination and channel-scheduler redesign require
+  explicit approval.
+- **No warehouse dependency.** Use the SDK for runtime ingestion and status inspection, not
+  SQL/JDBC queries of destination tables, error tables or metadata views. Keep reconciliation and
+  rejected-row repair outside the sink; external verification queries require separate approval.
+- **SDK-owned transport, buffering and retries.** Do not duplicate this machinery. SDK status
+  inspection is distinct from warehouse querying, but does not authorize new polling or an observer
+  client. Evaluate blocking, shared-client effects and observation scope before proposing either.
 - **Share SDK clients per pipe and matching configuration within a JVM.** `IngestClientPool`
   keys include logical clientId, connection settings, callback presence, properties and overrides.
   clientId defaults to appId, works without a customizer, and prefixes unique runtime SDK names.
   appId independently owns stable channel names. Clients own native buffers.
 - **Guarantee first.** Default at-least-once uses the shared elastic channel, with bounded
   per-writer futures. Checkpoints wait for every writer-local durable acknowledgement, not visibility.
+  Distinguish acceptance, durability, committed progress and successful materialization in logs,
+  metrics and tests. Never treat unknown/stale status as zero errors or attribute shared-channel
+  observations to individual writers without evidence.
   **Hard requirement:** `snowflakeAckTimeout` is a fixed per-append deadline from submission to
   durable acknowledgement in elastic modes, including `NONE` and idle input. Other acknowledgements
   never extend it; a late acknowledgement cannot recover a failed writer. `snowflakeCommitTimeout`
@@ -51,8 +64,11 @@ mvn clean verify
 - **Stateful modes.** `statefulChannels()` retains per-subtask sequence tokens. `exactlyOnce`
   uses lazy per-source-partition channels and fixed-width source tokens. Only initial replay up
   to the open-time committed token is skipped; later non-increasing positions fail the task.
-- **On SDK errors, fail the task.** Don't reopen a channel in place: that discards rows the SDK
-  buffered but didn't commit. The engine's checkpoint replay recovers them.
+- **Fail on ingestion errors that escape the SDK.** Handle advisory status-read failures according
+  to the approved [README failure matrix](README.md#errors); do not change that policy implicitly.
+  Never reopen channels in place or speculatively resubmit SDK-owned work: preserve buffered rows
+  and let the engine's checkpoint replay recover according to the delivery mode. Restart is not
+  repair for rejected rows already passed by committed progress.
 - **The public API keeps the DeltaStream user experience.** Class names and builder methods match
   `deltastreaminc/flink-connector-snowflake`, so users migrate by changing imports. Keep that
   compatibility when you extend the API except for explicitly approved breaking changes: the old
@@ -87,9 +103,15 @@ mvn clean verify
 - **Errors.** `SFException.getErrorCodeName()` returns names like `InvalidChannelError`, not the
   enum constant names.
 
+## Tracking
+
+`snowflake-eng/afe-de-vault` owns this project's work. Before tracker changes, read its latest
+[canonical tracking policy on main](https://github.com/snowflake-eng/afe-de-vault/blob/main/ISSUE_TRACKING.md).
+Do not create duplicate connector issues or another board.
+
 ## Change checklist
 
-1. `mvn clean verify` passes.
+1. `env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION mvn clean verify` passes.
 2. New behaviour has a test. Prefer the fakes in `core/testing`. Add to `SnowflakeSinkIT` when
    the behaviour depends on the real service.
 3. Update the README when user-visible behaviour, configuration or limitations change.

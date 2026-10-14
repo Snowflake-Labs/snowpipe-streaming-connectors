@@ -26,6 +26,13 @@ public final class FakeChannel implements SnowflakeStreamingIngestChannel {
   private String bufferedToken;
   private volatile boolean closed;
   private volatile CompletableFuture<Void> pendingCommitWait;
+  public RuntimeException statusFailure;
+  public RuntimeException flushFailure;
+  public RuntimeException closeFailure;
+  public Throwable commitFailure;
+  public int statusReads;
+  public int appendCalls;
+  public int closeCalls;
 
   FakeChannel(FakeIngestClient client, String name) {
     this.client = client;
@@ -35,7 +42,11 @@ public final class FakeChannel implements SnowflakeStreamingIngestChannel {
 
   @Override
   public synchronized void appendRow(Map<String, Object> row, String offsetToken) {
+    appendCalls++;
     checkOpen();
+    if (client.appendFailure != null) {
+      throw client.appendFailure;
+    }
     if (client.failAppends) {
       throw new SFException(ErrorCode.INVALID_CHANNEL_ERROR, "fake append failure");
     }
@@ -57,6 +68,9 @@ public final class FakeChannel implements SnowflakeStreamingIngestChannel {
   @Override
   public synchronized void initiateFlush() {
     checkOpen();
+    if (flushFailure != null) {
+      throw flushFailure;
+    }
     if (!client.holdCommits) {
       state.commit(new ArrayList<>(buffered), bufferedToken);
       buffered.clear();
@@ -65,6 +79,9 @@ public final class FakeChannel implements SnowflakeStreamingIngestChannel {
 
   @Override
   public CompletableFuture<Void> waitForCommit(Predicate<String> predicate, Duration timeout) {
+    if (commitFailure != null) {
+      return CompletableFuture.failedFuture(commitFailure);
+    }
     if (predicate.test(state.committedToken())) {
       return CompletableFuture.completedFuture(null);
     }
@@ -116,6 +133,10 @@ public final class FakeChannel implements SnowflakeStreamingIngestChannel {
 
   @Override
   public ChannelStatus getChannelStatus() {
+    statusReads++;
+    if (statusFailure != null) {
+      throw statusFailure;
+    }
     return state.status(getDBName(), getSchemaName(), getPipeName());
   }
 
@@ -126,6 +147,10 @@ public final class FakeChannel implements SnowflakeStreamingIngestChannel {
 
   @Override
   public synchronized void close(boolean waitForFlush, Duration timeout) {
+    closeCalls++;
+    if (closeFailure != null) {
+      throw closeFailure;
+    }
     if (waitForFlush) {
       initiateFlush();
     }
