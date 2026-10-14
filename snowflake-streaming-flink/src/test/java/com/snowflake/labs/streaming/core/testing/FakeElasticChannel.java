@@ -13,7 +13,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
-/** Controllable acks; successful acks persist rows independently of client lifetime. */
+/** Controllable acks; durability is independent of optional delayed server-side processing. */
 public final class FakeElasticChannel implements SnowflakeStreamingIngestElasticChannel {
   private final FakeIngestClient client;
   private final List<Map<String, Object>> rows = new ArrayList<>();
@@ -21,6 +21,8 @@ public final class FakeElasticChannel implements SnowflakeStreamingIngestElastic
   public volatile boolean holdAcks = FakeIngestClientFactory.holdElasticAcks;
   /** When set, appends throw this error synchronously. */
   public volatile Error appendError;
+  public RuntimeException flushFailure;
+  public int statusReads;
 
   FakeElasticChannel(FakeIngestClient client) {
     this.client = client;
@@ -30,6 +32,9 @@ public final class FakeElasticChannel implements SnowflakeStreamingIngestElastic
   public synchronized CompletableFuture<Void> appendRowWithWait(Map<String, Object> row, Object token) {
     if (appendError != null) {
       throw appendError;
+    }
+    if (client.appendFailure != null) {
+      throw client.appendFailure;
     }
     if (client.failAppends) {
       throw new IllegalStateException("synchronous elastic failure");
@@ -98,7 +103,11 @@ public final class FakeElasticChannel implements SnowflakeStreamingIngestElastic
   }
 
   @Override
-  public void initiateFlush() {}
+  public void initiateFlush() {
+    if (flushFailure != null) {
+      throw flushFailure;
+    }
+  }
 
   @Override
   public synchronized CompletableFuture<Void> waitForFlush(Duration timeout) {
@@ -107,6 +116,7 @@ public final class FakeElasticChannel implements SnowflakeStreamingIngestElastic
 
   @Override
   public ChannelStatus getChannelStatus() {
+    statusReads++;
     return FakeSnowflake.channel("ELASTIC").status(getDBName(), getSchemaName(), getPipeName());
   }
 

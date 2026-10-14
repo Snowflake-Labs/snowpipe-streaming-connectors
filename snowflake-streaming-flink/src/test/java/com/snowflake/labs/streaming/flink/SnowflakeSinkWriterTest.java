@@ -1,10 +1,21 @@
 package com.snowflake.labs.streaming.flink;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.snowflake.ingest.streaming.ErrorCode;
+import com.snowflake.ingest.streaming.SFException;
+import com.snowflake.labs.streaming.core.testing.CapturedLogs;
 import com.snowflake.labs.streaming.core.testing.FakeElasticChannel;
+import com.snowflake.labs.streaming.core.testing.FakeIngestClient;
 import com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory;
+import com.snowflake.labs.streaming.core.testing.FakeSnowflake;
+import com.snowflake.labs.streaming.flink.context.SnowflakeSinkContext;
+import com.snowflake.labs.streaming.flink.serialization.SnowflakeRowSerializationSchema;
+import java.io.IOException;
 import java.time.Duration;
+import java.util.Collections;
+import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
 import org.apache.flink.api.common.JobID;
@@ -18,16 +29,45 @@ import org.apache.flink.api.common.serialization.SerializationSchema;
 import org.apache.flink.api.common.typeutils.TypeSerializer;
 import org.apache.flink.api.connector.sink2.SinkWriter;
 import org.apache.flink.api.connector.sink2.WriterInitContext;
+import org.apache.flink.connector.base.DeliveryGuarantee;
+import org.apache.flink.metrics.Counter;
+import org.apache.flink.metrics.Gauge;
+import org.apache.flink.metrics.SimpleCounter;
+import org.apache.flink.metrics.groups.OperatorIOMetricGroup;
 import org.apache.flink.metrics.groups.SinkWriterMetricGroup;
 import org.apache.flink.metrics.groups.UnregisteredMetricsGroup;
 import org.apache.flink.streaming.runtime.tasks.TestProcessingTimeService;
 import org.apache.flink.util.UserCodeClassLoader;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 class SnowflakeSinkWriterTest {
   private final TestProcessingTimeService timers = new TestProcessingTimeService();
-  private final SinkWriterMetricGroup metrics = UnregisteredMetricsGroup.createSinkWriterMetricGroup();
+  private final SinkWriterMetricGroup metrics = new TestMetrics();
+
+  private static final class TestMetrics extends UnregisteredMetricsGroup implements SinkWriterMetricGroup {
+    private final Counter sent = new SimpleCounter();
+    private final Counter errors = new SimpleCounter();
+    private final Counter outErrors = new SimpleCounter();
+    private final Counter bytes = new SimpleCounter();
+
+    @Override
+    public Counter getNumRecordsSendCounter() { return sent; }
+    @Override
+    public Counter getNumRecordsSendErrorsCounter() { return errors; }
+    @Override
+    public Counter getNumRecordsOutErrorsCounter() { return outErrors; }
+    @Override
+    public Counter getNumBytesSendCounter() { return bytes; }
+    @Override
+    public OperatorIOMetricGroup getIOMetricGroup() {
+      return UnregisteredMetricsGroup.createOperatorIOMetricGroup();
+    }
+    @Override
+    public void setCurrentSendTimeGauge(Gauge<Long> gauge) {}
+  }
 
   @BeforeEach
   void reset() {
@@ -36,6 +76,225 @@ class SnowflakeSinkWriterTest {
 
   private FakeElasticChannel fake() {
     return FakeIngestClientFactory.created().get(0).getElasticChannel();
+  }
+
+  enum Mode {
+    ELASTIC, ELASTIC_NONE, STATEFUL, STATEFUL_NONE, EXACT;
+
+    boolean elastic() { return this == ELASTIC || this == ELASTIC_NONE; }
+    boolean none() { return this == ELASTIC_NONE || this == STATEFUL_NONE; }
+    String channelName() { return this == EXACT ? "failure_p0" : "failure_0"; }
+
+    SnowflakeSinkBuilder<Long> builder() {
+      SnowflakeSinkBuilder<Long> builder = SnowflakeSinkBuilderTest.validBuilder();
+      if (this == EXACT) {
+        return builder.exactlyOnce(value -> SourcePosition.of("p0", value));
+      }
+      if (!elastic()) {
+        builder.statefulChannels();
+      }
+      return none() ? builder.deliveryGuarantee(DeliveryGuarantee.NONE) : builder;
+    }
+  }
+
+  private FakeIngestClient client() {
+    return FakeIngestClientFactory.created().get(0);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void serializationFailureEscapesWithoutIncrementingSendErrors(Mode mode) throws Exception {
+    RuntimeException failure = new IllegalArgumentException("synthetic serialization failure");
+    try (SinkWriter<Long> writer = mode.builder().serializationSchema((value, ctx) -> {
+      throw failure;
+    }).build("failure").createWriter(context())) {
+      assertThatThrownBy(() -> writer.write(1L, null)).isSameAs(failure);
+      assertThat(metrics.getNumRecordsSendCounter().getCount()).isZero();
+      assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isZero();
+      assertThat(FakeSnowflake.totalCommittedRows()).isZero();
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void serializerOpenFailurePrecedesAnyClientAcquisition(Mode mode) {
+    Exception failure = new Exception("synthetic open failure");
+    SnowflakeRowSerializationSchema<Long> serializer = new SnowflakeRowSerializationSchema<Long>() {
+      @Override
+      public void open(SerializationSchema.InitializationContext context, SnowflakeSinkContext sink)
+          throws Exception {
+        throw failure;
+      }
+
+      @Override
+      public Map<String, Object> serialize(Long value, SnowflakeSinkContext context) {
+        return Collections.singletonMap("ID", value);
+      }
+    };
+    assertThatThrownBy(() -> mode.builder().serializationSchema(serializer)
+        .build("failure").createWriter(context())).hasCause(failure);
+    assertThat(FakeIngestClientFactory.created()).isEmpty();
+    assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isZero();
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void nullSerializationIsAnUncountedSkip(Mode mode) throws Exception {
+    try (SinkWriter<Long> writer = mode.builder().serializationSchema((value, ctx) -> null)
+        .build("failure").createWriter(context())) {
+      writer.write(1L, null);
+      writer.flush(true);
+      assertThat(metrics.getNumRecordsSendCounter().getCount()).isZero();
+      assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isZero();
+      assertThat(FakeSnowflake.totalCommittedRows()).isZero();
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void runtimeAppendErrorIsCountedOnlyWhenCoreWrapsItInIOException(Mode mode) throws Exception {
+    try (SinkWriter<Long> writer = mode.builder().build("failure").createWriter(context())) {
+      writer.write(1L, null); // Also opens the lazy source channel.
+      RuntimeException failure = new IllegalStateException("synthetic append failure");
+      client().appendFailure = failure;
+      if (mode.elastic()) {
+        assertThatThrownBy(() -> writer.write(2L, null)).hasCause(failure);
+      } else {
+        assertThatThrownBy(() -> writer.write(2L, null)).isSameAs(failure);
+      }
+      assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isEqualTo(mode.elastic() ? 1 : 0);
+      assertThat(metrics.getNumRecordsSendCounter().getCount()).isEqualTo(1);
+      assertThat(client().openCalls).isEqualTo(mode.elastic() ? 0 : 1);
+    }
+    assertThat(client().isClosed()).isTrue();
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void sdkAppendErrorIsCountedAndNeverReopened(Mode mode) throws Exception {
+    try (SinkWriter<Long> writer = mode.builder().build("failure").createWriter(context())) {
+      writer.write(1L, null);
+      SFException failure = new SFException(ErrorCode.INVALID_CHANNEL_ERROR, "synthetic invalidation");
+      client().appendFailure = failure;
+      assertThatThrownBy(() -> writer.write(2L, null)).isInstanceOf(IOException.class).hasCause(failure);
+      assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isEqualTo(1);
+      assertThat(metrics.getNumRecordsSendCounter().getCount()).isEqualTo(1);
+      assertThat(client().openCalls).isEqualTo(mode.elastic() ? 0 : 1);
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void failedFlushIsUncountedAndNoneDefersItUntilEndOfInput(Mode mode) throws Exception {
+    try (SinkWriter<Long> writer = mode.builder().build("failure").createWriter(context())) {
+      writer.write(1L, null);
+      SFException failure = new SFException(ErrorCode.INVALID_CHANNEL_ERROR, "synthetic flush failure");
+      if (mode.elastic()) {
+        fake().flushFailure = failure;
+      } else {
+        client().channel(mode.channelName()).flushFailure = failure;
+      }
+      if (mode.none()) {
+        writer.flush(false);
+      } else {
+        assertThatThrownBy(() -> writer.flush(false)).hasCause(failure);
+      }
+      assertThatThrownBy(() -> writer.flush(true)).hasCause(failure);
+      assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isZero();
+      assertThat(metrics.getNumRecordsSendCounter().getCount()).isEqualTo(1);
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void postAcceptanceRejectionDoesNotFailFlushOrIncrementSendErrors(Mode mode) throws Exception {
+    String name = mode.elastic() ? "ELASTIC" : mode.channelName();
+    FakeSnowflake.ChannelState state = FakeSnowflake.channel(name);
+    state.rejectOnCommit();
+    try (CapturedLogs logs = new CapturedLogs();
+        SinkWriter<Long> writer = mode.builder().build("failure").createWriter(context())) {
+      writer.write(1L, null);
+      writer.flush(false);
+      if (mode == Mode.STATEFUL_NONE) {
+        assertThat(client().channel(name).statusReads).isZero();
+        assertThat(state.durableRows()).isEmpty();
+      }
+      writer.flush(true);
+      assertThat(state.committedRows()).isEmpty();
+      assertThat(state.rejectedRows()).hasSize(1);
+      assertThat(metrics.getNumRecordsSendCounter().getCount()).isEqualTo(1);
+      assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isZero();
+      if (mode.elastic()) {
+        assertThat(fake().statusReads).isZero();
+      } else {
+        assertThat(client().channel(name).statusReads).isEqualTo(1);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = Mode.class, names = {"STATEFUL", "STATEFUL_NONE", "EXACT"})
+  void failedNamedStatusReadIsNotAFailedFlush(Mode mode) throws Exception {
+    try (CapturedLogs logs = new CapturedLogs();
+        SinkWriter<Long> writer = mode.builder().build("failure").createWriter(context())) {
+      writer.write(1L, null);
+      client().channel(mode.channelName()).statusFailure = new IllegalStateException("status unavailable");
+      writer.flush(true);
+      assertThat(client().channel(mode.channelName()).statusReads).isEqualTo(1);
+      assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isZero();
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = Mode.class, names = {"STATEFUL", "STATEFUL_NONE", "EXACT"})
+  void failedCommitFuturePreservesCauseWithoutCountingARecordError(Mode mode) throws Exception {
+    try (SinkWriter<Long> writer = mode.builder().build("failure").createWriter(context())) {
+      writer.write(1L, null);
+      client().holdCommits = true;
+      IOException failure = new IOException("synthetic commit failure");
+      client().channel(mode.channelName()).commitFailure = failure;
+      if (mode.none()) {
+        writer.flush(false);
+      } else {
+        assertThatThrownBy(() -> writer.flush(false)).hasCause(failure);
+      }
+      assertThatThrownBy(() -> writer.flush(true)).hasCause(failure);
+      assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isZero();
+      assertThat(client().openCalls).isEqualTo(1);
+    }
+    assertThat(client().isClosed()).isTrue();
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = Mode.class, names = {"ELASTIC", "ELASTIC_NONE"})
+  void idleTimerSurfacesFailedAckWithoutCountingIt(Mode mode) throws Exception {
+    FakeIngestClientFactory.holdElasticAcks = true;
+    try (SinkWriter<Long> writer = mode.builder().build("failure").createWriter(context())) {
+      writer.write(1L, null);
+      IOException failure = new IOException("synthetic ack failure");
+      fake().fail(0, failure);
+      assertThatThrownBy(() -> timers.setCurrentTime(timers.getActiveTimerTimestamps().iterator().next()))
+          .hasRootCause(failure);
+      assertThat(metrics.getNumRecordsSendCounter().getCount()).isEqualTo(1);
+      assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isZero();
+    }
+  }
+
+  @Test
+  void extractorRuntimeAndNullFailuresHaveDifferentErrorCounts() throws Exception {
+    RuntimeException failure = new IllegalArgumentException("synthetic position failure");
+    try (SinkWriter<Long> writer = SnowflakeSinkBuilderTest.validBuilder().exactlyOnce(value -> {
+      throw failure;
+    }).build("failure").createWriter(context())) {
+      assertThatThrownBy(() -> writer.write(1L, null)).isSameAs(failure);
+      assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isZero();
+    }
+    try (SinkWriter<Long> writer = SnowflakeSinkBuilderTest.validBuilder().exactlyOnce(value -> null)
+        .build("failure").createWriter(context())) {
+      assertThatThrownBy(() -> writer.write(1L, null)).isInstanceOf(IOException.class);
+      assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isEqualTo(1);
+    }
+    assertThat(FakeIngestClientFactory.created()).isEmpty();
   }
 
   @Test

@@ -22,6 +22,8 @@ public enum FakeIngestClientFactory implements IngestClientFactory {
   public static volatile boolean holdCommits;
   /** Initial {@link FakeIngestClient#stallCommitWaits} for clients created inside a Flink job. */
   public static volatile boolean stallCommitWaits;
+  public static volatile RuntimeException createFailure;
+  public static volatile RuntimeException openFailure;
 
   public static List<FakeIngestClient> created() {
     return CREATED;
@@ -33,6 +35,8 @@ public enum FakeIngestClientFactory implements IngestClientFactory {
     holdElasticAcks = false;
     holdCommits = false;
     stallCommitWaits = false;
+    createFailure = null;
+    openFailure = null;
     FakeSnowflake.reset();
   }
 
@@ -43,6 +47,9 @@ public enum FakeIngestClientFactory implements IngestClientFactory {
       Properties clientProperties,
       Map<String, Object> parameterOverrides,
       ClientBuilderCustomizer customizer) {
+    if (createFailure != null) {
+      throw createFailure;
+    }
     SdkIngestClientFactory.configuredBuilder(
         clientName, target, clientProperties, parameterOverrides, customizer);
     String pipe = target.usesDefaultPipe() ? target.getTable() + "-STREAMING" : target.getPipe();
