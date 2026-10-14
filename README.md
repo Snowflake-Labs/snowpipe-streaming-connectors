@@ -8,9 +8,10 @@ with the high-performance architecture.
 |---|---|---|
 | [`snowflake-streaming-flink`](snowflake-streaming-flink) | Apache Flink 2.1 | Preview |
 
-> **Preview 0.3.0.** Distributed as versioned source, not a supported product release. APIs and
-> configuration may change before 1.0. It is a community project, not an official Snowflake
-> product, and is not covered by Snowflake Support.
+> **0.4.0 source preview (unreleased).** Prepared for source review, not a supported product
+> release or live-service qualification. APIs and configuration may change before 1.0.
+> This is a community project, not an official Snowflake product, and is not covered by
+> Snowflake Support.
 
 ## Apache Flink sink
 
@@ -45,14 +46,15 @@ with the high-performance architecture.
 
 ### Installation
 
-Version 0.3.0 is not published to Maven Central. Build the `v0.3.0` source tag (or the matching
-source archive) and install it into your local Maven repository:
+Version 0.4.0 is not published to Maven Central; no `v0.4.0` tag or release download is available
+yet. Use the supplied local review checkout, or an exact review commit once made available in
+the repository. Do not use the `v0.3.0` tag for these instructions.
+
+From the root of the 0.4.0 review checkout, use JDK 21 and Maven 3.9 or later to verify and install
+into your local Maven repository, with real-account tests explicitly disabled:
 
 ```bash
-git clone <this repository>
-cd snowflake-streaming-connectors
-git checkout v0.3.0
-mvn clean install -DskipTests
+env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION mvn clean install
 ```
 
 Then add the dependency to your job:
@@ -61,32 +63,47 @@ Then add the dependency to your job:
 <dependency>
   <groupId>com.snowflake.labs</groupId>
   <artifactId>snowflake-streaming-flink</artifactId>
-  <version>0.3.0</version>
+  <version>0.4.0</version>
 </dependency>
 ```
 
 Flink itself (`flink-streaming-java`) is a `provided` dependency. Package the connector, and the
 Snowpipe Streaming SDK it brings in, into your job jar.
 
-### Changes since 0.3.0 (unreleased)
+### Changes in 0.4.0 (unreleased)
+
+Compared with the `v0.3.0` source tag:
 
 - Replace `commitTimeout` with `snowflakeAckTimeout` for elastic modes, or
   `snowflakeCommitTimeout` for `statefulChannels()` and `exactlyOnce(...)`. The old method is
-  removed; defaults remain ten minutes and two minutes, respectively.
+  removed without an alias. The defaults are ten minutes and two minutes, respectively.
 - Elastic acknowledgement timeouts are now **fixed per append**, starting at submission, not
   at checkpoint/flush or saturation. Other acknowledgements do not extend the deadline. The
   sink fails on expiry even during idle input or with `NONE`; late acknowledgements cannot
   recover that writer. SDK futures are not cancelled or resubmitted in place.
 - Named-channel commit timeout semantics remain per channel, with a five-second SDK-future
-  guard. Timeout diagnostics changed; update any alerts matching the old error text.
+  guard. Source-aligned channels still wait sequentially; this is not an aggregate checkpoint
+  deadline. Timeout diagnostics changed; update any alerts matching the old error text.
 - Delivery guarantees, offset-token formats and channel names are unchanged.
 - Failure diagnostics now omit raw server messages and include safe operation/target context.
   A failed named-channel status read warns that rejection state is unknown; rejection policy and
   polling cadence are unchanged. See [Errors](#errors) for the cause-log boundary.
 - Metrics now count record failures at their origin, including serialization and failed elastic
   acknowledgements, without counting them again when a later operation observes the failure.
-  Initialization, deadline, status-read and cleanup failures are reported separately. Submission
-  counts no longer depend on subsequent timer scheduling. See [Metrics](#metrics).
+  `numIngestLifecycleFailures` separates initialization/deadline/commit failures from record errors;
+  `numIngestStatusReadErrors` and `numIngestCleanupErrors` report observation and cleanup failures.
+  Counts are writer-attempt-local. Flink's `numRecordsOutErrors` aliases `numRecordsSendErrors`;
+  do not sum them. Submission counts no longer depend on timer scheduling. See [Metrics](#metrics).
+
+Elastic rejection visibility remains unresolved. The SDK exposes a status API, but safe bounded
+observation, freshness and per-writer attribution are not established. No polling or observer client
+is added. Acceptance, durability, committed progress and successful materialization remain distinct;
+restart does not repair rejected rows already passed by committed progress. Retained causes can
+expose raw messages in framework/SDK logs; this is not end-to-end redaction. See [Errors](#errors).
+
+The single-table/pipe, SDK-owned design is unchanged: no runtime warehouse dependency, SQL/JDBC
+monitoring, destination/error-table queries, reconciliation or automatic repair. These changes have
+local fake-SDK and MiniCluster coverage, not live-service qualification.
 
 ### Changes in 0.3.0
 
@@ -520,22 +537,23 @@ On first start the job resumes from its own checkpoint, or from its source's sta
 
 ## Building from source
 
-Requires JDK 11 or later and Maven 3.9 or later.
+Use JDK 21 for local verification and Maven 3.9 or later. Connector sources retain the Java 11
+compilation target; this does not establish Java 11 runtime qualification.
 
 ```bash
-mvn clean verify
+env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION mvn clean verify
 ```
 
 This runs unit and Flink MiniCluster tests against in-memory SDK fakes, covering held, failed,
 per-append deadlines, idle-input failures, out-of-order elastic acknowledgements, failed commit waits,
 interruption and job cancellation, restart replay, source-position ordering, rescaling, and
 worker-side customizers. Tests also separate simulated durability from materialization/rejection
-and verify diagnostic safety, status uncertainty and unchanged counter scope. These are deterministic
-connector tests, not live verification of SDK retry behavior or server status freshness.
-To ensure real-account tests cannot run, use
-`env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION mvn clean verify`. The
-integration test, `SnowflakeSinkIT`, streams 10,000 rows into a real table and runs only when
-these environment variables are set:
+and verify diagnostic safety, status uncertainty and corrected writer-attempt-local counters.
+These are deterministic connector tests, not live verification of SDK retry behavior or server
+status freshness.
+The default command explicitly disables real-account tests. Running them requires separate approval,
+even when credentials are available. The integration test, `SnowflakeSinkIT`, streams 10,000 rows
+into a real table and runs only when these environment variables are set:
 
 | Variable | Value |
 |---|---|
@@ -554,8 +572,9 @@ acknowledgement timeouts, and live job cancellation. It writes each scenario's `
 
 ## Contributing
 
-Issues and pull requests are welcome. Please run `mvn clean verify` before you open a pull
-request. Keep engine-independent code in `core` and Flink-specific code in `flink`.
+Issues and pull requests are welcome. Run
+`env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION mvn clean verify` before opening a pull request.
+Keep engine-independent code in `core` and Flink-specific code in `flink`.
 
 ## License
 
