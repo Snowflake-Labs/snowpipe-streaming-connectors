@@ -1,24 +1,34 @@
 package com.snowflake.labs.streaming.flink;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.snowflake.labs.streaming.core.testing.FakeIngestClient;
 import com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory;
 import com.snowflake.labs.streaming.core.testing.FakeSnowflake;
 import com.snowflake.labs.streaming.core.ClientBuilderCustomizer;
 import com.snowflake.ingest.streaming.SnowflakeStreamingIngestClientFactory;
+import java.time.Duration;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.LongStream;
+import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.api.common.functions.MapFunction;
 import org.apache.flink.api.java.tuple.Tuple2;
 import org.apache.flink.configuration.Configuration;
+import org.apache.flink.connector.base.DeliveryGuarantee;
+import org.apache.flink.core.execution.JobClient;
 import org.apache.flink.runtime.testutils.MiniClusterResourceConfiguration;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.test.junit5.MiniClusterExtension;
+import org.apache.flink.util.ExceptionUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -47,10 +57,19 @@ class SnowflakeSinkMiniClusterTest {
   }
 
   private static StreamExecutionEnvironment env() {
+    return env(true);
+  }
+
+  /** Without restarts a stall fails the job on its first occurrence. */
+  private static StreamExecutionEnvironment env(boolean restart) {
     Configuration conf = new Configuration();
-    conf.setString("restart-strategy.type", "fixed-delay");
-    conf.setString("restart-strategy.fixed-delay.attempts", "3");
-    conf.setString("restart-strategy.fixed-delay.delay", "100 ms");
+    if (restart) {
+      conf.setString("restart-strategy.type", "fixed-delay");
+      conf.setString("restart-strategy.fixed-delay.attempts", "3");
+      conf.setString("restart-strategy.fixed-delay.delay", "100 ms");
+    } else {
+      conf.setString("restart-strategy.type", "none");
+    }
     StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment(conf);
     env.setParallelism(PARALLELISM);
     env.enableCheckpointing(50);
@@ -127,12 +146,18 @@ class SnowflakeSinkMiniClusterTest {
   }
 
   private static SnowflakeSink<Tuple2<String, Long>> exactlyOnceSink(String appId) {
+    return exactlyOnceSink(appId, Duration.ofMinutes(2));
+  }
+
+  private static SnowflakeSink<Tuple2<String, Long>> exactlyOnceSink(
+      String appId, Duration commitTimeout) {
     return SnowflakeSink.<Tuple2<String, Long>>builder()
         .url("https://acct.snowflakecomputing.com").user("u")
         .privateKey(com.snowflake.labs.streaming.core.testing.TestKeys.pkcs8Pem())
         .database("DB").schema("PUBLIC").table("EVENTS")
         .serializationSchema((record, ctx) -> Map.of("PARTITION", record.f0, "ID", record.f1))
         .exactlyOnce(record -> SourcePosition.of(record.f0, record.f1))
+        .snowflakeCommitTimeout(commitTimeout)
         .ingestClientFactory(FakeIngestClientFactory.INSTANCE).build(appId);
   }
 
@@ -184,6 +209,293 @@ class SnowflakeSinkMiniClusterTest {
     assertThat(FakeSnowflake.totalCommittedRows()).isEqualTo(100);
   }
 
+  @Test
+  void cancellingAJobBlockedOnStalledAcknowledgementsReleasesTheClient() throws Exception {
+    FakeIngestClientFactory.holdElasticAcks = true;
+    StreamExecutionEnvironment env = env();
+    // No checkpoint flush can intervene: both writers block at the in-flight bound.
+    env.enableCheckpointing(600_000);
+    env.fromSequence(1, 1_000_000).sinkTo(SnowflakeSinkBuilderTest.validBuilder().build("stalled"));
+    JobClient job = env.executeAsync("stalled acknowledgements");
+    try {
+      // Both writers share one client and stop at the 10,000-row in-flight bound.
+      long saturated = 2L * 10_000;
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      while (System.nanoTime() < deadline && (FakeIngestClientFactory.created().isEmpty()
+          || FakeIngestClientFactory.created().get(0).getElasticChannel().appendedCount() < saturated)) {
+        Thread.sleep(10);
+      }
+      FakeIngestClient client = FakeIngestClientFactory.created().get(0);
+      assertThat(client.getElasticChannel().appendedCount()).isEqualTo(saturated);
+      Thread.sleep(200);
+      assertThat(client.getElasticChannel().appendedCount()).isEqualTo(saturated);
+      assertThat(job.getJobStatus().get(10, TimeUnit.SECONDS)).isEqualTo(JobStatus.RUNNING);
+
+      job.cancel().get(30, TimeUnit.SECONDS);
+      deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      while (System.nanoTime() < deadline
+          && job.getJobStatus().get(10, TimeUnit.SECONDS) != JobStatus.CANCELED) {
+        Thread.sleep(10);
+      }
+      assertThat(job.getJobStatus().get(10, TimeUnit.SECONDS)).isEqualTo(JobStatus.CANCELED);
+      assertThat(client.isClosed()).isTrue();
+      assertThat(FakeIngestClientFactory.created()).hasSize(1);
+      assertThat(client.getElasticChannel().appendedCount()).isEqualTo(saturated);
+    } finally {
+      cancelIfRunning(job);
+    }
+  }
+
+  /** Frees the shared MiniCluster's slots for later tests even when an assertion fails. */
+  private static void cancelIfRunning(JobClient job) throws Exception {
+    if (!job.getJobStatus().get(10, TimeUnit.SECONDS).isGloballyTerminalState()) {
+      job.cancel().get(30, TimeUnit.SECONDS);
+    }
+  }
+
+  private static void assertFailsWithAckTimeout(StreamExecutionEnvironment env) {
+    assertJobFailsWith(env, "Snowflake acknowledgement timed out after PT0.3S");
+  }
+
+  /** The job fails with a cause whose message contains every fragment. */
+  private static void assertJobFailsWith(StreamExecutionEnvironment env, String... fragments) {
+    assertThatThrownBy(() -> env.execute("stalled"))
+        .satisfies(error -> assertThat(ExceptionUtils.findThrowable(error, cause ->
+                cause.getMessage() != null
+                    && Arrays.stream(fragments).allMatch(cause.getMessage()::contains)))
+            .as(ExceptionUtils.stringifyException(error)).isPresent());
+  }
+
+  private static SnowflakeSinkBuilder<Long> stalledBuilder() {
+    return SnowflakeSinkBuilderTest.validBuilder().snowflakeAckTimeout(Duration.ofMillis(300))
+        .snowflakeCommitTimeout(Duration.ofMillis(300));
+  }
+
+  @Test
+  void noneStillEnforcesAcknowledgementDeadlinesWhileWriting() {
+    FakeIngestClientFactory.holdElasticAcks = true;
+    StreamExecutionEnvironment env = env(false);
+    // NONE does not disable per-append deadlines, even while input continues.
+    env.fromSequence(1, 1_000_000)
+        .sinkTo(stalledBuilder().deliveryGuarantee(DeliveryGuarantee.NONE).build("none-append"));
+    assertFailsWithAckTimeout(env);
+  }
+
+  @Test
+  void noneEndOfInputStillWaitsForAcknowledgements() {
+    FakeIngestClientFactory.holdElasticAcks = true;
+    StreamExecutionEnvironment env = env(false);
+    env.setParallelism(1);
+    // NONE still drains at end of input; all rows are submitted well before their deadline.
+    env.fromSequence(1, 100)
+        .sinkTo(stalledBuilder().deliveryGuarantee(DeliveryGuarantee.NONE).build("none-end"));
+    assertJobFailsWith(env, "Snowflake acknowledgement timed out after PT0.3S",
+        "100 of this writer's appends outstanding");
+  }
+
+  @Test
+  void statefulCheckpointCommitStallFailsTheJob() {
+    FakeIngestClientFactory.holdCommits = true;
+    StreamExecutionEnvironment env = env(false);
+    env.setParallelism(1);
+    env.fromSequence(1, 5_000).map(new Throttle())
+        .sinkTo(stalledBuilder().statefulChannels().build("named-checkpoint"));
+    assertJobFailsWith(env, "Timed out after PT0.3S waiting for Snowflake to commit offset token",
+        "on channel named-checkpoint_0 (last committed 0)");
+    assertThat(FakeSnowflake.totalCommittedRows()).isZero();
+  }
+
+  @Test
+  void statefulNoneEndOfInputCommitStallNamesTheLastToken() {
+    FakeIngestClientFactory.holdCommits = true;
+    StreamExecutionEnvironment env = env(false);
+    env.setParallelism(1);
+    env.fromSequence(1, 100).map(new Throttle())
+        .sinkTo(stalledBuilder().statefulChannels().deliveryGuarantee(DeliveryGuarantee.NONE)
+            .build("named-none"));
+    // Token 100 is the final row: no checkpoint waited for an earlier one.
+    assertJobFailsWith(env, "Timed out after PT0.3S waiting for Snowflake to commit offset token"
+        + " 100 on channel named-none_0 (last committed 0)");
+  }
+
+  @Test
+  void exactlyOnceCheckpointCommitStallFailsTheJob() {
+    FakeIngestClientFactory.holdCommits = true;
+    StreamExecutionEnvironment env = env(false);
+    env.fromSequence(1, 5_000).setParallelism(1)
+        .map(new Throttle()).setParallelism(1)
+        .map(new PartitionRecords(false)).setParallelism(1)
+        .keyBy(record -> record.f0).sinkTo(exactlyOnceSink("exact-stall", Duration.ofMillis(300)));
+    assertJobFailsWith(env, "Timed out after PT0.3S waiting for Snowflake to commit offset token",
+        "on channel exact-stall_p", "(last committed none)");
+    assertThat(FakeSnowflake.totalCommittedRows()).isZero();
+  }
+
+  @Test
+  void statefulRestartsAfterACommitStallAndDeliversEveryRecord() throws Exception {
+    FakeIngestClientFactory.holdCommits = true;
+    StreamExecutionEnvironment env = env();
+    env.setParallelism(1);
+    env.fromSequence(1, RECORDS)
+        .sinkTo(stalledBuilder().statefulChannels().build("named-recovery"));
+    JobClient job = env.executeAsync("named stall then recovery");
+    try {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      while (System.nanoTime() < deadline && (FakeIngestClientFactory.created().isEmpty()
+          || !FakeIngestClientFactory.created().get(0).isClosed())) {
+        Thread.sleep(5);
+      }
+      assertThat(FakeIngestClientFactory.created().get(0).isClosed()).isTrue();
+      FakeIngestClientFactory.holdCommits = false;
+      FakeIngestClientFactory.created().forEach(FakeIngestClient::releaseCommits);
+      job.getJobExecutionResult().get(60, TimeUnit.SECONDS);
+    } finally {
+      cancelIfRunning(job);
+    }
+    assertThat(FakeIngestClientFactory.created().size()).isGreaterThan(1);
+    assertThat(committedIds())
+        .containsAll(LongStream.rangeClosed(1, RECORDS).boxed().collect(Collectors.toList()));
+  }
+
+  @Test
+  void cancellingAJobBlockedOnAHungCommitWaitReleasesTheClient() throws Exception {
+    FakeIngestClientFactory.holdCommits = true;
+    FakeIngestClientFactory.stallCommitWaits = true;
+    StreamExecutionEnvironment env = env();
+    env.setParallelism(1);
+    // The default two-minute commit wait: only cancellation can end it within the test.
+    env.fromSequence(1, 1_000_000).map(new Throttle())
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().statefulChannels().build("hung"));
+    JobClient job = env.executeAsync("hung commit wait");
+    try {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      while (System.nanoTime() < deadline && (FakeIngestClientFactory.created().isEmpty()
+          || FakeIngestClientFactory.created().get(0).channel("hung_0") == null
+          || FakeIngestClientFactory.created().get(0).channel("hung_0").pendingCommitWait() == null)) {
+        Thread.sleep(5);
+      }
+      FakeIngestClient client = FakeIngestClientFactory.created().get(0);
+      CompletableFuture<Void> pending = client.channel("hung_0").pendingCommitWait();
+      assertThat(pending).isNotNull();
+
+      long start = System.nanoTime();
+      job.cancel().get(30, TimeUnit.SECONDS);
+      while (System.nanoTime() - start < TimeUnit.SECONDS.toNanos(30)
+          && job.getJobStatus().get(10, TimeUnit.SECONDS) != JobStatus.CANCELED) {
+        Thread.sleep(10);
+      }
+      assertThat(job.getJobStatus().get(10, TimeUnit.SECONDS)).isEqualTo(JobStatus.CANCELED);
+      assertThat(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - start)).isLessThan(30);
+      assertThat(client.isClosed()).isTrue();
+      assertThat(pending).isNotDone().isNotCancelled();
+      assertThat(FakeSnowflake.totalCommittedRows()).isZero();
+    } finally {
+      cancelIfRunning(job);
+    }
+  }
+
+  @Test
+  void stalledCheckpointFailsTheJobWithTheStallCause() {
+    FakeIngestClientFactory.holdElasticAcks = true;
+    StreamExecutionEnvironment env = env();
+    // Below the in-flight bound and long enough that a checkpoint flush is the stalled wait.
+    env.fromSequence(1, 5_000).map(new Throttle())
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().snowflakeAckTimeout(Duration.ofMillis(300))
+            .build("stalled-checkpoint"));
+    assertFailsWithAckTimeout(env);
+    assertThat(FakeSnowflake.totalCommittedRows()).isZero();
+  }
+
+  @Test
+  void stalledEndOfInputFailsTheJobWithTheStallCause() {
+    FakeIngestClientFactory.holdElasticAcks = true;
+    StreamExecutionEnvironment env = env();
+    env.enableCheckpointing(600_000); // Only the end-of-input flush waits.
+    env.fromSequence(1, 100)
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().snowflakeAckTimeout(Duration.ofMillis(300))
+            .build("stalled-end"));
+    assertFailsWithAckTimeout(env);
+  }
+
+  @Test
+  void stalledSaturatedWriterFailsTheJobEvenWhenNoCheckpointCanRun() {
+    FakeIngestClientFactory.holdElasticAcks = true;
+    StreamExecutionEnvironment env = env();
+    env.enableCheckpointing(600_000);
+    env.fromSequence(1, 1_000_000)
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().snowflakeAckTimeout(Duration.ofMillis(300))
+            .build("stalled-append"));
+    assertFailsWithAckTimeout(env);
+  }
+
+  @Test
+  void restartsAfterAStallAndDeliversEveryRecordOnceProgressResumes() throws Exception {
+    FakeIngestClientFactory.holdElasticAcks = true;
+    StreamExecutionEnvironment env = env();
+    env.setParallelism(1);
+    env.fromSequence(1, RECORDS)
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().snowflakeAckTimeout(Duration.ofMillis(300))
+            .build("stall-recovery"));
+    JobClient job = env.executeAsync("stall then recovery");
+    try {
+      // The stalled attempt releases its lease, closing the client.
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      while (System.nanoTime() < deadline && (FakeIngestClientFactory.created().isEmpty()
+          || !FakeIngestClientFactory.created().get(0).isClosed())) {
+        Thread.sleep(5);
+      }
+      assertThat(FakeIngestClientFactory.created().get(0).isClosed()).isTrue();
+      FakeIngestClientFactory.holdElasticAcks = false;
+      FakeIngestClientFactory.created().forEach(client -> client.getElasticChannel().release());
+      job.getJobExecutionResult().get(60, TimeUnit.SECONDS);
+    } finally {
+      cancelIfRunning(job);
+    }
+
+    assertThat(FakeIngestClientFactory.created().size()).isGreaterThan(1);
+    assertThat(committedIds())
+        .containsAll(LongStream.rangeClosed(1, RECORDS).boxed().collect(Collectors.toList()));
+  }
+
+  @Test
+  void idleElasticWriterFailsWithoutCheckpointOrEndOfInputInBothGuarantees() throws Exception {
+    for (DeliveryGuarantee guarantee : Arrays.asList(DeliveryGuarantee.AT_LEAST_ONCE,
+        DeliveryGuarantee.NONE)) {
+      FakeIngestClientFactory.reset();
+      FakeIngestClientFactory.holdElasticAcks = true;
+      StreamExecutionEnvironment env = env(false);
+      env.setParallelism(1);
+      env.getCheckpointConfig().disableCheckpointing();
+      // A separate upstream task sleeps before its second row. The sink mailbox is idle,
+      // there is only one pending append, and neither checkpoint nor end-of-input can flush it.
+      env.fromSequence(1, 2).map(new IdleAfterFirst()).disableChaining()
+          .sinkTo(stalledBuilder().deliveryGuarantee(guarantee).build("idle-" + guarantee));
+      JobClient job = env.executeAsync("idle acknowledgement deadline");
+      try {
+        assertThatThrownBy(() -> job.getJobExecutionResult().get(30, TimeUnit.SECONDS))
+            .satisfies(error -> assertThat(ExceptionUtils.findThrowable(error, cause ->
+                cause.getMessage() != null && cause.getMessage().contains(
+                    "Snowflake acknowledgement timed out after PT0.3S"))).isPresent());
+        FakeIngestClient client = FakeIngestClientFactory.created().get(0);
+        assertThat(client.getElasticChannel().appendedCount()).isEqualTo(1);
+        assertThat(client.getElasticChannel().ack(0)).isNotDone().isNotCancelled();
+        assertThat(client.isClosed()).isTrue();
+      } finally {
+        cancelIfRunning(job);
+      }
+    }
+  }
+
+  private static final class IdleAfterFirst implements MapFunction<Long, Long> {
+    @Override
+    public Long map(Long value) throws Exception {
+      if (value == 2) {
+        Thread.sleep(60_000);
+      }
+      return value;
+    }
+  }
+
   static final class WorkerCustomizer implements ClientBuilderCustomizer {
     static final Set<String> CALLED_THREADS = ConcurrentHashMap.newKeySet();
     private transient boolean deserialized;
@@ -225,6 +537,15 @@ class SnowflakeSinkMiniClusterTest {
         throw new RuntimeException("injected failure after source-aligned commits");
       }
       return Tuple2.of("p" + (value % 3), value);
+    }
+  }
+
+  /** Slows each record so the job outlives several checkpoint intervals. */
+  static final class Throttle implements MapFunction<Long, Long> {
+    @Override
+    public Long map(Long value) throws Exception {
+      Thread.sleep(10);
+      return value;
     }
   }
 

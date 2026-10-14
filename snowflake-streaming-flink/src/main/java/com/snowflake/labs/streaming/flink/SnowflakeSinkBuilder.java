@@ -52,7 +52,8 @@ public final class SnowflakeSinkBuilder<IN> {
   private DeliveryGuarantee deliveryGuarantee = DeliveryGuarantee.AT_LEAST_ONCE;
   private boolean statefulChannels;
   private SourcePositionExtractor<IN> sourcePositionExtractor;
-  private Duration commitTimeout;
+  private Duration snowflakeAckTimeout = ElasticWriter.DEFAULT_ACK_TIMEOUT;
+  private Duration snowflakeCommitTimeout = Duration.ofMinutes(2);
   private final Map<String, String> parameterOverrides = new LinkedHashMap<>();
   private final Map<String, String> clientProperties = new LinkedHashMap<>();
   private SnowflakeRowSerializationSchema<IN> serializationSchema;
@@ -165,9 +166,21 @@ public final class SnowflakeSinkBuilder<IN> {
     return this;
   }
 
-  /** Checkpoint wait: defaults to ten minutes for elastic acks, two minutes for named commits. */
-  public SnowflakeSinkBuilder<IN> commitTimeout(Duration commitTimeout) {
-    this.commitTimeout = commitTimeout;
+  /**
+   * Elastic modes only: fixed deadline from each append submission to its durable acknowledgement
+   * (default ten minutes). Enforced during idle input too; other acknowledgements never extend it.
+   */
+  public SnowflakeSinkBuilder<IN> snowflakeAckTimeout(Duration timeout) {
+    this.snowflakeAckTimeout = Objects.requireNonNull(timeout, "snowflakeAckTimeout");
+    return this;
+  }
+
+  /**
+   * Named-channel modes only: fixed deadline for each channel's commit wait (default two minutes).
+   * Neither this nor {@link #snowflakeAckTimeout} is Flink's whole-checkpoint timeout.
+   */
+  public SnowflakeSinkBuilder<IN> snowflakeCommitTimeout(Duration timeout) {
+    this.snowflakeCommitTimeout = Objects.requireNonNull(timeout, "snowflakeCommitTimeout");
     return this;
   }
 
@@ -218,9 +231,8 @@ public final class SnowflakeSinkBuilder<IN> {
     if (deliveryGuarantee == DeliveryGuarantee.NONE && sourcePositionExtractor != null) {
       throw new IllegalArgumentException("exactlyOnce cannot be combined with NONE");
     }
-    if (commitTimeout != null && (commitTimeout.isNegative() || commitTimeout.isZero())) {
-      throw new IllegalArgumentException("commitTimeout must be positive");
-    }
+    validateTimeout(snowflakeAckTimeout, "snowflakeAckTimeout");
+    validateTimeout(snowflakeCommitTimeout, "snowflakeCommitTimeout");
     if (customizer == null && (privateKey == null || privateKey.trim().isEmpty())) {
       throw new IllegalArgumentException(
           "Set privateKey, or customizeClient(...) to supply authentication such as OAuth");
@@ -233,10 +245,19 @@ public final class SnowflakeSinkBuilder<IN> {
             APPLICATION, ingestClientFactory);
     DeliveryGuarantee guarantee = sourcePositionExtractor == null
         ? deliveryGuarantee : DeliveryGuarantee.EXACTLY_ONCE;
-    Duration timeout = commitTimeout != null ? commitTimeout
-        : statefulChannels || sourcePositionExtractor != null
-            ? Duration.ofMinutes(2) : ElasticWriter.DEFAULT_ACK_TIMEOUT;
-    return new SnowflakeSink<>(spec, serializationSchema, guarantee, timeout, appId,
+    return new SnowflakeSink<>(spec, serializationSchema, guarantee, snowflakeAckTimeout,
+        snowflakeCommitTimeout, appId,
         statefulChannels || sourcePositionExtractor != null, sourcePositionExtractor);
+  }
+
+  private static void validateTimeout(Duration timeout, String name) {
+    if (timeout.isNegative() || timeout.isZero()) {
+      throw new IllegalArgumentException(name + " must be positive");
+    }
+    try {
+      timeout.toNanos();
+    } catch (ArithmeticException e) {
+      throw new IllegalArgumentException(name + " is too large", e);
+    }
   }
 }

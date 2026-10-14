@@ -30,8 +30,9 @@ class SnowflakeSinkBuilderTest {
   void defaults() {
     SnowflakeSink<Long> sink = validBuilder().build("job-1");
     assertThat(sink.getDeliveryGuarantee()).isEqualTo(DeliveryGuarantee.AT_LEAST_ONCE);
-    assertThat(sink.getCommitTimeout()).isEqualTo(Duration.ofMinutes(10));
-    assertThat(validBuilder().statefulChannels().build("job").getCommitTimeout())
+    assertThat(sink.getSnowflakeAckTimeout()).isEqualTo(Duration.ofMinutes(10));
+    assertThat(sink.getSnowflakeCommitTimeout()).isEqualTo(Duration.ofMinutes(2));
+    assertThat(validBuilder().statefulChannels().build("job").getSnowflakeCommitTimeout())
         .isEqualTo(Duration.ofMinutes(2));
     assertThat(sink.getClientSpec().getTarget().usesDefaultPipe()).isTrue();
     assertThat(sink.getAppId()).isEqualTo("job-1");
@@ -172,9 +173,31 @@ class SnowflakeSinkBuilderTest {
   }
 
   @Test
-  void rejectsNonPositiveCommitTimeout() {
-    assertThatThrownBy(() -> validBuilder().commitTimeout(Duration.ZERO).build("job"))
-        .hasMessageContaining("commitTimeout");
+  void timeoutSettingsAreIndependentAndSurviveSerialization() throws Exception {
+    SnowflakeSinkBuilder<Long> builder = validBuilder()
+        .snowflakeAckTimeout(Duration.ofSeconds(30)).snowflakeCommitTimeout(Duration.ofSeconds(5));
+    for (SnowflakeSink<Long> sink : java.util.List.of(builder.build("elastic"),
+        builder.statefulChannels().build("stateful"),
+        builder.exactlyOnce(v -> SourcePosition.of("p", v)).build("exact"))) {
+      SnowflakeSink<Long> copy = InstantiationUtil.clone(sink, getClass().getClassLoader());
+      assertThat(copy.getSnowflakeAckTimeout()).isEqualTo(Duration.ofSeconds(30));
+      assertThat(copy.getSnowflakeCommitTimeout()).isEqualTo(Duration.ofSeconds(5));
+    }
+  }
+
+  @Test
+  void rejectsInvalidTimeouts() {
+    for (Duration timeout : java.util.List.of(Duration.ZERO, Duration.ofNanos(-1),
+        Duration.ofSeconds(Long.MAX_VALUE))) {
+      assertThatThrownBy(() -> validBuilder().snowflakeAckTimeout(timeout).build("job"))
+          .hasMessageContaining("snowflakeAckTimeout");
+      assertThatThrownBy(() -> validBuilder().snowflakeCommitTimeout(timeout).build("job"))
+          .hasMessageContaining("snowflakeCommitTimeout");
+    }
+    assertThatThrownBy(() -> validBuilder().snowflakeAckTimeout(null))
+        .hasMessageContaining("snowflakeAckTimeout");
+    assertThatThrownBy(() -> validBuilder().snowflakeCommitTimeout(null))
+        .hasMessageContaining("snowflakeCommitTimeout");
   }
 
   @Test

@@ -43,7 +43,11 @@ mvn clean verify
   appId independently owns stable channel names. Clients own native buffers.
 - **Guarantee first.** Default at-least-once uses the shared elastic channel, with bounded
   per-writer futures. Checkpoints wait for every writer-local durable acknowledgement, not visibility.
-  Never replace channel-wide callbacks or apply `orTimeout` to SDK futures.
+  **Hard requirement:** `snowflakeAckTimeout` is a fixed per-append deadline from submission to
+  durable acknowledgement in elastic modes, including `NONE` and idle input. Other acknowledgements
+  never extend it; a late acknowledgement cannot recover a failed writer. `snowflakeCommitTimeout`
+  is the separate per-named-channel commit-wait deadline. Do not add progress-only timeout aliases.
+  Never replace channel-wide callbacks, cancel pending SDK futures, or apply `orTimeout` to them.
 - **Stateful modes.** `statefulChannels()` retains per-subtask sequence tokens. `exactlyOnce`
   uses lazy per-source-partition channels and fixed-width source tokens. Only initial replay up
   to the open-time committed token is skipped; later non-increasing positions fail the task.
@@ -51,8 +55,10 @@ mvn clean verify
   buffered but didn't commit. The engine's checkpoint replay recovers them.
 - **The public API keeps the DeltaStream user experience.** Class names and builder methods match
   `deltastreaminc/flink-connector-snowflake`, so users migrate by changing imports. Keep that
-  compatibility when you extend the API; v2 migration adds `statefulChannels()` to preserve the
-  prior channel behavior. Don't copy code from that project.
+  compatibility when you extend the API except for explicitly approved breaking changes: the old
+  `commitTimeout` is removed in favor of `snowflakeAckTimeout` / `snowflakeCommitTimeout`.
+  v2 migration adds `statefulChannels()` to preserve prior channel behavior. Don't copy code from
+  that project.
 - **Naming.**
   - Packages: `com.snowflake.labs.streaming.<engine>`.
   - Artifacts and directories: `snowflake-streaming-<engine>`, with a Scala suffix where the

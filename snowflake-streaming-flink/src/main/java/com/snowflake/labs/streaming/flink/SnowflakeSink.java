@@ -31,7 +31,8 @@ public final class SnowflakeSink<IN> implements Sink<IN> {
   private final ClientSpec clientSpec;
   private final SnowflakeRowSerializationSchema<IN> serializationSchema;
   private final DeliveryGuarantee deliveryGuarantee;
-  private final Duration commitTimeout;
+  private final Duration snowflakeAckTimeout;
+  private final Duration snowflakeCommitTimeout;
   private final String appId;
   private final boolean statefulChannels;
   private final SourcePositionExtractor<IN> sourcePositionExtractor;
@@ -40,14 +41,16 @@ public final class SnowflakeSink<IN> implements Sink<IN> {
       ClientSpec clientSpec,
       SnowflakeRowSerializationSchema<IN> serializationSchema,
       DeliveryGuarantee deliveryGuarantee,
-      Duration commitTimeout,
+      Duration snowflakeAckTimeout,
+      Duration snowflakeCommitTimeout,
       String appId,
       boolean statefulChannels,
       SourcePositionExtractor<IN> sourcePositionExtractor) {
     this.clientSpec = clientSpec;
     this.serializationSchema = serializationSchema;
     this.deliveryGuarantee = deliveryGuarantee;
-    this.commitTimeout = commitTimeout;
+    this.snowflakeAckTimeout = snowflakeAckTimeout;
+    this.snowflakeCommitTimeout = snowflakeCommitTimeout;
     this.appId = appId;
     this.statefulChannels = statefulChannels;
     this.sourcePositionExtractor = sourcePositionExtractor;
@@ -65,7 +68,8 @@ public final class SnowflakeSink<IN> implements Sink<IN> {
         clientSpec,
         serializationSchema,
         deliveryGuarantee,
-        commitTimeout,
+        snowflakeAckTimeout,
+        snowflakeCommitTimeout,
         appId,
         statefulChannels,
         sourcePositionExtractor);
@@ -87,8 +91,12 @@ public final class SnowflakeSink<IN> implements Sink<IN> {
     return deliveryGuarantee;
   }
 
-  Duration getCommitTimeout() {
-    return commitTimeout;
+  Duration getSnowflakeAckTimeout() {
+    return snowflakeAckTimeout;
+  }
+
+  Duration getSnowflakeCommitTimeout() {
+    return snowflakeCommitTimeout;
   }
 
   String getAppId() {

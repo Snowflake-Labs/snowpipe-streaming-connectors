@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -172,30 +173,8 @@ public final class ChannelWriter implements AutoCloseable {
     if (target <= lastCommitted) {
       return;
     }
-    try {
-      channel.initiateFlush();
-      channel
-          .waitForCommit(token -> parseQuietly(token) >= target, timeout)
-          .get(timeout.toMillis() + 5_000, TimeUnit.MILLISECONDS);
-    } catch (TimeoutException e) {
-      throw new IOException(
-          "Timed out after "
-              + timeout
-              + " waiting for Snowflake to commit offset "
-              + target
-              + " on channel "
-              + channelName
-              + " (last committed "
-              + lastCommitted
-              + ")",
-          e);
-    } catch (ExecutionException e) {
-      Throwable cause = e.getCause() != null ? e.getCause() : e;
-      throw new IOException(
-          "Waiting for commit on channel " + channelName + " failed: " + cause.getMessage(), cause);
-    } catch (SFException e) {
-      throw new IOException(describe("flush channel " + channelName, e), e);
-    }
+    awaitCommit(token -> parseQuietly(token) >= target, Long.toString(target),
+        Long.toString(lastCommitted), timeout);
     lastCommitted = target;
     checkRowErrors();
   }
@@ -205,16 +184,42 @@ public final class ChannelWriter implements AutoCloseable {
     if (target == null || target.equals(lastSourceCommitted)) {
       return;
     }
-    try {
-      channel.initiateFlush();
-      channel.waitForCommit(token -> validSourceToken(token) && token.compareTo(target) >= 0, timeout)
-          .get(timeout.toMillis() + 5_000, TimeUnit.MILLISECONDS);
-    } catch (ExecutionException | TimeoutException | SFException e) {
-      throw new IOException("Waiting for source position " + target + " on channel "
-          + channelName + " failed", e);
-    }
+    awaitCommit(token -> validSourceToken(token) && token.compareTo(target) >= 0, target,
+        lastSourceCommitted, timeout);
     lastSourceCommitted = target;
     checkRowErrors();
+  }
+
+  /**
+   * Flushes and waits for the SDK to report {@code target} committed. The SDK bounds its own wait
+   * by {@code timeout}; the extra grace period only covers an SDK future that never completes.
+   * Neither interruption nor a timeout cancels the SDK future.
+   */
+  private void awaitCommit(
+      Predicate<String> committed, String target, String lastCommittedToken, Duration timeout)
+      throws IOException, InterruptedException {
+    String waitingFor = "offset token " + target + " on channel " + channelName
+        + " (last committed " + (lastCommittedToken == null ? "none" : lastCommittedToken) + ")";
+    try {
+      channel.initiateFlush();
+      channel.waitForCommit(committed, timeout)
+          .get(timeout.toMillis() + 5_000, TimeUnit.MILLISECONDS);
+    } catch (TimeoutException e) {
+      throw new IOException("Timed out after " + timeout + " waiting for Snowflake to commit "
+          + waitingFor + "; the SDK commit wait did not complete", e);
+    } catch (ExecutionException e) {
+      Throwable cause = e.getCause() != null ? e.getCause() : e;
+      if (cause instanceof TimeoutException) {
+        throw new IOException(
+            "Timed out after " + timeout + " waiting for Snowflake to commit " + waitingFor, cause);
+      }
+      String reason = cause instanceof SFException
+          ? describe("commit", (SFException) cause) : cause.getMessage();
+      throw new IOException("Waiting for Snowflake to commit " + waitingFor + " failed: " + reason,
+          cause);
+    } catch (SFException e) {
+      throw new IOException(describe("flush channel " + channelName, e), e);
+    }
   }
 
   private static boolean validSourceToken(String token) {

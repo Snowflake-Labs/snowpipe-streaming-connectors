@@ -16,6 +16,12 @@ public enum FakeIngestClientFactory implements IngestClientFactory {
 
   private static final List<FakeIngestClient> CREATED = new CopyOnWriteArrayList<>();
   public static volatile boolean autoCommitAppends;
+  /** Initial {@link FakeElasticChannel#holdAcks} for clients created inside a Flink job. */
+  public static volatile boolean holdElasticAcks;
+  /** Initial {@link FakeIngestClient#holdCommits} for clients created inside a Flink job. */
+  public static volatile boolean holdCommits;
+  /** Initial {@link FakeIngestClient#stallCommitWaits} for clients created inside a Flink job. */
+  public static volatile boolean stallCommitWaits;
 
   public static List<FakeIngestClient> created() {
     return CREATED;
@@ -24,6 +30,9 @@ public enum FakeIngestClientFactory implements IngestClientFactory {
   public static void reset() {
     CREATED.clear();
     autoCommitAppends = false;
+    holdElasticAcks = false;
+    holdCommits = false;
+    stallCommitWaits = false;
     FakeSnowflake.reset();
   }
 
