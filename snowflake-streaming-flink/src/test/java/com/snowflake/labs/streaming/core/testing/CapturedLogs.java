@@ -13,7 +13,7 @@ import org.apache.logging.log4j.core.config.Property;
 
 /** Captures synthetic diagnostics without sending sentinel payloads to the console. */
 public final class CapturedLogs extends AbstractAppender implements AutoCloseable {
-  private static final String LOGGER = "com.snowflake.labs.streaming.core";
+  private static final String LOGGER = "com.snowflake.labs.streaming";
   private final List<LogEvent> events = new ArrayList<>();
   private final LoggerContext context = (LoggerContext) LogManager.getContext(false);
   private final Configuration configuration = context.getConfiguration();

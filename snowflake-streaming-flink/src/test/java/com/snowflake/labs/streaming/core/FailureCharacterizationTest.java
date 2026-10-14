@@ -23,7 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-/** Pins current behavior, including diagnostic gaps; these are not desired-policy assertions. */
+/** Delivery characterization plus the approved diagnostic contract; no live-service claims. */
 class FailureCharacterizationTest {
   private static final Duration TIMEOUT = Duration.ofSeconds(1);
   private static final String SENTINEL = "SYNTHETIC_ROW_CONTENT_DO_NOT_LOG";
@@ -111,7 +111,7 @@ class FailureCharacterizationTest {
   }
 
   @Test
-  void statusFailureLeavesCommitSuccessfulAndErrorCountUnknownButReportedAsZero() throws Exception {
+  void statusFailureWarnsOncePerEpisodeAndRecoveryDoesNotChangeCommitBehavior() throws Exception {
     try (CapturedLogs logs = new CapturedLogs();
         ChannelWriter writer = ChannelWriter.open(pool, spec, "app_0")) {
       RuntimeException failure = new IllegalStateException(SENTINEL);
@@ -126,19 +126,34 @@ class FailureCharacterizationTest {
       writer.flushAndAwaitCommit(TIMEOUT);
       assertThat(channel.statusReads).isEqualTo(1); // Empty flush does not retry status.
       assertThat(logs.events()).anySatisfy(event -> {
-        assertThat(event.getLevel()).isEqualTo(Level.DEBUG);
-        assertThat(event.getMessage().getFormattedMessage()).contains("Could not read status");
-        assertThat(event.getThrown()).isSameAs(failure);
+        assertThat(event.getLevel()).isEqualTo(Level.WARN);
+        assertThat(event.getMessage().getFormattedMessage())
+            .contains("rejection state UNKNOWN", "observedBefore=false", "operation=status");
+        assertThat(event.getThrown()).isNull();
       });
-      channel.statusFailure = null;
       writer.append(row(2));
       writer.flushAndAwaitCommit(TIMEOUT);
-      assertThat(writer.getRowsErrorCount()).isEqualTo(2);
+      assertThat(logs.events().stream().filter(event -> event.getLevel() == Level.WARN).count()).isEqualTo(1);
+      channel.statusFailure = null;
+      writer.append(row(3));
+      writer.flushAndAwaitCommit(TIMEOUT);
+      assertThat(writer.getRowsErrorCount()).isEqualTo(3);
+      assertThat(logs.events()).anySatisfy(event -> {
+        assertThat(event.getLevel()).isEqualTo(Level.INFO);
+        assertThat(event.getMessage().getFormattedMessage()).contains("observation restored", "observedTotal=3");
+      });
+      channel.statusFailure = failure;
+      writer.append(row(4));
+      writer.flushAndAwaitCommit(TIMEOUT);
+      assertThat(writer.getRowsErrorCount()).isEqualTo(3);
+      assertThat(logs.events().stream().filter(event -> event.getMessage().getFormattedMessage()
+          .contains("rejection state UNKNOWN")).count()).isEqualTo(2);
+      assertSafe(logs);
     }
   }
 
   @Test
-  void rejectionWarningsExposeRawTextAndOnlyRepeatOnObservedCountIncrease() throws Exception {
+  void rejectionWarningsOmitRawTextAndOnlyRepeatOnObservedCountIncrease() throws Exception {
     FakeSnowflake.ChannelState state = FakeSnowflake.channel("app_0");
     state.setRowsErrorCount(4); // Existing channel history is not initialized as a baseline on open.
     state.setLastErrorMessage(SENTINEL);
@@ -153,7 +168,8 @@ class FailureCharacterizationTest {
           .isEqualTo(1);
       assertThat(logs.events()).anySatisfy(event -> {
         assertThat(event.getLevel()).isEqualTo(Level.WARN);
-        assertThat(event.getMessage().getFormattedMessage()).contains("4 more row(s)", SENTINEL);
+        assertThat(event.getMessage().getFormattedMessage())
+            .contains("observedTotal=4", "observedIncrease=4", "firstObservation=true", "channel history");
       });
       state.setRowsErrorCount(5);
       writer.flushAndAwaitCommit(TIMEOUT);
@@ -163,6 +179,7 @@ class FailureCharacterizationTest {
       assertThat(writer.getRowsErrorCount()).isEqualTo(5);
       assertThat(logs.events().stream().filter(event -> event.getLevel() == Level.WARN).count())
           .isEqualTo(2);
+      assertSafe(logs);
     }
   }
 
@@ -175,7 +192,7 @@ class FailureCharacterizationTest {
       writer.append(row(2));
       IOException failure = new IOException(SENTINEL);
       channel.fail(0, failure);
-      assertThatThrownBy(writer::flushAndAwaitAck).hasCause(failure).hasMessageContaining(SENTINEL);
+      assertThatThrownBy(writer::flushAndAwaitAck).hasCause(failure).hasMessageNotContaining(SENTINEL);
       CompletableFuture<Void> pending = channel.ack(1);
       writer.close();
       assertThat(pending).isNotDone().isNotCancelled();
@@ -191,7 +208,7 @@ class FailureCharacterizationTest {
     SFException failure = new SFException(ErrorCode.INVALID_CHANNEL_ERROR, SENTINEL);
     FakeIngestClientFactory.openFailure = failure;
     assertThatThrownBy(() -> ChannelWriter.open(pool, spec, "app_0"))
-        .isInstanceOf(IOException.class).hasCause(failure).hasMessageContaining(SENTINEL);
+        .isInstanceOf(IOException.class).hasCause(failure).hasMessageNotContaining(SENTINEL);
     assertThat(client().openCalls).isEqualTo(1);
     assertThat(client().closeCalls).isEqualTo(1);
     assertThat(pool.leaseCount(spec)).isZero();
@@ -245,12 +262,22 @@ class FailureCharacterizationTest {
       assertThat(pool.leaseCount(spec)).isZero();
       assertThat(logs.events()).anySatisfy(event -> {
         assertThat(event.getLevel()).isEqualTo(Level.WARN);
-        assertThat(event.getThrown()).isSameAs(channelFailure);
+        assertThat(event.getMessage().getFormattedMessage()).contains("channel cleanup failed");
+        assertThat(event.getThrown()).isNull();
       });
       assertThat(logs.events()).anySatisfy(event -> {
         assertThat(event.getLevel()).isEqualTo(Level.WARN);
-        assertThat(event.getThrown()).hasCause(clientFailure);
+        assertThat(event.getMessage().getFormattedMessage()).contains("client cleanup failed");
+        assertThat(event.getThrown()).isNull();
       });
+      assertSafe(logs);
     }
+  }
+
+  private static void assertSafe(CapturedLogs logs) {
+    assertThat(logs.events()).allSatisfy(event -> {
+      assertThat(event.getThrown()).isNull();
+      assertThat(event.getMessage().getFormattedMessage()).doesNotContain(SENTINEL);
+    });
   }
 }

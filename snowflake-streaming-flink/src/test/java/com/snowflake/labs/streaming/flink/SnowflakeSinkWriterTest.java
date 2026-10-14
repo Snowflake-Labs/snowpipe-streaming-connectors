@@ -38,6 +38,7 @@ import org.apache.flink.metrics.groups.SinkWriterMetricGroup;
 import org.apache.flink.metrics.groups.UnregisteredMetricsGroup;
 import org.apache.flink.streaming.runtime.tasks.TestProcessingTimeService;
 import org.apache.flink.util.UserCodeClassLoader;
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -99,6 +100,102 @@ class SnowflakeSinkWriterTest {
 
   private FakeIngestClient client() {
     return FakeIngestClientFactory.created().get(0);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void terminalDiagnosticIsSafeAndReportedOnceWithoutChangingCounterScope(Mode mode) throws Exception {
+    RuntimeException failure = new IllegalArgumentException("SENSITIVE_ROW_BODY");
+    try (CapturedLogs logs = new CapturedLogs();
+        SinkWriter<Long> writer = mode.builder().serializationSchema((value, ctx) -> {
+          throw failure;
+        }).build("failure").createWriter(context())) {
+      assertThatThrownBy(() -> writer.write(1L, null)).isSameAs(failure);
+      assertThatThrownBy(() -> writer.write(2L, null)).isSameAs(failure);
+      assertThat(logs.events().stream().filter(event -> event.getLevel() == Level.ERROR).count()).isEqualTo(1);
+      assertThat(logs.events()).anySatisfy(event -> {
+        assertThat(event.getLevel()).isEqualTo(Level.ERROR);
+        assertThat(event.getMessage().getFormattedMessage()).contains("operation=serialize", "mode=",
+            "guarantee=", "target=DB.PUBLIC.EVENTS", "client=failure", "callbackElapsedMs=", "no in-place retry/reopen");
+      });
+      assertSafeEvents(logs);
+      assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isZero();
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = Mode.class, names = {"ELASTIC", "ELASTIC_NONE"})
+  void ackTimerAndLaterFlushShareOneTerminalDiagnostic(Mode mode) throws Exception {
+    FakeIngestClientFactory.holdElasticAcks = true;
+    try (CapturedLogs logs = new CapturedLogs();
+        SinkWriter<Long> writer = mode.builder().build("failure").createWriter(context())) {
+      writer.write(1L, null);
+      IOException failure = new IOException("SENSITIVE_ROW_BODY");
+      fake().fail(0, failure);
+      assertThatThrownBy(() -> timers.setCurrentTime(timers.getActiveTimerTimestamps().iterator().next()))
+          .hasRootCause(failure);
+      assertThatThrownBy(() -> writer.flush(true)).hasCause(failure);
+      assertThat(logs.events().stream().filter(event -> event.getLevel() == Level.ERROR).count()).isEqualTo(1);
+      assertThat(logs.events()).anySatisfy(event ->
+          assertThat(event.getMessage().getFormattedMessage()).contains("operation=ackTimer", "operation=acknowledge"));
+      assertSafeEvents(logs);
+    }
+  }
+
+  private static void assertSafeEvents(CapturedLogs logs) {
+    assertThat(logs.events()).allSatisfy(event -> {
+      assertThat(event.getThrown()).isNull();
+      assertThat(event.getMessage().getFormattedMessage()).doesNotContain("SENSITIVE_ROW_BODY");
+    });
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void interruptedDrainLogsDebugWithoutTerminalErrorOrSdkFutureCancellation(Mode mode) throws Exception {
+    FakeIngestClientFactory.holdElasticAcks = true;
+    FakeIngestClientFactory.holdCommits = true;
+    FakeIngestClientFactory.stallCommitWaits = true;
+    try (CapturedLogs logs = new CapturedLogs();
+        SinkWriter<Long> writer = mode.builder().build("failure").createWriter(context())) {
+      writer.write(1L, null);
+      Thread.currentThread().interrupt();
+      try {
+        assertThatThrownBy(() -> writer.flush(true)).isInstanceOf(InterruptedException.class);
+      } finally {
+        Thread.interrupted();
+      }
+      assertThat(logs.events()).noneSatisfy(event -> assertThat(event.getLevel()).isEqualTo(Level.ERROR));
+      assertThat(logs.events()).anySatisfy(event -> {
+        assertThat(event.getLevel()).isEqualTo(Level.DEBUG);
+        assertThat(event.getMessage().getFormattedMessage()).contains("operation=endOfInput", "interrupted");
+      });
+      if (mode.elastic()) {
+        assertThat(fake().ack(0)).isNotDone().isNotCancelled();
+      } else {
+        assertThat(client().channel(mode.channelName()).pendingCommitWait()).isNotDone().isNotCancelled();
+      }
+      assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isZero();
+    }
+    assertThat(client().isClosed()).isTrue();
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void sdkFailureEventIncludesSafeCodeAndRetainsCause(Mode mode) throws Exception {
+    try (CapturedLogs logs = new CapturedLogs();
+        SinkWriter<Long> writer = mode.builder().build("failure").createWriter(context())) {
+      writer.write(1L, null);
+      SFException failure = new SFException(ErrorCode.INVALID_CHANNEL_ERROR, "SENSITIVE_ROW_BODY");
+      client().appendFailure = failure;
+      assertThatThrownBy(() -> writer.write(2L, null)).hasCause(failure).hasMessageNotContaining("SENSITIVE_ROW_BODY");
+      assertThat(logs.events()).anySatisfy(event -> {
+        assertThat(event.getLevel()).isEqualTo(Level.ERROR);
+        assertThat(event.getMessage().getFormattedMessage())
+            .contains("sdkCode=InvalidChannelError", "httpStatus=409", "operation=append",
+                "channel=" + (mode.elastic() ? "ELASTIC" : mode.channelName()));
+      });
+      assertSafeEvents(logs);
+    }
   }
 
   @ParameterizedTest

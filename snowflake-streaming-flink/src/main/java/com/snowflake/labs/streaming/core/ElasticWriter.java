@@ -23,7 +23,7 @@ public final class ElasticWriter implements AutoCloseable {
 
   private final IngestClientPool.Lease lease;
   private final SnowflakeStreamingIngestElasticChannel channel;
-  private final ChannelTarget target;
+  private final String diagnostics;
   private final int maxInFlight;
   private final Duration ackTimeout;
   private final long ackTimeoutNanos;
@@ -42,11 +42,11 @@ public final class ElasticWriter implements AutoCloseable {
     }
   }
 
-  private ElasticWriter(IngestClientPool.Lease lease, ChannelTarget target, int maxInFlight,
+  private ElasticWriter(IngestClientPool.Lease lease, ClientSpec spec, int maxInFlight,
       Duration ackTimeout, LongSupplier nanoTime) {
     this.lease = lease;
     this.channel = lease.client().getElasticChannel();
-    this.target = target;
+    this.diagnostics = IngestDiagnostics.context(spec, "elastic", "ELASTIC");
     this.maxInFlight = maxInFlight;
     this.ackTimeout = ackTimeout;
     this.ackTimeoutNanos = ackTimeout.toNanos();
@@ -77,7 +77,7 @@ public final class ElasticWriter implements AutoCloseable {
     }
     IngestClientPool.Lease lease = pool.acquire(spec);
     try {
-      return new ElasticWriter(lease, spec.getTarget(), maxInFlight, ackTimeout, nanoTime);
+      return new ElasticWriter(lease, spec, maxInFlight, ackTimeout, nanoTime);
     } catch (RuntimeException e) {
       lease.close();
       throw e;
@@ -93,11 +93,12 @@ public final class ElasticWriter implements AutoCloseable {
     }
     try {
       // Never time out or cancel an SDK future, or replace shared channel callbacks.
-      channel.appendRowWithWait(row, null).whenComplete((ignored, error) -> completed(append, error));
+      channel.appendRowWithWait(row, null)
+          .whenComplete((ignored, error) -> completed(append, error, "acknowledge"));
     } catch (RuntimeException e) {
-      completed(append, e);
+      completed(append, e, "append");
     } catch (Error e) {
-      completed(append, e);
+      completed(append, e, "append");
       throw e;
     }
     synchronized (monitor) {
@@ -113,7 +114,7 @@ public final class ElasticWriter implements AutoCloseable {
       channel.initiateFlush();
     } catch (RuntimeException e) {
       synchronized (monitor) {
-        recordFailure(e);
+        recordFailure(e, "initiateFlush");
         monitor.notifyAll();
         checkHealthy();
       }
@@ -151,29 +152,32 @@ public final class ElasticWriter implements AutoCloseable {
 
   private void expireOldest(long now) {
     if (!closed && firstFailure == null && !pending.isEmpty() && remainingNanos(now) <= 0) {
-      firstFailure = new IOException("Snowflake acknowledgement timed out after " + ackTimeout
-          + " from append submission on " + target + ": " + pending.size()
+      firstFailure = IngestDiagnostics.failure("Snowflake acknowledgement timed out after " + ackTimeout
+          + " from append submission on " + diagnostics + ": " + pending.size()
           + " of this writer's appends outstanding (bound " + maxInFlight
-          + "); SDK futures remain tracked, not cancelled or resubmitted");
+          + "); operation=acknowledge elapsedMs="
+          + TimeUnit.NANOSECONDS.toMillis(now - pending.iterator().next().submittedNanos)
+          + "; SDK futures remain tracked, not cancelled or resubmitted", null);
       monitor.notifyAll();
     }
   }
 
-  private void completed(PendingAppend append, Throwable error) {
+  private void completed(PendingAppend append, Throwable error, String operation) {
     synchronized (monitor) {
       // A late acknowledgement must not erase a missed deadline, even before the timer runs.
       expireOldest(nanoTime.getAsLong());
       if (error != null) {
-        recordFailure(error);
+        recordFailure(error, operation);
       }
       pending.remove(append);
       monitor.notifyAll();
     }
   }
 
-  private void recordFailure(Throwable error) {
+  private void recordFailure(Throwable error, String operation) {
     if (firstFailure == null) {
-      firstFailure = new IOException("Elastic append failed: " + error.getMessage(), error);
+      firstFailure = IngestDiagnostics.failure("Elastic ingestion failed: " + diagnostics
+          + " operation=" + operation + " " + IngestDiagnostics.error(error), error);
     }
   }
 

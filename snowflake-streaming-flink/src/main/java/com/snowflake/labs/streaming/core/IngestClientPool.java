@@ -36,7 +36,8 @@ public final class IngestClientPool {
   public synchronized Lease acquire(ClientSpec spec) {
     Entry entry = entries.get(spec);
     if (entry != null && entry.client.isClosed()) {
-      LOG.warn("Shared Snowpipe Streaming client {} is closed; replacing it", entry.clientName);
+      LOG.warn("Shared Snowpipe Streaming client {} is closed; replacing it",
+          IngestDiagnostics.identifier(entry.clientName));
       entries.remove(spec);
       entry = null;
     }
@@ -52,7 +53,8 @@ public final class IngestClientPool {
                   spec.customizer());
       entry = new Entry(clientName, client);
       entries.put(spec, entry);
-      LOG.info("Opened Snowpipe Streaming client {} for {}", clientName, spec.getTarget());
+      LOG.info("Opened Snowpipe Streaming client {} for {}", IngestDiagnostics.identifier(clientName),
+          IngestDiagnostics.context(spec, "shared-client", null));
     }
     entry.leases++;
     return new Lease(this, spec, entry.client);
@@ -77,7 +79,8 @@ public final class IngestClientPool {
       entries.remove(spec);
       toClose = entry;
     }
-    LOG.info("Closing Snowpipe Streaming client {}", toClose.clientName);
+    LOG.info("Closing Snowpipe Streaming client {}", IngestDiagnostics.identifier(toClose.clientName));
+    long startNanos = System.nanoTime();
     try {
       toClose
           .client
@@ -85,9 +88,13 @@ public final class IngestClientPool {
           .get(closeTimeout.toMillis() + 5_000, TimeUnit.MILLISECONDS);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      LOG.warn("Interrupted while closing client {}", toClose.clientName);
+      LOG.debug("operation=close client={} interrupted; pool lease released",
+          IngestDiagnostics.identifier(toClose.clientName));
     } catch (Exception e) {
-      LOG.warn("Client {} did not close cleanly", toClose.clientName, e);
+      LOG.warn("operation=close {} {} bound={} sdkFutureGuard=PT5S{};"
+              + " client cleanup failed; pool lease released; inspect service health before restart",
+          IngestDiagnostics.context(spec, "shared-client", null), IngestDiagnostics.error(e),
+          closeTimeout, IngestDiagnostics.elapsed(startNanos));
     }
   }
 

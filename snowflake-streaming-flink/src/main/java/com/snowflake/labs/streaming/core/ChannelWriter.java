@@ -34,10 +34,14 @@ public final class ChannelWriter implements AutoCloseable {
   private final IngestClientPool.Lease lease;
   private final SnowflakeStreamingIngestChannel channel;
   private final String channelName;
+  private final String diagnostics;
 
   private long lastAppended;
   private long lastCommitted;
   private long rowsErrorCount;
+  private boolean rowErrorsKnown;
+  private boolean rowErrorsObserved;
+  private boolean statusUnavailable;
   private boolean sourceAligned;
   private String restoreToken;
   private String lastSourceAppended;
@@ -48,10 +52,11 @@ public final class ChannelWriter implements AutoCloseable {
       IngestClientPool.Lease lease,
       SnowflakeStreamingIngestChannel channel,
       String channelName,
-      long lastCommitted) {
+      long lastCommitted, String diagnostics) {
     this.lease = lease;
     this.channel = channel;
     this.channelName = channelName;
+    this.diagnostics = diagnostics;
     this.lastAppended = lastCommitted;
     this.lastCommitted = lastCommitted;
   }
@@ -75,6 +80,8 @@ public final class ChannelWriter implements AutoCloseable {
   private static ChannelWriter open(
       IngestClientPool pool, ClientSpec spec, String channelName,
       boolean sourceAligned) throws IOException {
+    String diagnostics = IngestDiagnostics.context(spec,
+        sourceAligned ? "source-aligned" : "stateful", channelName);
     IngestClientPool.Lease lease = pool.acquire(spec);
     try {
       SnowflakeStreamingIngestClient client = lease.client();
@@ -82,15 +89,15 @@ public final class ChannelWriter implements AutoCloseable {
       String committed = result.getChannelStatus().getLatestCommittedOffsetToken();
       long resumeFrom = sourceAligned ? 0 : parseToken(committed, channelName);
       if (sourceAligned && committed != null && !validSourceToken(committed)) {
-        throw new IllegalStateException("Channel " + channelName
-            + " has an invalid source position token: " + committed + "; use a different appId");
+        throw new IllegalStateException("Channel " + IngestDiagnostics.identifier(channelName)
+            + " has an invalid source position token (omitted); review recovery identity before restart");
       }
       LOG.info(
           "Opened channel {} on {}; last committed offset token {}",
-          channelName,
-          spec.getTarget(),
-          committed);
-      ChannelWriter writer = new ChannelWriter(lease, result.getChannel(), channelName, resumeFrom);
+          IngestDiagnostics.identifier(channelName),
+          diagnostics,
+          diagnosticToken(committed));
+      ChannelWriter writer = new ChannelWriter(lease, result.getChannel(), channelName, resumeFrom, diagnostics);
       writer.sourceAligned = sourceAligned;
       writer.restoreToken = committed;
       writer.lastSourceAppended = committed;
@@ -99,7 +106,7 @@ public final class ChannelWriter implements AutoCloseable {
       return writer;
     } catch (SFException e) {
       lease.close();
-      throw new IOException(describe("open channel " + channelName, e), e);
+      throw IngestDiagnostics.failure("Failed to open channel " + diagnostics + " " + IngestDiagnostics.error(e), e);
     } catch (RuntimeException e) {
       lease.close();
       throw e;
@@ -118,7 +125,7 @@ public final class ChannelWriter implements AutoCloseable {
     return lastCommitted;
   }
 
-  /** Rows Snowflake rejected on this channel, as of the last commit check. */
+  /** Last observed count, possibly stale or unobserved; zero does not establish successful processing. */
   public long getRowsErrorCount() {
     return rowsErrorCount;
   }
@@ -131,7 +138,7 @@ public final class ChannelWriter implements AutoCloseable {
     try {
       channel.appendRow(row, Long.toString(token));
     } catch (SFException e) {
-      throw new IOException(describe("append to channel " + channelName, e), e);
+      throw IngestDiagnostics.failure("Failed to append: " + diagnostics + " " + IngestDiagnostics.error(e), e);
     }
     lastAppended = token;
   }
@@ -145,13 +152,13 @@ public final class ChannelWriter implements AutoCloseable {
       return false;
     }
     if (lastSourceAppended != null && token.compareTo(lastSourceAppended) <= 0) {
-      throw new IOException("Source ordering violated on channel " + channelName
-          + ": position " + token + " is at or below last appended " + lastSourceAppended);
+      throw IngestDiagnostics.failure("Source ordering violated on " + diagnostics
+          + ": position " + token + " is at or below last appended " + lastSourceAppended, null);
     }
     try {
       channel.appendRow(row, token);
     } catch (SFException e) {
-      throw new IOException(describe("append to channel " + channelName, e), e);
+      throw IngestDiagnostics.failure("Failed to append: " + diagnostics + " " + IngestDiagnostics.error(e), e);
     }
     restoring = false;
     lastSourceAppended = token;
@@ -198,27 +205,28 @@ public final class ChannelWriter implements AutoCloseable {
   private void awaitCommit(
       Predicate<String> committed, String target, String lastCommittedToken, Duration timeout)
       throws IOException, InterruptedException {
-    String waitingFor = "offset token " + target + " on channel " + channelName
+    long startNanos = System.nanoTime();
+    String waitingFor = "offset token " + target + " on channel " + IngestDiagnostics.identifier(channelName)
         + " (last committed " + (lastCommittedToken == null ? "none" : lastCommittedToken) + ")";
     try {
       channel.initiateFlush();
       channel.waitForCommit(committed, timeout)
           .get(timeout.toMillis() + 5_000, TimeUnit.MILLISECONDS);
     } catch (TimeoutException e) {
-      throw new IOException("Timed out after " + timeout + " waiting for Snowflake to commit "
-          + waitingFor + "; the SDK commit wait did not complete", e);
+      throw IngestDiagnostics.failure("Timed out after " + timeout + " waiting for Snowflake to commit "
+          + waitingFor + "; the SDK commit wait did not complete; sdkFutureGuard=PT5S "
+          + diagnostics + IngestDiagnostics.elapsed(startNanos), e);
     } catch (ExecutionException e) {
       Throwable cause = e.getCause() != null ? e.getCause() : e;
       if (cause instanceof TimeoutException) {
-        throw new IOException(
-            "Timed out after " + timeout + " waiting for Snowflake to commit " + waitingFor, cause);
+        throw IngestDiagnostics.failure(
+            "Timed out after " + timeout + " waiting for Snowflake to commit " + waitingFor
+                + " " + diagnostics + IngestDiagnostics.elapsed(startNanos), cause);
       }
-      String reason = cause instanceof SFException
-          ? describe("commit", (SFException) cause) : cause.getMessage();
-      throw new IOException("Waiting for Snowflake to commit " + waitingFor + " failed: " + reason,
-          cause);
+      throw IngestDiagnostics.failure("Waiting for Snowflake to commit " + waitingFor + " failed: "
+          + diagnostics + " " + IngestDiagnostics.error(cause) + IngestDiagnostics.elapsed(startNanos), cause);
     } catch (SFException e) {
-      throw new IOException(describe("flush channel " + channelName, e), e);
+      throw IngestDiagnostics.failure("Failed to flush: " + diagnostics + " " + IngestDiagnostics.error(e), e);
     }
   }
 
@@ -242,7 +250,8 @@ public final class ChannelWriter implements AutoCloseable {
     try {
       channel.close(false, Duration.ZERO);
     } catch (Exception e) {
-      LOG.warn("Channel {} did not close cleanly", channelName, e);
+      LOG.warn("operation=close {} {}; channel cleanup failed; lease will be released;"
+          + " do not treat close as a checkpoint", diagnostics, IngestDiagnostics.error(e));
     } finally {
       lease.close();
     }
@@ -252,19 +261,34 @@ public final class ChannelWriter implements AutoCloseable {
     try {
       ChannelStatus status = channel.getChannelStatus();
       long errors = status.getRowsErrorCount();
+      if (statusUnavailable) {
+        LOG.info("operation=status {} rejection observation restored; observedTotal={};"
+            + " this is not row reconciliation", diagnostics, errors);
+      }
       if (errors > rowsErrorCount) {
         LOG.warn(
-            "Snowflake rejected {} more row(s) on channel {} (total {}). Last error at offset <= {}:"
-                + " {}. Rejected rows are dropped unless the table has an error table.",
-            errors - rowsErrorCount,
-            channelName,
-            errors,
-            status.getLastErrorOffsetTokenUpperBound(),
-            status.getLastErrorMessage());
+            "operation=status {} Snowflake rejected rows: observedTotal={} observedIncrease={}"
+                + " firstObservation={} previousObservationKnown={} offsetUpperBound={} errorTime={};"
+                + " first totals include channel history, not necessarily this attempt."
+                + " Inspect authorized error-table/source evidence and repair rejected rows separately;"
+                + " restarting cannot repair rows passed by committed progress",
+            diagnostics, errors, errors - rowsErrorCount, !rowErrorsObserved, rowErrorsKnown,
+            diagnosticToken(status.getLastErrorOffsetTokenUpperBound()), status.getLastErrorTimestamp());
       }
       rowsErrorCount = errors;
+      rowErrorsObserved = true;
+      rowErrorsKnown = true;
+      statusUnavailable = false;
     } catch (RuntimeException e) {
-      LOG.debug("Could not read status for channel {}", channelName, e);
+      rowErrorsKnown = false;
+      if (!statusUnavailable) {
+        LOG.warn("operation=status {} {}; rejection state UNKNOWN; lastObservedTotal={}"
+                + " observedBefore={} (stale or unobserved). Commit wait succeeded, but row processing"
+                + " is unverified. Inspect service status and authorized error evidence;"
+                + " no extra retry is scheduled", diagnostics, IngestDiagnostics.error(e),
+            rowsErrorCount, rowErrorsObserved);
+      }
+      statusUnavailable = true;
     }
   }
 
@@ -277,11 +301,9 @@ public final class ChannelWriter implements AutoCloseable {
     } catch (NumberFormatException e) {
       throw new IllegalStateException(
           "Channel "
-              + channelName
-              + " has committed offset token '"
-              + token
-              + "', which this sink did not write. Use a different application id, or drop the"
-              + " channel if it is no longer needed.");
+              + IngestDiagnostics.identifier(channelName)
+              + " has a committed offset token (omitted) which this sink did not write."
+              + " Review recovery identity before changing application id or channel state.");
     }
   }
 
@@ -296,14 +318,8 @@ public final class ChannelWriter implements AutoCloseable {
     }
   }
 
-  private static String describe(String action, SFException e) {
-    return "Failed to "
-        + action
-        + ": "
-        + e.getErrorCodeName()
-        + " (HTTP "
-        + e.getHttpStatusCode()
-        + "): "
-        + e.getMessage();
+  private static String diagnosticToken(String token) {
+    return token == null ? "none"
+        : validSourceToken(token) || token.matches("[0-9]{1,19}") ? token : "invalid-omitted";
   }
 }

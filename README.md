@@ -80,6 +80,9 @@ Snowpipe Streaming SDK it brings in, into your job jar.
 - Named-channel commit timeout semantics remain per channel, with a five-second SDK-future
   guard. Timeout diagnostics changed; update any alerts matching the old error text.
 - Delivery guarantees, offset-token formats and channel names are unchanged.
+- Failure diagnostics now omit raw server messages and include safe operation/target context.
+  A failed named-channel status read warns that rejection state is unknown; rejection policy,
+  polling cadence and metric counts are unchanged. See [Errors](#errors) for the cause-log boundary.
 
 ### Changes in 0.3.0
 
@@ -368,23 +371,86 @@ been verified against a live service. Settings and logical client identity must 
 
 ### Errors
 
-- **Rejected rows.** Snowflake validates each row as it ingests it. If a row is rejected (for
-  example, a value that can't be converted to the column type), named-channel writers log a
-  warning after the next commit check and continue. Elastic row errors can occur after the
-  durable acknowledgement and cannot fail that completed checkpoint. Rejected rows aren't
-  loaded. Enable an error table on the target table and monitor it in every mode.
-- **Connection and channel errors.** These fail the Flink task. Flink restarts from the last
-  checkpoint according to the job's restart strategy. The sink never reopens a failed channel
-  in place; recovery requires source replay.
-- **Timeouts.** Any elastic append exceeding `snowflakeAckTimeout`, or a named-channel commit
-  exceeding `snowflakeCommitTimeout`, fails the task with a timeout naming the target or channel.
-  Other progress cannot mask an overdue elastic append, and a late acknowledgement does not clear
-  the failure. Cancelling the job interrupts waits and releases the SDK client; pending SDK futures
-  are never cancelled or resubmitted by the sink.
+An accepted append, a durable acknowledgement and a materialized row are different outcomes.
+Elastic acknowledgements establish durability, not query visibility or successful row processing.
+Named committed tokens establish progress but do not prove every row was inserted.
+
+| Failure or observation | Elastic AT_LEAST_ONCE / NONE | Stateful AT_LEAST_ONCE / NONE | Source-aligned EXACTLY_ONCE |
+|---|---|---|---|
+| Serializer, client-open or synchronous append error | Fails the task when raised | Same | Same, including position-extractor and ordering errors |
+| Failed acknowledgement or commit | Surfaces during write, drain or the existing deadline timer | Surfaces during commit wait | Same, with sequential per-channel waits |
+| Timeout | Hard per-append `snowflakeAckTimeout`, including idle input and NONE | Per-channel `snowflakeCommitTimeout`, plus five-second SDK-future guard | Same per channel, not an aggregate deadline |
+| Checkpoint / end of input | AT_LEAST_ONCE drains; NONE skips checkpoint drain; both drain at end of input | Same distinction, waiting for committed tokens | Waits for every open source channel |
+| Server rejection | Not observed by this connector; can occur after acknowledgement | WARN and continue after a successful new-data commit wait; NONE observes only at end of input | Same; restart may skip rejected positions already committed |
+| Status-read failure after commit | No connector status polling | WARN: rejection state UNKNOWN; commit remains successful | Same |
+| Close / cancellation | Release lease; retain SDK futures; cancel only Flink timer | Close named channel without waiting for flush, then release lease | Close owned channels and release leases |
+
+The connector does not add transport retries or reopen failed channels in place. The SDK owns
+internal retries; once an ingestion error escapes it, Flink recovery uses the job's restart
+strategy and replayable source. Correct persistent input, authentication or permission problems
+before restarting. NONE does not guarantee recovery without loss. Cleanup warnings do not replace
+the ingestion failure or establish checkpoint completion.
+
+The [named-channel documentation](https://docs.snowflake.com/en/user-guide/snowpipe-streaming/snowpipe-streaming-high-performance-error-handling)
+describes SDK send retries for HTTP 408, 429 and 5xx; the
+[elastic documentation](https://docs.snowflake.com/en/user-guide/snowpipe-streaming/snowpipe-streaming-elastic-channels-error-handling)
+describes internal transient network/service retries. The local tests inject errors after the SDK
+boundary; they do not verify native SDK 1.8.1 retry schedules or limits. Generic retry/reopen examples
+in those docs are not instructions to add a second retry loop to this sink.
+
+#### Rejections and unknown status
+
+Named-channel warnings include the observed error total/increase, a validated offset upper bound
+and the last error timestamp when available. The first total includes channel history: it is not
+necessarily the number rejected by this writer attempt. An offset upper bound is not an exact
+rejected-record identifier. Repeated checks with an unchanged count do not repeat the warning.
+
+A status-read failure produces one WARN per unavailable episode. The retained count is explicitly
+stale or unobserved, not evidence of zero rejections. The next successful existing check produces
+an INFO recovery message. There is no extra retry, background status poll or status read on an
+empty flush. Row-status observations are therefore incomplete; a successful flush is not a data
+reconciliation result. Elastic status is not polled or attributed to individual writers.
+The post-commit check observes rejection counts; it does not independently classify channel-status
+codes. Channel failures still rely on exceptions surfaced by SDK operations.
+
+Enable and monitor Snowflake error logging through your normal account-change process, and retain
+source records for reconciliation. To repair rejected rows, identify them using authorized error
+evidence and stable source identities, correct the input/schema/mapping, then perform a controlled
+repair with duplicate checks. Restarting alone cannot repair rows passed by committed progress;
+source-aligned replay deliberately skips positions at or below its restored committed token.
+The connector supplies neither a durable dead-letter queue nor automatic repair, rewind, channel
+deletion or application-ID changes.
+
+#### Diagnostic safety
+
+The Flink writer emits one ERROR for its first surfaced terminal failure, with channel mode,
+delivery guarantee, operation, target/client context and exception class. SDK error codes are
+included only when recognized by the installed SDK enum; HTTP status is numeric. Channel-specific
+SDK failures include named-channel context. Failures before channel selection use source-partition
+context instead. Timeout messages include the configured bound and observed elapsed time;
+elastic expiry also reports outstanding appends. Cancellation is DEBUG; cleanup problems are WARN.
+There are no per-row success logs.
+
+Connector-authored logs and exception wrappers omit raw SDK/server messages, payloads and credential
+properties. Diagnostic identifiers are length-bounded and escaped; use non-secret names for
+clients, targets, applications and source partitions. Escaping is not redaction of identifier content.
+
+**Original exception causes are retained.** Flink, the SDK or application code may print their raw
+messages and stack traces. This connector does not provide end-to-end log redaction: restrict log
+access and apply your platform's logging controls. The original cause is for authorized debugging,
+not safe customer-facing output.
 
 ### Metrics
 
-The sink reports Flink's standard sink metrics: `numRecordsSend` and `numRecordsSendErrors`.
+The sink retains these existing Flink counter meanings:
+
+| Counter | Meaning and limits |
+|---|---|
+| `numRecordsSend` | Non-skipped writes that return successfully from submission and timer scheduling. Not a durability, committed-row or materialized-row count. Serializer-null skips and source replay skips do not increment it. |
+| `numRecordsSendErrors` | `IOException` exits from the append/extractor block of `write`. Not a complete failure or rejected-row count. Serialization, unchecked exceptions, open, timer, flush and close failures are not counted here. An older elastic failure encountered by a later write can increment it. |
+
+Do not interpret a zero error counter as successful row processing. Use diagnostic events and
+independent source-to-target reconciliation; no new rejection or operation counters are added.
 
 ### Security
 
@@ -434,8 +500,11 @@ mvn clean verify
 This runs unit and Flink MiniCluster tests against in-memory SDK fakes, covering held, failed,
 per-append deadlines, idle-input failures, out-of-order elastic acknowledgements, failed commit waits,
 interruption and job cancellation, restart replay, source-position ordering, rescaling, and
-worker-side customizers. To ensure the real-account test cannot run, use
-`env -u SNOWFLAKE_URL mvn clean verify`. The
+worker-side customizers. Tests also separate simulated durability from materialization/rejection
+and verify diagnostic safety, status uncertainty and unchanged counter scope. These are deterministic
+connector tests, not live verification of SDK retry behavior or server status freshness.
+To ensure real-account tests cannot run, use
+`env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION mvn clean verify`. The
 integration test, `SnowflakeSinkIT`, streams 10,000 rows into a real table and runs only when
 these environment variables are set:
 
