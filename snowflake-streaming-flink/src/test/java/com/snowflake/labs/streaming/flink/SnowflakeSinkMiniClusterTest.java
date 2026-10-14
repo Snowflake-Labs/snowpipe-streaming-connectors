@@ -146,7 +146,7 @@ class SnowflakeSinkMiniClusterTest {
   }
 
   private static SnowflakeSink<Tuple2<String, Long>> exactlyOnceSink(String appId) {
-    return exactlyOnceSink(appId, null);
+    return exactlyOnceSink(appId, Duration.ofMinutes(2));
   }
 
   private static SnowflakeSink<Tuple2<String, Long>> exactlyOnceSink(
@@ -157,7 +157,7 @@ class SnowflakeSinkMiniClusterTest {
         .database("DB").schema("PUBLIC").table("EVENTS")
         .serializationSchema((record, ctx) -> Map.of("PARTITION", record.f0, "ID", record.f1))
         .exactlyOnce(record -> SourcePosition.of(record.f0, record.f1))
-        .commitTimeout(commitTimeout)
+        .snowflakeCommitTimeout(commitTimeout)
         .ingestClientFactory(FakeIngestClientFactory.INSTANCE).build(appId);
   }
 
@@ -253,9 +253,8 @@ class SnowflakeSinkMiniClusterTest {
     }
   }
 
-  private static void assertFailsWithStall(StreamExecutionEnvironment env, String waitingFor) {
-    assertJobFailsWith(env,
-        "No elastic acknowledgement progress for PT0.3S while waiting " + waitingFor);
+  private static void assertFailsWithAckTimeout(StreamExecutionEnvironment env) {
+    assertJobFailsWith(env, "Snowflake acknowledgement timed out after PT0.3S");
   }
 
   /** The job fails with a cause whose message contains every fragment. */
@@ -268,18 +267,18 @@ class SnowflakeSinkMiniClusterTest {
   }
 
   private static SnowflakeSinkBuilder<Long> stalledBuilder() {
-    return SnowflakeSinkBuilderTest.validBuilder().commitTimeout(Duration.ofMillis(300));
+    return SnowflakeSinkBuilderTest.validBuilder().snowflakeAckTimeout(Duration.ofMillis(300))
+        .snowflakeCommitTimeout(Duration.ofMillis(300));
   }
 
   @Test
-  void noneCheckpointsSkipTheWaitButASaturatedWriterStillStalls() {
+  void noneStillEnforcesAcknowledgementDeadlinesWhileWriting() {
     FakeIngestClientFactory.holdElasticAcks = true;
     StreamExecutionEnvironment env = env(false);
-    // A checkpoint flush would fail first, with fewer outstanding, if NONE waited at checkpoints.
+    // NONE does not disable per-append deadlines, even while input continues.
     env.fromSequence(1, 1_000_000)
         .sinkTo(stalledBuilder().deliveryGuarantee(DeliveryGuarantee.NONE).build("none-append"));
-    assertJobFailsWith(env, "while waiting to append below the in-flight bound",
-        "10000 of this writer's appends outstanding");
+    assertFailsWithAckTimeout(env);
   }
 
   @Test
@@ -287,10 +286,10 @@ class SnowflakeSinkMiniClusterTest {
     FakeIngestClientFactory.holdElasticAcks = true;
     StreamExecutionEnvironment env = env(false);
     env.setParallelism(1);
-    // Checkpoints pass during the throttled input; only end of input waits, for all 100 rows.
-    env.fromSequence(1, 100).map(new Throttle())
+    // NONE still drains at end of input; all rows are submitted well before their deadline.
+    env.fromSequence(1, 100)
         .sinkTo(stalledBuilder().deliveryGuarantee(DeliveryGuarantee.NONE).build("none-end"));
-    assertJobFailsWith(env, "while waiting for every acknowledgement",
+    assertJobFailsWith(env, "Snowflake acknowledgement timed out after PT0.3S",
         "100 of this writer's appends outstanding");
   }
 
@@ -401,9 +400,9 @@ class SnowflakeSinkMiniClusterTest {
     StreamExecutionEnvironment env = env();
     // Below the in-flight bound and long enough that a checkpoint flush is the stalled wait.
     env.fromSequence(1, 5_000).map(new Throttle())
-        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().commitTimeout(Duration.ofMillis(300))
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().snowflakeAckTimeout(Duration.ofMillis(300))
             .build("stalled-checkpoint"));
-    assertFailsWithStall(env, "for every acknowledgement");
+    assertFailsWithAckTimeout(env);
     assertThat(FakeSnowflake.totalCommittedRows()).isZero();
   }
 
@@ -413,9 +412,9 @@ class SnowflakeSinkMiniClusterTest {
     StreamExecutionEnvironment env = env();
     env.enableCheckpointing(600_000); // Only the end-of-input flush waits.
     env.fromSequence(1, 100)
-        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().commitTimeout(Duration.ofMillis(300))
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().snowflakeAckTimeout(Duration.ofMillis(300))
             .build("stalled-end"));
-    assertFailsWithStall(env, "for every acknowledgement");
+    assertFailsWithAckTimeout(env);
   }
 
   @Test
@@ -424,9 +423,9 @@ class SnowflakeSinkMiniClusterTest {
     StreamExecutionEnvironment env = env();
     env.enableCheckpointing(600_000);
     env.fromSequence(1, 1_000_000)
-        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().commitTimeout(Duration.ofMillis(300))
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().snowflakeAckTimeout(Duration.ofMillis(300))
             .build("stalled-append"));
-    assertFailsWithStall(env, "to append below the in-flight bound");
+    assertFailsWithAckTimeout(env);
   }
 
   @Test
@@ -435,7 +434,7 @@ class SnowflakeSinkMiniClusterTest {
     StreamExecutionEnvironment env = env();
     env.setParallelism(1);
     env.fromSequence(1, RECORDS)
-        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().commitTimeout(Duration.ofMillis(300))
+        .sinkTo(SnowflakeSinkBuilderTest.validBuilder().snowflakeAckTimeout(Duration.ofMillis(300))
             .build("stall-recovery"));
     JobClient job = env.executeAsync("stall then recovery");
     try {
@@ -456,6 +455,45 @@ class SnowflakeSinkMiniClusterTest {
     assertThat(FakeIngestClientFactory.created().size()).isGreaterThan(1);
     assertThat(committedIds())
         .containsAll(LongStream.rangeClosed(1, RECORDS).boxed().collect(Collectors.toList()));
+  }
+
+  @Test
+  void idleElasticWriterFailsWithoutCheckpointOrEndOfInputInBothGuarantees() throws Exception {
+    for (DeliveryGuarantee guarantee : Arrays.asList(DeliveryGuarantee.AT_LEAST_ONCE,
+        DeliveryGuarantee.NONE)) {
+      FakeIngestClientFactory.reset();
+      FakeIngestClientFactory.holdElasticAcks = true;
+      StreamExecutionEnvironment env = env(false);
+      env.setParallelism(1);
+      env.getCheckpointConfig().disableCheckpointing();
+      // A separate upstream task sleeps before its second row. The sink mailbox is idle,
+      // there is only one pending append, and neither checkpoint nor end-of-input can flush it.
+      env.fromSequence(1, 2).map(new IdleAfterFirst()).disableChaining()
+          .sinkTo(stalledBuilder().deliveryGuarantee(guarantee).build("idle-" + guarantee));
+      JobClient job = env.executeAsync("idle acknowledgement deadline");
+      try {
+        assertThatThrownBy(() -> job.getJobExecutionResult().get(30, TimeUnit.SECONDS))
+            .satisfies(error -> assertThat(ExceptionUtils.findThrowable(error, cause ->
+                cause.getMessage() != null && cause.getMessage().contains(
+                    "Snowflake acknowledgement timed out after PT0.3S"))).isPresent());
+        FakeIngestClient client = FakeIngestClientFactory.created().get(0);
+        assertThat(client.getElasticChannel().appendedCount()).isEqualTo(1);
+        assertThat(client.getElasticChannel().ack(0)).isNotDone().isNotCancelled();
+        assertThat(client.isClosed()).isTrue();
+      } finally {
+        cancelIfRunning(job);
+      }
+    }
+  }
+
+  private static final class IdleAfterFirst implements MapFunction<Long, Long> {
+    @Override
+    public Long map(Long value) throws Exception {
+      if (value == 2) {
+        Thread.sleep(60_000);
+      }
+      return value;
+    }
   }
 
   static final class WorkerCustomizer implements ClientBuilderCustomizer {

@@ -98,35 +98,34 @@ class AcknowledgementWaitTest {
   }
 
   @Test
-  void saturatedAppendWithoutProgressFailsAfterTheProgressTimeout() throws Exception {
+  void saturatedAppendFailsAtTheOldestAcknowledgementDeadline() throws Exception {
     try (ElasticWriter writer = ElasticWriter.open(pool, spec, 1, Duration.ofMillis(200))) {
       elastic().holdAcks = true;
       writer.append(row(1));
       long start = System.nanoTime();
       assertThatThrownBy(() -> writer.append(row(2)))
           .isInstanceOf(IOException.class)
-          .hasMessageContaining("No elastic acknowledgement progress for PT0.2S")
-          .hasMessageContaining("while waiting to append below the in-flight bound")
+          .hasMessageContaining("Snowflake acknowledgement timed out after PT0.2S")
           .hasMessageContaining("1 of this writer's appends outstanding (bound 1)")
-          .hasMessageContaining("not resubmitted");
-      assertThat(elapsedMillis(start)).isGreaterThanOrEqualTo(200);
+          .hasMessageContaining("not cancelled or resubmitted");
+      assertThat(elapsedMillis(start)).isLessThan(2_000);
       // The pending SDK future is neither cancelled nor resubmitted.
       assertThat(elastic().appendedCount()).isEqualTo(1);
       assertThat(elastic().ack(0)).isNotDone().isNotCancelled();
       assertThat(writer.outstanding()).isEqualTo(1);
 
-      // A late failure of that future still surfaces with its original cause.
+      // A late failure releases the slot but must not replace the first terminal timeout.
       IOException original = new IOException("late ack failure");
       elastic().fail(0, original);
       assertThat(writer.outstanding()).isZero();
       assertThatThrownBy(() -> writer.append(row(3))).isInstanceOf(IOException.class)
-          .hasCause(original);
+          .hasMessageContaining("acknowledgement timed out");
       assertThat(elastic().appendedCount()).isEqualTo(1);
     }
   }
 
   @Test
-  void slowButProgressingSaturatedAppendsSucceed() throws Exception {
+  void eachAppendCanMeetItsDeadlineEvenWhenTheWholeStreamTakesLonger() throws Exception {
     try (ElasticWriter writer = ElasticWriter.open(pool, spec, 1, Duration.ofMillis(400))) {
       elastic().holdAcks = true;
       Future<?> acker = acknowledgeSlowly(6, 150);
@@ -143,37 +142,36 @@ class AcknowledgementWaitTest {
   }
 
   @Test
-  void slowButProgressingFlushSucceedsPastTheProgressTimeout() throws Exception {
+  void slowProgressDoesNotExtendIndividualDeadlinesDuringFlush() throws Exception {
     try (ElasticWriter writer = ElasticWriter.open(pool, spec, Duration.ofMillis(400))) {
       elastic().holdAcks = true;
       for (int id = 0; id < 8; id++) {
         writer.append(row(id));
       }
       Future<?> acker = acknowledgeSlowly(8, 100);
-      long start = System.nanoTime();
-      writer.flushAndAwaitAck();
-      assertThat(elapsedMillis(start)).isGreaterThan(400);
+      assertThatThrownBy(writer::flushAndAwaitAck)
+          .isInstanceOf(IOException.class).hasMessageContaining("acknowledgement timed out");
       acker.get(5, TimeUnit.SECONDS);
       assertThat(writer.outstanding()).isZero();
+      assertThatThrownBy(writer::flushAndAwaitAck).hasMessageContaining("acknowledgement timed out");
     }
   }
 
   @Test
-  void stalledFlushFailsAndAFlushAfterProgressResumesSucceeds() throws Exception {
+  void stalledFlushFailureRemainsTerminalAfterLateAcknowledgements() throws Exception {
     try (ElasticWriter writer = ElasticWriter.open(pool, spec, Duration.ofMillis(100))) {
       elastic().holdAcks = true;
       writer.append(row(1));
       writer.append(row(2));
       assertThatThrownBy(writer::flushAndAwaitAck)
           .isInstanceOf(IOException.class)
-          .hasMessageContaining("No elastic acknowledgement progress for PT0.1S")
-          .hasMessageContaining("while waiting for every acknowledgement")
+          .hasMessageContaining("Snowflake acknowledgement timed out after PT0.1S")
           .hasMessageContaining("2 of this writer's appends outstanding");
       assertThat(elastic().ack(0)).isNotDone().isNotCancelled();
       assertThat(elastic().ack(1)).isNotDone().isNotCancelled();
       elastic().acknowledge(1);
       elastic().acknowledge(0);
-      writer.flushAndAwaitAck();
+      assertThatThrownBy(writer::flushAndAwaitAck).hasMessageContaining("acknowledgement timed out");
       assertThat(elastic().appendedCount()).isEqualTo(2);
       assertThat(writer.outstanding()).isZero();
     }
@@ -251,7 +249,7 @@ class AcknowledgementWaitTest {
   }
 
   @Test
-  void rejectsNonPositiveProgressTimeoutWithoutLeasingAClient() {
+  void rejectsNonPositiveAckTimeoutWithoutLeasingAClient() {
     assertThatThrownBy(() -> ElasticWriter.open(pool, spec, Duration.ZERO))
         .isInstanceOf(IllegalArgumentException.class);
     assertThat(pool.leaseCount(spec)).isZero();

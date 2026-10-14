@@ -11,6 +11,9 @@ import com.snowflake.labs.streaming.flink.serialization.SnowflakeRowSerializatio
 import java.io.IOException;
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import org.apache.flink.api.common.operators.ProcessingTimeService;
 import org.apache.flink.annotation.Internal;
 import org.apache.flink.api.connector.sink2.SinkWriter;
 import org.apache.flink.api.connector.sink2.WriterInitContext;
@@ -25,7 +28,10 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
   private final SnowflakeRowSerializationSchema<IN> serializationSchema;
   private final SnowflakeSinkContext sinkContext;
   private final DeliveryGuarantee deliveryGuarantee;
-  private final Duration commitTimeout;
+  private final Duration snowflakeCommitTimeout;
+  private final ProcessingTimeService processingTimeService;
+  private ScheduledFuture<?> ackTimer;
+  private boolean closed;
   private final ChannelWriter channel;
   private final ElasticWriter elastic;
   private final SourceAlignedWriter sourceAligned;
@@ -39,14 +45,16 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
       ClientSpec clientSpec,
       SnowflakeRowSerializationSchema<IN> serializationSchema,
       DeliveryGuarantee deliveryGuarantee,
-      Duration commitTimeout,
+      Duration snowflakeAckTimeout,
+      Duration snowflakeCommitTimeout,
       String appId,
       boolean statefulChannels,
       SourcePositionExtractor<IN> sourcePositionExtractor)
       throws IOException {
     this.serializationSchema = serializationSchema;
     this.deliveryGuarantee = deliveryGuarantee;
-    this.commitTimeout = commitTimeout;
+    this.snowflakeCommitTimeout = snowflakeCommitTimeout;
+    this.processingTimeService = initContext.getProcessingTimeService();
     this.sourcePositionExtractor = sourcePositionExtractor;
     this.sinkContext = new DefaultSnowflakeSinkContext(initContext, appId, deliveryGuarantee);
     this.numRecordsSend = initContext.metricGroup().getNumRecordsSendCounter();
@@ -63,7 +71,7 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
         : new SourceAlignedWriter(pool, clientSpec, appId);
     this.channel = statefulChannels && sourceAligned == null
         ? ChannelWriter.open(pool, clientSpec, channelName) : null;
-    this.elastic = statefulChannels ? null : ElasticWriter.open(pool, clientSpec, commitTimeout);
+    this.elastic = statefulChannels ? null : ElasticWriter.open(pool, clientSpec, snowflakeAckTimeout);
   }
 
   static String channelName(String appId, int subtaskIndex) {
@@ -87,6 +95,7 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
         }
       } else if (elastic != null) {
         elastic.append(row);
+        scheduleAckDeadline();
       } else {
         channel.append(row);
       }
@@ -99,24 +108,51 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
 
   /**
    * Called by Flink before each checkpoint barrier and at end of input. With a delivery guarantee
-   * the checkpoint waits for every elastic acknowledgement or named-channel commit. Elastic waits
-   * fail only after {@code commitTimeout} without acknowledgement progress.
+   * the checkpoint waits for every elastic acknowledgement or named-channel commit. An elastic
+   * append keeps its submission deadline throughout the drain, regardless of other progress.
    */
   @Override
   public void flush(boolean endOfInput) throws IOException, InterruptedException {
     if (endOfInput || deliveryGuarantee != DeliveryGuarantee.NONE) {
       if (sourceAligned != null) {
-        sourceAligned.flushAndAwaitCommit(commitTimeout);
+        sourceAligned.flushAndAwaitCommit(snowflakeCommitTimeout);
       } else if (elastic != null) {
         elastic.flushAndAwaitAck();
       } else {
-        channel.flushAndAwaitCommit(commitTimeout);
+        channel.flushAndAwaitCommit(snowflakeCommitTimeout);
       }
+    }
+  }
+
+  /** One engine-owned timer per writer; blocking waits enforce the same monotonic deadlines. */
+  private void scheduleAckDeadline() throws IOException {
+    if (closed || ackTimer != null) {
+      return;
+    }
+    long remaining = elastic.timeUntilAckDeadlineNanos();
+    if (remaining >= 0) {
+      // Round up: Flink timers use milliseconds; the core deadline uses monotonic nanoseconds.
+      long delayMillis = TimeUnit.NANOSECONDS.toMillis(remaining);
+      if (remaining % 1_000_000 != 0) {
+        delayMillis++;
+      }
+      ackTimer = processingTimeService.registerTimer(
+          processingTimeService.getCurrentProcessingTime() + delayMillis, timestamp -> {
+            ackTimer = null;
+            if (!closed) {
+              scheduleAckDeadline(); // Checks failure even when there are no new input records.
+            }
+          });
     }
   }
 
   @Override
   public void close() {
+    closed = true;
+    if (ackTimer != null) {
+      ackTimer.cancel(false);
+      ackTimer = null;
+    }
     if (sourceAligned != null) {
       sourceAligned.close();
     } else if (elastic != null) {

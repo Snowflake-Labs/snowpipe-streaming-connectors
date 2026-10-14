@@ -32,7 +32,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
  * <p>Runs only when {@code SNOWFLAKE_LIVE_VALIDATION=true} and the {@link SnowflakeSinkIT}
  * variables are set; the table needs columns {@code ID NUMBER, NAME VARCHAR, ATTRS VARIANT}.
  * Every row's {@code ATTRS:app} holds the appId printed by each scenario, for reconciliation in
- * SQL. Optional {@code SNOWFLAKE_LIVE_ROWS} and {@code SNOWFLAKE_LIVE_PROGRESS_TIMEOUT} (ISO-8601
+ * SQL. Optional {@code SNOWFLAKE_LIVE_ROWS} and {@code SNOWFLAKE_LIVE_ACK_TIMEOUT} (ISO-8601
  * duration) tune the saturation scenario.
  */
 class SnowflakeSinkLiveValidationIT {
@@ -153,16 +153,16 @@ class SnowflakeSinkLiveValidationIT {
   }
 
   @Test
-  void saturatedElasticWritersSucceedWithATightProgressTimeout() throws Exception {
+  void saturatedElasticWritersSucceedWithATightAckTimeout() throws Exception {
     long rows = env("SNOWFLAKE_LIVE_ROWS") == null ? 500_000 : Long.parseLong(env("SNOWFLAKE_LIVE_ROWS"));
-    Duration timeout = env("SNOWFLAKE_LIVE_PROGRESS_TIMEOUT") == null ? Duration.ofSeconds(15)
-        : Duration.parse(env("SNOWFLAKE_LIVE_PROGRESS_TIMEOUT"));
+    Duration timeout = env("SNOWFLAKE_LIVE_ACK_TIMEOUT") == null ? Duration.ofSeconds(15)
+        : Duration.parse(env("SNOWFLAKE_LIVE_ACK_TIMEOUT"));
     String appId = run + "-saturated";
     StreamExecutionEnvironment env = environment();
-    env.fromSequence(1, rows).sinkTo(longSink(this.<Long>builder().commitTimeout(timeout), appId));
+    env.fromSequence(1, rows).sinkTo(longSink(this.<Long>builder().snowflakeAckTimeout(timeout), appId));
     long start = System.nanoTime();
     env.execute(appId);
-    report("saturated progressTimeout=" + timeout, appId, rows, start);
+    report("saturated snowflakeAckTimeout=" + timeout, appId, rows, start);
   }
 
   @Test
@@ -171,7 +171,7 @@ class SnowflakeSinkLiveValidationIT {
     StreamExecutionEnvironment env = environment();
     env.setParallelism(1);
     env.fromSequence(1, 100).sinkTo(longSink(
-        this.<Long>builder().statefulChannels().commitTimeout(Duration.ofMillis(1)), appId));
+        this.<Long>builder().statefulChannels().snowflakeCommitTimeout(Duration.ofMillis(1)), appId));
     Throwable timeout = assertFailsWith(env,
         "Timed out after PT0.001S waiting for Snowflake to commit offset token",
         "on channel " + appId + "_0");
@@ -183,13 +183,13 @@ class SnowflakeSinkLiveValidationIT {
   }
 
   @Test
-  void realElasticStallIsReportedWithATinyProgressTimeout() {
+  void realElasticDeadlineIsReportedWithATinyAckTimeout() {
     String appId = run + "-elastic-stall";
     StreamExecutionEnvironment env = environment();
     env.setParallelism(1);
     env.fromSequence(1, 1_000).sinkTo(longSink(
-        this.<Long>builder().commitTimeout(Duration.ofMillis(20)), appId));
-    assertFailsWith(env, "No elastic acknowledgement progress for PT0.02S");
+        this.<Long>builder().snowflakeAckTimeout(Duration.ofMillis(20)), appId));
+    assertFailsWith(env, "Snowflake acknowledgement timed out after PT0.02S");
     System.out.println("LIVE elastic-stall appId=" + appId);
   }
 

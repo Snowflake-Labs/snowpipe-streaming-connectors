@@ -39,7 +39,7 @@ class ElasticWriterTest {
           .isInstanceOf(IOException.class).hasMessageContaining("1 of this writer's appends");
       assertThat(fake().ack(0)).isNotDone();
       fake().acknowledge(0);
-      writer.flushAndAwaitAck();
+      assertThatThrownBy(writer::flushAndAwaitAck).hasMessageContaining("acknowledgement timed out");
       assertThat(writer.outstanding()).isZero();
     }
   }
