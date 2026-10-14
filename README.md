@@ -8,7 +8,7 @@ with the high-performance architecture.
 |---|---|---|
 | [`snowflake-streaming-flink`](snowflake-streaming-flink) | Apache Flink 2.1 | Preview |
 
-> **0.4.0 source preview (unreleased).** Prepared for source review, not a supported product
+> **0.4.0 source preview.** For source review and experimentation, not a supported product
 > release or live-service qualification. APIs and configuration may change before 1.0.
 > This is a community project, not an official Snowflake product, and is not covered by
 > Snowflake Support.
@@ -46,11 +46,11 @@ with the high-performance architecture.
 
 ### Installation
 
-Version 0.4.0 is not published to Maven Central; no `v0.4.0` tag or release download is available
-yet. Use the supplied local review checkout, or an exact review commit once made available in
-the repository. Do not use the `v0.3.0` tag for these instructions.
+Build the `v0.4.0` source tag once published; until then, use the exact commit identified in the
+review. Maven Central publication and prebuilt binary distribution are not provided. Do not use
+the `v0.3.0` tag for these instructions.
 
-From the root of the 0.4.0 review checkout, use JDK 21 and Maven 3.9 or later to verify and install
+From the root of the 0.4.0 source checkout, use JDK 21 and Maven 3.9 or later to verify and install
 into your local Maven repository, with real-account tests explicitly disabled:
 
 ```bash
@@ -70,7 +70,7 @@ Then add the dependency to your job:
 Flink itself (`flink-streaming-java`) is a `provided` dependency. Package the connector, and the
 Snowpipe Streaming SDK it brings in, into your job jar.
 
-### Changes in 0.4.0 (unreleased)
+### Changes in 0.4.0
 
 Compared with the `v0.3.0` source tag:
 
@@ -474,7 +474,7 @@ not safe customer-facing output.
 ### Metrics
 
 Counters are local to a running writer attempt. They are not durable audit records or counts of
-unique source events across restarts. This unreleased change corrects their earlier narrow scope.
+unique source events across restarts. Version 0.4.0 corrects their earlier narrow scope.
 
 | Counter | Meaning and limits |
 |---|---|
