@@ -81,8 +81,12 @@ Snowpipe Streaming SDK it brings in, into your job jar.
   guard. Timeout diagnostics changed; update any alerts matching the old error text.
 - Delivery guarantees, offset-token formats and channel names are unchanged.
 - Failure diagnostics now omit raw server messages and include safe operation/target context.
-  A failed named-channel status read warns that rejection state is unknown; rejection policy,
-  polling cadence and metric counts are unchanged. See [Errors](#errors) for the cause-log boundary.
+  A failed named-channel status read warns that rejection state is unknown; rejection policy and
+  polling cadence are unchanged. See [Errors](#errors) for the cause-log boundary.
+- Metrics now count record failures at their origin, including serialization and failed elastic
+  acknowledgements, without counting them again when a later operation observes the failure.
+  Initialization, deadline, status-read and cleanup failures are reported separately. Submission
+  counts no longer depend on subsequent timer scheduling. See [Metrics](#metrics).
 
 ### Changes in 0.3.0
 
@@ -401,7 +405,8 @@ in those docs are not instructions to add a second retry loop to this sink.
 #### Rejections and unknown status
 
 Named-channel warnings include the observed error total/increase, a validated offset upper bound
-and the last error timestamp when available. The first total includes channel history: it is not
+and the last error and SDK refresh timestamps when available. SDK refresh time is not a server
+processing watermark. The first total includes channel history: it is not
 necessarily the number rejected by this writer attempt. An offset upper bound is not an exact
 rejected-record identifier. Repeated checks with an unchanged count do not repeat the warning.
 
@@ -413,13 +418,22 @@ reconciliation result. Elastic status is not polled or attributed to individual 
 The post-commit check observes rejection counts; it does not independently classify channel-status
 codes. Channel failures still rely on exceptions surfaced by SDK operations.
 
+The sink requires no warehouse and executes no SQL or JDBC queries for ingestion monitoring,
+destination checks, error-table inspection or reconciliation. SDK streaming status APIs are a
+separate category, but calling them is not necessarily passive. Elastic status polling is not
+enabled: safe bounded acquisition and complete rejection visibility remain unresolved for SDK
+1.8.1. No separate observer client or monitoring subsystem is created.
+
 Enable and monitor Snowflake error logging through your normal account-change process, and retain
 source records for reconciliation. To repair rejected rows, identify them using authorized error
 evidence and stable source identities, correct the input/schema/mapping, then perform a controlled
 repair with duplicate checks. Restarting alone cannot repair rows passed by committed progress;
 source-aligned replay deliberately skips positions at or below its restored committed token.
-The connector supplies neither a durable dead-letter queue nor automatic repair, rewind, channel
-deletion or application-ID changes.
+These are operator-managed activities outside the sink runtime; the sink never queries destination
+or error tables. The connector supplies neither a durable dead-letter queue nor automatic repair,
+rewind, channel deletion or application-ID changes. Retain the diagnostic operation, target/pipe,
+channel scope, task attempt and timestamps with external repair evidence. Do not treat a channel
+count as attribution to a particular writer or as an exact rejected-record list.
 
 #### Diagnostic safety
 
@@ -442,15 +456,30 @@ not safe customer-facing output.
 
 ### Metrics
 
-The sink retains these existing Flink counter meanings:
+Counters are local to a running writer attempt. They are not durable audit records or counts of
+unique source events across restarts. This unreleased change corrects their earlier narrow scope.
 
 | Counter | Meaning and limits |
 |---|---|
-| `numRecordsSend` | Non-skipped writes that return successfully from submission and timer scheduling. Not a durability, committed-row or materialized-row count. Serializer-null skips and source replay skips do not increment it. |
-| `numRecordsSendErrors` | `IOException` exits from the append/extractor block of `write`. Not a complete failure or rejected-row count. Serialization, unchecked exceptions, open, timer, flush and close failures are not counted here. An older elastic failure encountered by a later write can increment it. |
+| `numRecordsSend` | SDK append calls that returned normally. Includes an immediately exceptional returned acknowledgement future and submissions followed by timer failure. Excludes synchronous append throws, serializer-null skips and committed replay skips. Not durability or materialization. |
+| `numRecordsSendErrors` | One per record-specific serialization, position-validation/ordering, synchronous append exception or failed elastic acknowledgement. Re-observation by another write, flush or timer adds nothing. Flink's `numRecordsOutErrors` is an alias of this counter, not an additional total. |
+| `numIngestLifecycleFailures` | At most one per writer attempt for a non-record failure: initialization (including lazy channel open), flush/commit, acknowledgement deadline, timer infrastructure or a JVM `Error`. Re-observing a record failure does not increment it. |
+| `numIngestStatusReadErrors` | Each failed existing named-channel status-read attempt. Warning suppression does not suppress this count. No new status reads are scheduled. |
+| `numIngestCleanupErrors` | Each distinct channel/client cleanup failure. A shared-client close failure is counted only by the final releasing writer. Repeated close calls do not repeat cleanup. |
 
-Do not interpret a zero error counter as successful row processing. Use diagnostic events and
-independent source-to-target reconciliation; no new rejection or operation counters are added.
+An acknowledgement deadline means an uncertain outcome; it does not turn all outstanding appends
+into failed rows. A later exceptional completion before cleanup can separately establish a record
+failure, but cannot clear the timeout. Interruption/cancellation is not an error count. JVM `Error`
+accounting is best effort; a failing process might not publish its final metrics.
+
+SDK callbacks accumulate bounded writer-local deltas. Only the operator thread updates Flink
+counters, during existing write/flush/timer/close calls; idle publication can wait for the existing
+deadline timer. No metrics timer is added. After writer cleanup, late callbacks still complete
+SDK work but cannot alter detached Flink counters. Counts lost with a process are not recovered.
+
+Server-rejection totals are not mixed into record-failure counters: they can include historical
+or shared-channel work and are not a per-writer rejected-row count. A zero counter does not establish
+successful row processing. Destination reconciliation and rejected-row repair stay outside the sink.
 
 ### Security
 

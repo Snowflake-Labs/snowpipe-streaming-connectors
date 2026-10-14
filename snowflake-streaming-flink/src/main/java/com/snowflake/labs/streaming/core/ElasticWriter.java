@@ -24,6 +24,7 @@ public final class ElasticWriter implements AutoCloseable {
   private final IngestClientPool.Lease lease;
   private final SnowflakeStreamingIngestElasticChannel channel;
   private final String diagnostics;
+  private final IngestMetrics metrics;
   private final int maxInFlight;
   private final Duration ackTimeout;
   private final long ackTimeoutNanos;
@@ -36,6 +37,7 @@ public final class ElasticWriter implements AutoCloseable {
 
   private static final class PendingAppend {
     private final long submittedNanos;
+    private boolean completed;
 
     private PendingAppend(long submittedNanos) {
       this.submittedNanos = submittedNanos;
@@ -43,10 +45,11 @@ public final class ElasticWriter implements AutoCloseable {
   }
 
   private ElasticWriter(IngestClientPool.Lease lease, ClientSpec spec, int maxInFlight,
-      Duration ackTimeout, LongSupplier nanoTime) {
+      Duration ackTimeout, LongSupplier nanoTime, IngestMetrics metrics) {
     this.lease = lease;
     this.channel = lease.client().getElasticChannel();
     this.diagnostics = IngestDiagnostics.context(spec, "elastic", "ELASTIC");
+    this.metrics = metrics;
     this.maxInFlight = maxInFlight;
     this.ackTimeout = ackTimeout;
     this.ackTimeoutNanos = ackTimeout.toNanos();
@@ -57,6 +60,11 @@ public final class ElasticWriter implements AutoCloseable {
     return open(pool, spec, DEFAULT_MAX_IN_FLIGHT, ackTimeout);
   }
 
+  public static ElasticWriter open(IngestClientPool pool, ClientSpec spec, Duration ackTimeout,
+      IngestMetrics metrics) {
+    return open(pool, spec, DEFAULT_MAX_IN_FLIGHT, ackTimeout, System::nanoTime, metrics);
+  }
+
   static ElasticWriter open(
       IngestClientPool pool, ClientSpec spec, int maxInFlight, Duration ackTimeout) {
     return open(pool, spec, maxInFlight, ackTimeout, System::nanoTime);
@@ -64,6 +72,11 @@ public final class ElasticWriter implements AutoCloseable {
 
   static ElasticWriter open(IngestClientPool pool, ClientSpec spec, int maxInFlight,
       Duration ackTimeout, LongSupplier nanoTime) {
+    return open(pool, spec, maxInFlight, ackTimeout, nanoTime, new IngestMetrics());
+  }
+
+  static ElasticWriter open(IngestClientPool pool, ClientSpec spec, int maxInFlight,
+      Duration ackTimeout, LongSupplier nanoTime, IngestMetrics metrics) {
     if (maxInFlight <= 0) {
       throw new IllegalArgumentException("maxInFlight must be positive");
     }
@@ -75,11 +88,15 @@ public final class ElasticWriter implements AutoCloseable {
     } catch (ArithmeticException e) {
       throw new IllegalArgumentException("snowflakeAckTimeout is too large", e);
     }
-    IngestClientPool.Lease lease = pool.acquire(spec);
+    IngestClientPool.Lease lease = null;
     try {
-      return new ElasticWriter(lease, spec, maxInFlight, ackTimeout, nanoTime);
-    } catch (RuntimeException e) {
-      lease.close();
+      lease = pool.acquire(spec, metrics);
+      return new ElasticWriter(lease, spec, maxInFlight, ackTimeout, nanoTime, metrics);
+    } catch (RuntimeException | Error e) {
+      metrics.lifecycleFailed();
+      if (lease != null) {
+        lease.close();
+      }
       throw e;
     }
   }
@@ -93,8 +110,9 @@ public final class ElasticWriter implements AutoCloseable {
     }
     try {
       // Never time out or cancel an SDK future, or replace shared channel callbacks.
-      channel.appendRowWithWait(row, null)
-          .whenComplete((ignored, error) -> completed(append, error, "acknowledge"));
+      java.util.concurrent.CompletableFuture<Void> acknowledgement = channel.appendRowWithWait(row, null);
+      metrics.submitted();
+      acknowledgement.whenComplete((ignored, error) -> completed(append, error, "acknowledge"));
     } catch (RuntimeException e) {
       completed(append, e, "append");
     } catch (Error e) {
@@ -114,10 +132,14 @@ public final class ElasticWriter implements AutoCloseable {
       channel.initiateFlush();
     } catch (RuntimeException e) {
       synchronized (monitor) {
+        metrics.lifecycleFailed();
         recordFailure(e, "initiateFlush");
         monitor.notifyAll();
         checkHealthy();
       }
+    } catch (Error e) {
+      metrics.lifecycleFailed();
+      throw e;
     }
     synchronized (monitor) {
       await(pending::isEmpty);
@@ -152,6 +174,7 @@ public final class ElasticWriter implements AutoCloseable {
 
   private void expireOldest(long now) {
     if (!closed && firstFailure == null && !pending.isEmpty() && remainingNanos(now) <= 0) {
+      metrics.lifecycleFailed();
       firstFailure = IngestDiagnostics.failure("Snowflake acknowledgement timed out after " + ackTimeout
           + " from append submission on " + diagnostics + ": " + pending.size()
           + " of this writer's appends outstanding (bound " + maxInFlight
@@ -164,9 +187,18 @@ public final class ElasticWriter implements AutoCloseable {
 
   private void completed(PendingAppend append, Throwable error, String operation) {
     synchronized (monitor) {
+      if (append.completed) {
+        return;
+      }
+      append.completed = true;
       // A late acknowledgement must not erase a missed deadline, even before the timer runs.
       expireOldest(nanoTime.getAsLong());
       if (error != null) {
+        if (error instanceof Error) {
+          metrics.lifecycleFailed();
+        } else {
+          metrics.recordFailed();
+        }
         recordFailure(error, operation);
       }
       pending.remove(append);

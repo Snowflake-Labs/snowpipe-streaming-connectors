@@ -11,13 +11,19 @@ public final class SourceAlignedWriter implements AutoCloseable {
   private final IngestClientPool pool;
   private final ClientSpec spec;
   private final String appId;
+  private final IngestMetrics metrics;
   private final Map<String, ChannelWriter> channels = new LinkedHashMap<>();
   private boolean closed;
 
   public SourceAlignedWriter(IngestClientPool pool, ClientSpec spec, String appId) {
+    this(pool, spec, appId, new IngestMetrics());
+  }
+
+  public SourceAlignedWriter(IngestClientPool pool, ClientSpec spec, String appId, IngestMetrics metrics) {
     this.pool = pool;
     this.spec = spec;
     this.appId = appId;
+    this.metrics = metrics;
   }
 
   public boolean append(Map<String, Object> row, String partitionKey, String token) throws IOException {
@@ -26,7 +32,14 @@ public final class SourceAlignedWriter implements AutoCloseable {
     }
     ChannelWriter channel = channels.get(partitionKey);
     if (channel == null) {
-      channel = ChannelWriter.openSourceAligned(pool, spec, channelName(appId, partitionKey));
+      String name;
+      try {
+        name = channelName(appId, partitionKey);
+      } catch (RuntimeException e) {
+        metrics.recordFailed();
+        throw e;
+      }
+      channel = ChannelWriter.openSourceAligned(pool, spec, name, metrics);
       channels.put(partitionKey, channel);
     }
     return channel.appendSourceRow(row, token);

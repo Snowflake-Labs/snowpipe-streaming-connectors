@@ -5,6 +5,7 @@ import com.snowflake.labs.streaming.core.ClientSpec;
 import com.snowflake.labs.streaming.core.ElasticWriter;
 import com.snowflake.labs.streaming.core.IngestClientPool;
 import com.snowflake.labs.streaming.core.IngestDiagnostics;
+import com.snowflake.labs.streaming.core.IngestMetrics;
 import com.snowflake.labs.streaming.core.SourceAlignedWriter;
 import com.snowflake.labs.streaming.flink.context.DefaultSnowflakeSinkContext;
 import com.snowflake.labs.streaming.flink.context.SnowflakeSinkContext;
@@ -44,6 +45,10 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
   private final SourcePositionExtractor<IN> sourcePositionExtractor;
   private final Counter numRecordsSend;
   private final Counter numRecordsSendErrors;
+  private final Counter numIngestLifecycleFailures;
+  private final Counter numIngestStatusReadErrors;
+  private final Counter numIngestCleanupErrors;
+  private final IngestMetrics metrics = new IngestMetrics();
 
   SnowflakeSinkWriter(
       WriterInitContext initContext,
@@ -65,32 +70,47 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
     this.sinkContext = new DefaultSnowflakeSinkContext(initContext, appId, deliveryGuarantee);
     this.numRecordsSend = initContext.metricGroup().getNumRecordsSendCounter();
     this.numRecordsSendErrors = initContext.metricGroup().getNumRecordsSendErrorsCounter();
+    this.numIngestLifecycleFailures = initContext.metricGroup().counter("numIngestLifecycleFailures");
+    this.numIngestStatusReadErrors = initContext.metricGroup().counter("numIngestStatusReadErrors");
+    this.numIngestCleanupErrors = initContext.metricGroup().counter("numIngestCleanupErrors");
     String channelName = channelName(appId, initContext.getTaskInfo().getIndexOfThisSubtask());
     this.diagnostics = IngestDiagnostics.context(clientSpec,
         sourcePositionExtractor != null ? "source-aligned" : statefulChannels ? "stateful" : "elastic",
         sourcePositionExtractor != null ? "source-partition" : statefulChannels ? channelName : "ELASTIC")
-        + " guarantee=" + deliveryGuarantee.name();
+        + " guarantee=" + deliveryGuarantee.name()
+        + " subtask=" + initContext.getTaskInfo().getIndexOfThisSubtask()
+        + " attempt=" + initContext.getTaskInfo().getAttemptNumber();
 
     long startNanos = System.nanoTime();
     try {
       serializationSchema.open(initContext.asSerializationSchemaInitializationContext(), sinkContext);
+    } catch (InterruptedException e) {
+      reportInterruption("serializerOpen");
+      throw new FlinkRuntimeException("Failed to open the serialization schema: " + diagnostics, e);
     } catch (Exception e) {
+      metrics.lifecycleFailed();
       reportFailure("serializerOpen", e, startNanos);
       throw new FlinkRuntimeException("Failed to open the serialization schema: " + diagnostics, e);
     } catch (Error e) {
+      metrics.lifecycleFailed();
       reportFailure("serializerOpen", e, startNanos);
       throw e;
+    } finally {
+      publishMetrics();
     }
 
     try {
       this.sourceAligned = sourcePositionExtractor == null ? null
-          : new SourceAlignedWriter(pool, clientSpec, appId);
+          : new SourceAlignedWriter(pool, clientSpec, appId, metrics);
       this.channel = statefulChannels && sourceAligned == null
-          ? ChannelWriter.open(pool, clientSpec, channelName) : null;
-      this.elastic = statefulChannels ? null : ElasticWriter.open(pool, clientSpec, snowflakeAckTimeout);
+          ? ChannelWriter.open(pool, clientSpec, channelName, metrics) : null;
+      this.elastic = statefulChannels ? null : ElasticWriter.open(pool, clientSpec, snowflakeAckTimeout, metrics);
     } catch (IOException | RuntimeException | Error e) {
+      metrics.lifecycleFailed();
       reportFailure("open", e, startNanos);
       throw e;
+    } finally {
+      publishMetrics();
     }
   }
 
@@ -104,9 +124,16 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
     Map<String, Object> row;
     try {
       row = serializationSchema.serialize(element, sinkContext);
-    } catch (RuntimeException | Error e) {
+    } catch (RuntimeException e) {
+      metrics.recordFailed();
       reportFailure("serialize", e, startNanos);
       throw e;
+    } catch (Error e) {
+      metrics.lifecycleFailed();
+      reportFailure("serialize", e, startNanos);
+      throw e;
+    } finally {
+      publishMetrics();
     }
     if (row == null) {
       return;
@@ -115,8 +142,15 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
     try {
       if (sourceAligned != null) {
         operation = "extractPosition";
-        SourcePosition position = sourcePositionExtractor.extract(element);
+        SourcePosition position;
+        try {
+          position = sourcePositionExtractor.extract(element);
+        } catch (RuntimeException e) {
+          metrics.recordFailed();
+          throw e;
+        }
         if (position == null) {
+          metrics.recordFailed();
           throw new IOException("SourcePositionExtractor returned null");
         }
         operation = "append";
@@ -130,17 +164,21 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
         channel.append(row);
       }
     } catch (IOException e) {
-      numRecordsSendErrors.inc();
       reportFailure(operation, e, startNanos);
       throw e;
     } catch (InterruptedException e) {
       reportInterruption(operation);
       throw e;
-    } catch (RuntimeException | Error e) {
+    } catch (RuntimeException e) {
       reportFailure(operation, e, startNanos);
       throw e;
+    } catch (Error e) {
+      metrics.lifecycleFailed();
+      reportFailure(operation, e, startNanos);
+      throw e;
+    } finally {
+      publishMetrics();
     }
-    numRecordsSend.inc();
   }
 
   /**
@@ -168,6 +206,8 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
     } catch (IOException | RuntimeException | Error e) {
       reportFailure(operation, e, startNanos);
       throw e;
+    } finally {
+      publishMetrics();
     }
   }
 
@@ -183,19 +223,26 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
       if (remaining % 1_000_000 != 0) {
         delayMillis++;
       }
-      ackTimer = processingTimeService.registerTimer(
-          processingTimeService.getCurrentProcessingTime() + delayMillis, timestamp -> {
-            ackTimer = null;
-            if (!closed) {
-              long startNanos = System.nanoTime();
-              try {
-                scheduleAckDeadline(); // Checks failure even when there are no new input records.
-              } catch (IOException | RuntimeException | Error e) {
-                reportFailure("ackTimer", e, startNanos);
-                throw e;
+      try {
+        ackTimer = processingTimeService.registerTimer(
+            processingTimeService.getCurrentProcessingTime() + delayMillis, timestamp -> {
+              ackTimer = null;
+              if (!closed) {
+                long startNanos = System.nanoTime();
+                try {
+                  scheduleAckDeadline(); // Checks failure even when there are no new input records.
+                } catch (IOException | RuntimeException | Error e) {
+                  reportFailure("ackTimer", e, startNanos);
+                  throw e;
+                } finally {
+                  publishMetrics();
+                }
               }
-            }
-          });
+            });
+      } catch (RuntimeException | Error e) {
+        metrics.lifecycleFailed();
+        throw e;
+      }
     }
   }
 
@@ -214,19 +261,47 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
     LOG.debug("operation={} {} interrupted; preserving SDK futures for cleanup", operation, diagnostics);
   }
 
+  private void publishMetrics() {
+    IngestMetrics.Snapshot snapshot = metrics.drain();
+    if (snapshot.submitted != 0) {
+      numRecordsSend.inc(snapshot.submitted);
+    }
+    // Flink aliases numRecordsOutErrors to this counter: never increment both.
+    if (snapshot.recordFailures != 0) {
+      numRecordsSendErrors.inc(snapshot.recordFailures);
+    }
+    if (snapshot.lifecycleFailures != 0) {
+      numIngestLifecycleFailures.inc(snapshot.lifecycleFailures);
+    }
+    if (snapshot.statusReadErrors != 0) {
+      numIngestStatusReadErrors.inc(snapshot.statusReadErrors);
+    }
+    if (snapshot.cleanupErrors != 0) {
+      numIngestCleanupErrors.inc(snapshot.cleanupErrors);
+    }
+  }
+
   @Override
   public void close() {
-    closed = true;
-    if (ackTimer != null) {
-      ackTimer.cancel(false);
-      ackTimer = null;
+    if (closed) {
+      return;
     }
-    if (sourceAligned != null) {
-      sourceAligned.close();
-    } else if (elastic != null) {
-      elastic.close();
-    } else {
-      channel.close();
+    closed = true;
+    try {
+      if (ackTimer != null) {
+        ackTimer.cancel(false);
+        ackTimer = null;
+      }
+      if (sourceAligned != null) {
+        sourceAligned.close();
+      } else if (elastic != null) {
+        elastic.close();
+      } else {
+        channel.close();
+      }
+    } finally {
+      metrics.close();
+      publishMetrics();
     }
   }
 

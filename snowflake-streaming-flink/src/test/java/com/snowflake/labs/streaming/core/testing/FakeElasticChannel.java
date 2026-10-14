@@ -22,6 +22,7 @@ public final class FakeElasticChannel implements SnowflakeStreamingIngestElastic
   /** When set, appends throw this error synchronously. */
   public volatile Error appendError;
   public RuntimeException flushFailure;
+  public Throwable immediateAckFailure;
   public int statusReads;
 
   FakeElasticChannel(FakeIngestClient client) {
@@ -42,7 +43,9 @@ public final class FakeElasticChannel implements SnowflakeStreamingIngestElastic
     rows.add(new HashMap<>(row));
     CompletableFuture<Void> ack = new CompletableFuture<>();
     acks.add(ack);
-    if (!holdAcks) {
+    if (immediateAckFailure != null) {
+      ack.completeExceptionally(immediateAckFailure);
+    } else if (!holdAcks) {
       acknowledge(acks.size() - 1);
     }
     return ack;
