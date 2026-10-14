@@ -546,11 +546,36 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION mvn clean verify
 
 This runs unit and Flink MiniCluster tests against in-memory SDK fakes, covering held, failed,
 per-append deadlines, idle-input failures, out-of-order elastic acknowledgements, failed commit waits,
-interruption and job cancellation, restart replay, source-position ordering, rescaling, and
-worker-side customizers. Tests also separate simulated durability from materialization/rejection
+interruption and job cancellation, restart replay, source-position ordering, channel reuse at different
+parallelism, and worker-side customizers. Tests also separate simulated durability from materialization/rejection
 and verify diagnostic safety, status uncertainty and corrected writer-attempt-local counters.
 These are deterministic connector tests, not live verification of SDK retry behavior or server
 status freshness.
+
+`DeliveryVerifierTest` checks an independent synthetic source manifest against observed event IDs,
+source positions and SHA-256 payload digests. It detects gaps, unexpected events, duplicates and
+payload corruption, including damaged results with unchanged row counts. Missing observation,
+rejection or lifecycle evidence cannot yield `PASS`. At-least-once permits duplicates; source-aligned
+exactly-once requires the [documented assumptions](#source-aligned-exactly-once). `NONE` reports
+`OBSERVED_ONLY` for complete matching observations, never a checkpoint-recovery guarantee.
+
+`DeliveryReconciliationMiniClusterTest` covers normal completion in all five mode combinations and
+one controlled failure after a completed Flink checkpoint. It records the checkpoint ID, restored
+source split and replayed events, then reconciles materialized fake rows independently of sink counters
+and tokens. Normal completion uses two sink writers; recovery uses one writer with three ordered source
+partitions. Separate scenarios distinguish durability without materialization, exact fake rejections
+and rows materialized between observation samples. The fake transitions are synchronous: there is
+no wall-clock materialization wait or destination polling. Unknown evidence remains unknown; missing
+rows at the final sample are not proof of permanent loss.
+
+Compact JSON verdicts (at most 16 KiB each) are written to
+`snowflake-streaming-flink/target/reconciliation-verdicts/`. They include scenario, build versions,
+source ranges, result counts, lifecycle evidence, deadlines and limitations, without row payloads or
+credentials. Intentional negative cases produce `FAIL` or `INCONCLUSIVE` reports while their JUnit
+tests pass by asserting those outcomes. `mvn clean` removes prior reports. This is a test-only first
+increment: live-table verification, the broader failure-timing matrix and actual savepoint
+restore/rescale remain unverified.
+
 The default command explicitly disables real-account tests. Running them requires separate approval,
 even when credentials are available. The integration test, `SnowflakeSinkIT`, streams 10,000 rows
 into a real table and runs only when these environment variables are set:

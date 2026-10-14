@@ -1,0 +1,132 @@
+package com.snowflake.labs.streaming.flink;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import org.apache.flink.api.connector.source.ReaderOutput;
+import org.apache.flink.api.connector.source.SourceReader;
+import org.apache.flink.api.connector.source.SourceReaderContext;
+import org.apache.flink.api.connector.source.lib.NumberSequenceSource;
+import org.apache.flink.api.connector.source.lib.util.IteratorSourceReader;
+import org.apache.flink.core.io.InputStatus;
+import org.apache.flink.util.NumberSequenceIterator;
+
+/** Sequence source with two mailbox-friendly gates; Flink still snapshots its real split state. */
+final class CheckpointGatedSource extends NumberSequenceSource {
+  static final long CHECKPOINT_NEXT = 60;
+  static final long FAILURE_NEXT = 90;
+  static final int RECORDS = 120;
+
+  // Like FakeSnowflake, coordination survives attempts in this single-JVM test only.
+  static CompletableFuture<Void> atCheckpoint;
+  static CompletableFuture<Void> continueAfterCheckpoint;
+  static CompletableFuture<Void> atFailure;
+  static CompletableFuture<Void> injectFailure;
+  static CompletableFuture<Long> completedCheckpoint;
+  static final AtomicInteger ATTEMPTS = new AtomicInteger();
+  static final AtomicInteger REPLAYED = new AtomicInteger();
+  static final AtomicInteger FAILURES = new AtomicInteger();
+  static final AtomicLong RESTORED_NEXT = new AtomicLong(-1);
+  static final Map<Long, Long> SNAPSHOTS = new ConcurrentHashMap<>();
+  static final Set<Long> SEEN = ConcurrentHashMap.newKeySet();
+
+  static void reset() {
+    atCheckpoint = new CompletableFuture<>();
+    continueAfterCheckpoint = new CompletableFuture<>();
+    atFailure = new CompletableFuture<>();
+    injectFailure = new CompletableFuture<>();
+    completedCheckpoint = new CompletableFuture<>();
+    ATTEMPTS.set(0);
+    REPLAYED.set(0);
+    FAILURES.set(0);
+    RESTORED_NEXT.set(-1);
+    SNAPSHOTS.clear();
+    SEEN.clear();
+  }
+
+  CheckpointGatedSource() {
+    super(0, RECORDS - 1);
+  }
+
+  @Override
+  public SourceReader<Long, NumberSequenceSplit> createReader(SourceReaderContext context) {
+    return new GatedReader(context, ATTEMPTS.getAndIncrement());
+  }
+
+  private static final class GatedReader
+      extends IteratorSourceReader<Long, NumberSequenceIterator, NumberSequenceSplit> {
+    private final int attempt;
+    private long next;
+
+    GatedReader(SourceReaderContext context, int attempt) {
+      super(context);
+      this.attempt = attempt;
+    }
+
+    @Override
+    protected Long convert(Long value) {
+      if (!SEEN.add(value)) {
+        REPLAYED.incrementAndGet();
+      }
+      next = value + 1;
+      return value;
+    }
+
+    private CompletableFuture<Void> gate() {
+      if (attempt == 0 && next == CHECKPOINT_NEXT) {
+        atCheckpoint.complete(null);
+        return continueAfterCheckpoint;
+      }
+      if (attempt == 0 && next == FAILURE_NEXT) {
+        atFailure.complete(null);
+        return injectFailure;
+      }
+      return null;
+    }
+
+    @Override
+    public InputStatus pollNext(ReaderOutput<Long> output) {
+      CompletableFuture<Void> gate = gate();
+      if (gate != null && !gate.isDone()) {
+        return InputStatus.NOTHING_AVAILABLE;
+      }
+      if (attempt == 0 && next == FAILURE_NEXT) {
+        FAILURES.incrementAndGet();
+        throw new IllegalStateException("injected failure after completed checkpoint");
+      }
+      return super.pollNext(output);
+    }
+
+    @Override
+    public CompletableFuture<Void> isAvailable() {
+      CompletableFuture<Void> gate = gate();
+      return gate == null ? super.isAvailable() : gate;
+    }
+
+    @Override
+    public List<NumberSequenceSplit> snapshotState(long checkpointId) {
+      List<NumberSequenceSplit> splits = super.snapshotState(checkpointId);
+      if (splits.size() == 1) {
+        SNAPSHOTS.put(checkpointId, splits.get(0).from());
+      }
+      return splits;
+    }
+
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+      completedCheckpoint.complete(checkpointId);
+    }
+
+    @Override
+    public void addSplits(List<NumberSequenceSplit> splits) {
+      if (attempt > 0 && splits.size() == 1) {
+        RESTORED_NEXT.set(splits.get(0).from());
+      }
+      super.addSplits(splits);
+    }
+  }
+}

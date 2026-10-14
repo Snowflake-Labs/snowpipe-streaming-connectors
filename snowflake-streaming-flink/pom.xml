@@ -71,6 +71,18 @@
   </dependencies>
 
   <build>
+    <testResources>
+      <testResource>
+        <directory>src/test/resources</directory>
+        <filtering>false</filtering>
+        <excludes><exclude>reconciliation-build.properties</exclude></excludes>
+      </testResource>
+      <testResource>
+        <directory>src/test/resources</directory>
+        <filtering>true</filtering>
+        <includes><include>reconciliation-build.properties</include></includes>
+      </testResource>
+    </testResources>
     <plugins>
       <plugin>
         <!-- Runs *IT tests (real Snowflake) on `mvn verify`; they skip without credentials. -->
