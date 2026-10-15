@@ -140,6 +140,15 @@ lag when the mailbox is blocked. No SDK observer, polling loop or channel-wide c
 is introduced. Terminal reconciliation is mandatory before a local pass; missing evidence yields an
 explicit incomplete/inconclusive artifact. A local pass always says **NOT_SERVICE_CAPACITY**.
 
+`plannedPhases` is immutable scheduled demand: warm-up `[0,5s)` has 50 default events and measurement
+`[5s,35s)` has 300. This denominator never comes from sampled counters. `measurement` and
+`sourceMeasurement` instead describe **sampled-window flow**, with observed start/end times, newly due
+events, emissions and opening/closing scheduling backlog. Cumulative due includes events scheduled
+at or before a sample. At exactly 5s, event 50 is due but may not yet be emitted: due=51, emitted=50.
+The later difference is 299 newly due and 300 emitted, balancing `opening backlog 1 + newly due 299
+- emitted 300 = closing backlog 0`. It is not a 299-event planned measurement phase. Worker append
+samples are asynchronous and can have different flow counts; no count is forced to the planned total.
+
 ## Bounds and cleanup
 
 Per trial: build 300s; workload 360s; startup 30s; checkpoint and final drain waits 120s; JVM cancel

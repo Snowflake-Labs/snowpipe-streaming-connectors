@@ -68,6 +68,15 @@ final class CapacityConfig implements Serializable {
   long durationNanos() { return (warmupSeconds + measurementSeconds) * 1_000_000_000L; }
   long intervalNanos() { return 1_000_000_000L / (rate * (profile.equals("burst") ? 2 : 1)); }
 
+  Map<String, Object> plannedPhases() {
+    return Map.of("scope", "IMMUTABLE_SCHEDULED_DEMAND_HALF_OPEN_PHASES",
+        "warmup", Map.of("startInclusiveNanos", 0L, "endExclusiveNanos", warmupSeconds * 1_000_000_000L,
+            "events", rate * warmupSeconds, "durationSeconds", warmupSeconds),
+        "measurement", Map.of("startInclusiveNanos", warmupSeconds * 1_000_000_000L,
+            "endExclusiveNanos", durationNanos(), "events", rate * measurementSeconds,
+            "durationSeconds", measurementSeconds, "meanScheduledRowsPerSecond", rate));
+  }
+
   long scheduled(long index) {
     return profile.equals("burst")
         ? index / rate * 1_000_000_000L + index % rate * 1_000_000_000L / (2L * rate)

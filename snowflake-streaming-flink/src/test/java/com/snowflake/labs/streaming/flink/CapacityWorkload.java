@@ -74,6 +74,7 @@ public final class CapacityWorkload {
     report.put("profile", config.profile);
     report.put("skew", config.skew);
     report.put("plannedEvents", config.events());
+    report.put("plannedPhases", config.plannedPhases());
     report.put("offeredRateRowsPerSecond", config.rate);
     report.put("payloadUtf8Bytes", config.payloadBytes);
     long serializedRowBytes = 0;
@@ -96,7 +97,7 @@ public final class CapacityWorkload {
         "serverBacklog", "nativeClientCount", "nativeChannelCount", "visibleThroughput",
         "containerMemoryUsage", "processRestartRecovery"));
     report.put("measurementSemantics", Map.of(
-        "offered", "IMMUTABLE_DUE_DEMAND_NOT_GENERATOR_OUTPUT",
+        "offered", "PLANNED_PHASES_ARE_SCHEDULED_DEMAND_SAMPLED_NEWLY_DUE_IS_NOT_PHASE_TOTAL",
         "submitted", "APPEND_CALL_RETURNED_NOT_ACKNOWLEDGED",
         "fakeDurableRows", "TEST_STORE_DURABILITY_NOT_NATIVE_SDK_ACK_TIMING",
         "fakeMaterializedRows", "TEST_STORE_MATERIALIZATION_NOT_QUERY_VISIBLE",
@@ -308,15 +309,31 @@ public final class CapacityWorkload {
     Map<String, Object> last = samples.stream().filter(sample -> "offering-end".equals(sample.get("phase")))
         .findFirst().orElse(null);
     Map<String, Object> result = new LinkedHashMap<>();
+    result.put("scope", "SAMPLED_WINDOW_FLOW_NOT_PLANNED_PHASE_DEMAND");
+    result.put("startSampleElapsedNanos", first == null ? null : first.get("elapsedNanos"));
+    result.put("endSampleElapsedNanos", last == null ? null : last.get("elapsedNanos"));
     result.put("completeBoundaries", first != null && last != null);
-    for (String field : List.of("elapsedNanos", "offeredDue", "emitted", "submitted", "processCpuNanos",
+    for (String field : List.of("elapsedNanos", "emitted", "submitted", "processCpuNanos",
         "fakeDurableRows", "fakeMaterializedRows")) {
       Object start = first == null ? null : first.get(field);
       Object end = last == null ? null : last.get(field);
       result.put(field + "Delta", delta(start, end));
     }
+    Long newlyDue = delta(first == null ? null : first.get("offeredDue"), last == null ? null : last.get("offeredDue"));
+    Long openingBacklog = schedulingBacklog(first);
+    Long closingBacklog = schedulingBacklog(last);
+    result.put("newlyDueEvents", newlyDue);
+    result.put("openingSchedulingBacklogEvents", openingBacklog);
+    result.put("closingSchedulingBacklogEvents", closingBacklog);
+    result.put("dueCountConvention", "CUMULATIVE_SCHEDULED_AT_OR_BEFORE_SAMPLE_NEWLY_DUE_EXCLUDES_START_SAMPLE");
+    Object emissions = result.get("emittedDelta");
+    result.put("sourceFlowBalanceValid", newlyDue == null || openingBacklog == null || closingBacklog == null
+        || !(emissions instanceof Number) ? null
+        : openingBacklog + newlyDue - ((Number) emissions).longValue() == closingBacklog);
     Number elapsed = (Number) result.get("elapsedNanosDelta");
-    for (String field : List.of("offeredDue", "emitted", "submitted", "fakeDurableRows", "fakeMaterializedRows")) {
+    result.put("newlyDueRowsPerSecond", elapsed != null && elapsed.longValue() > 0 && newlyDue != null
+        ? newlyDue.doubleValue() * 1_000_000_000 / elapsed.doubleValue() : null);
+    for (String field : List.of("emitted", "submitted", "fakeDurableRows", "fakeMaterializedRows")) {
       Number delta = (Number) result.get(field + "Delta");
       result.put(field + "RowsPerSecond", elapsed != null && elapsed.longValue() > 0 && delta != null
           ? delta.doubleValue() * 1_000_000_000 / elapsed.doubleValue() : null);
@@ -339,6 +356,10 @@ public final class CapacityWorkload {
     }
     result.put("taskBackpressureMillisDeltas", pressure.isEmpty() ? null : pressure);
     return result;
+  }
+
+  private static Long schedulingBacklog(Map<String, Object> sample) {
+    return sample == null ? null : delta(sample.get("emitted"), sample.get("offeredDue"));
   }
 
   private static Long delta(Object start, Object end) {

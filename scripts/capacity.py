@@ -67,6 +67,9 @@ def validate(args):
             "rateRowsPerSecond": args.rate, "payloadUtf8Bytes": args.payload_bytes,
             "warmupSeconds": args.warmup, "measurementSeconds": args.duration,
             "seed": args.seed, "plannedEvents": events, "payloadBytesTotal": events * args.payload_bytes,
+            "plannedPhaseDemand": {"warmupEvents": args.rate * args.warmup,
+                                   "measurementEvents": args.rate * args.duration,
+                                   "scope": "SCHEDULED_TIME_HALF_OPEN_PHASES_NOT_SAMPLED_FLOW"},
             "pacing": {"schedule": ("start + floor(index * 1e9 / rate)" if args.profile == "steady" else
                                    "start + floor(index/rate)*1e9 + floor((index%rate)*1e9/(2*rate))"),
                        "maximumLatenessNanos": interval,
