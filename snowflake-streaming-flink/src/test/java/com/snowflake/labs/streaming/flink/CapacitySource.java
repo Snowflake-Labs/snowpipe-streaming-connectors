@@ -1,0 +1,167 @@
+package com.snowflake.labs.streaming.flink;
+
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import org.apache.flink.api.connector.source.ReaderOutput;
+import org.apache.flink.api.connector.source.SourceReader;
+import org.apache.flink.api.connector.source.SourceReaderContext;
+import org.apache.flink.api.connector.source.lib.NumberSequenceSource;
+import org.apache.flink.api.connector.source.lib.util.IteratorSourceReader;
+import org.apache.flink.core.io.InputStatus;
+import org.apache.flink.util.NumberSequenceIterator;
+
+/** Paces source availability without sleeping in the mailbox or adding SDK status reads. */
+final class CapacitySource extends NumberSequenceSource {
+  static CompletableFuture<Long> started;
+  static CompletableFuture<Void> finished;
+  static volatile long emitted;
+  static volatile long startNanos;
+  static volatile long maxEmissionLatenessNanos;
+  static volatile long collectNanos;
+  static final java.util.Map<Long, Long> CHECKPOINT_OFFSETS = new java.util.concurrent.ConcurrentHashMap<>();
+  static final java.util.Map<Long, Long> CHECKPOINT_TIMES = new java.util.concurrent.ConcurrentHashMap<>();
+  static final java.util.Map<Long, Long> CHECKPOINT_COMPLETED_TIMES = new java.util.concurrent.ConcurrentHashMap<>();
+  static final java.util.Map<Long, CompletableFuture<Void>> COMPLETIONS = new java.util.concurrent.ConcurrentHashMap<>();
+  private final CapacityConfig config;
+
+  static void reset() {
+    started = new CompletableFuture<>();
+    finished = new CompletableFuture<>();
+    emitted = 0;
+    startNanos = 0;
+    maxEmissionLatenessNanos = 0;
+    collectNanos = 0;
+    CHECKPOINT_OFFSETS.clear();
+    CHECKPOINT_TIMES.clear();
+    CHECKPOINT_COMPLETED_TIMES.clear();
+    COMPLETIONS.clear();
+  }
+
+  CapacitySource(CapacityConfig config) {
+    super(0, config.events() - 1);
+    this.config = config;
+  }
+
+  static CompletableFuture<Void> completion(long id) {
+    return COMPLETIONS.computeIfAbsent(id, ignored -> new CompletableFuture<>());
+  }
+
+  static long due(CapacityConfig config, long elapsed) {
+    return new CapacityPacer(config).due(elapsed);
+  }
+
+  @Override
+  public SourceReader<Long, NumberSequenceSplit> createReader(SourceReaderContext context) {
+    return new Reader(context, config);
+  }
+
+  private static final class Reader extends IteratorSourceReader<Long, NumberSequenceIterator, NumberSequenceSplit> {
+    private final CapacityConfig config;
+    private final CapacityPacer pacer;
+    private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(runnable -> {
+      Thread thread = new Thread(runnable, "capacity-source-pacing");
+      thread.setDaemon(true);
+      return thread;
+    });
+    private CompletableFuture<Void> ready;
+    private long nextIndex;
+    private boolean measured;
+    private boolean ended;
+
+    Reader(SourceReaderContext context, CapacityConfig config) {
+      super(context);
+      this.config = config;
+      this.pacer = new CapacityPacer(config);
+    }
+
+    @Override
+    public void addSplits(List<NumberSequenceSplit> splits) {
+      super.addSplits(splits);
+      if (startNanos == 0) {
+        startNanos = System.nanoTime();
+        CapacityMetrics.capture("offering-start", 0, 0, 0);
+        started.complete(startNanos);
+      }
+    }
+
+    @Override
+    protected Long convert(Long index) {
+      nextIndex = index + 1;
+      return index;
+    }
+
+    @Override
+    public InputStatus pollNext(ReaderOutput<Long> output) {
+      if (startNanos == 0) { return super.pollNext(output); }
+      long now = System.nanoTime();
+      long elapsed = now - startNanos;
+      if (!measured && elapsed >= config.warmupSeconds * 1_000_000_000L) {
+        measured = true;
+        CapacityMetrics.capture("measurement-start", elapsed, due(config, elapsed), emitted);
+      }
+      if (pacer.ended(elapsed)) {
+        if (!ended) {
+          ended = true;
+          CapacityMetrics.capture("offering-end", elapsed, config.events(), emitted);
+          finished.complete(null);
+        }
+        return InputStatus.END_OF_INPUT;
+      }
+      long delay = pacer.delay(elapsed, emitted);
+      if (delay > 0) {
+        long deadline = now + delay;
+        if (!measured) { deadline = Math.min(deadline, startNanos + config.warmupSeconds * 1_000_000_000L); }
+        ready = new CompletableFuture<>();
+        CompletableFuture<Void> signal = ready;
+        timer.schedule(() -> signal.complete(null), Math.max(1, deadline - now), TimeUnit.NANOSECONDS);
+        return InputStatus.NOTHING_AVAILABLE;
+      }
+      InputStatus status = super.pollNext(output);
+      if (nextIndex > emitted) {
+        collectNanos += System.nanoTime() - now;
+        maxEmissionLatenessNanos = Math.max(maxEmissionLatenessNanos,
+            elapsed - emitted * config.intervalNanos());
+        emitted = nextIndex;
+        pacer.emittedAt(elapsed);
+      }
+      return status == InputStatus.END_OF_INPUT ? InputStatus.MORE_AVAILABLE : status;
+    }
+
+    @Override
+    public CompletableFuture<Void> isAvailable() {
+      return ready != null && !ready.isDone() ? ready : super.isAvailable();
+    }
+
+    @Override
+    public List<NumberSequenceSplit> snapshotState(long id) {
+      List<NumberSequenceSplit> splits = super.snapshotState(id);
+      if (id >= 0) {
+        CHECKPOINT_OFFSETS.put(id, splits.isEmpty() ? (long) config.events() : splits.get(0).from());
+        CHECKPOINT_TIMES.put(id, System.nanoTime());
+      }
+      return splits;
+    }
+
+    @Override
+    public void notifyCheckpointComplete(long id) {
+      CHECKPOINT_COMPLETED_TIMES.put(id, System.nanoTime());
+      CapacityMetrics.capture("checkpoint-complete-" + id, System.nanoTime() - startNanos,
+          due(config, System.nanoTime() - startNanos), emitted);
+      completion(id).complete(null);
+    }
+
+    @Override
+    public void notifyCheckpointAborted(long id) {
+      completion(id).completeExceptionally(new IllegalStateException("Checkpoint aborted"));
+    }
+
+    @Override
+    public void close() throws Exception {
+      timer.shutdownNow();
+      super.close();
+    }
+  }
+}

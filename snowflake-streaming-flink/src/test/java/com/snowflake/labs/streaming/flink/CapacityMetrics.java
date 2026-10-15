@@ -1,0 +1,115 @@
+package com.snowflake.labs.streaming.flink;
+
+import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryUsage;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import org.apache.flink.metrics.Counter;
+import org.apache.flink.metrics.Gauge;
+import org.apache.flink.metrics.Metric;
+import org.apache.flink.metrics.MetricConfig;
+import org.apache.flink.metrics.MetricGroup;
+import org.apache.flink.metrics.reporter.MetricReporter;
+import org.apache.flink.metrics.reporter.MetricReporterFactory;
+
+/** Event-boundary local measurements. No scheduled reporter, endpoint or SDK observer. */
+public final class CapacityMetrics implements MetricReporter {
+  private static final Map<String, Metric> ACTIVE = new LinkedHashMap<>();
+  private static final Map<String, Object> FINAL = new LinkedHashMap<>();
+  private static final List<Map<String, Object>> SAMPLES = new ArrayList<>();
+
+  public static final class Factory implements MetricReporterFactory {
+    @Override
+    public MetricReporter createMetricReporter(Properties properties) { return new CapacityMetrics(); }
+  }
+
+  static synchronized void reset() {
+    ACTIVE.clear();
+    FINAL.clear();
+    SAMPLES.clear();
+  }
+
+  private static boolean selected(String name) {
+    return List.of("numRecordsSend", "numRecordsSendErrors", "numIngestLifecycleFailures",
+        "accumulateBackPressuredTimeMs").contains(name);
+  }
+
+  private static Object value(Metric metric) {
+    if (metric instanceof Counter) {
+      return ((Counter) metric).getCount();
+    }
+    if (metric instanceof Gauge) {
+      Object value = ((Gauge<?>) metric).getValue();
+      return value instanceof Number ? value : null;
+    }
+    return null;
+  }
+
+  @Override
+  public void notifyOfAddedMetric(Metric metric, String name, MetricGroup group) {
+    if (selected(name)) {
+      synchronized (CapacityMetrics.class) {
+        ACTIVE.put(group.getMetricIdentifier(name), metric);
+      }
+    }
+  }
+
+  @Override
+  public void notifyOfRemovedMetric(Metric metric, String name, MetricGroup group) {
+    if (selected(name)) {
+      synchronized (CapacityMetrics.class) {
+        String id = group.getMetricIdentifier(name);
+        FINAL.put(id, value(metric));
+        ACTIVE.remove(id);
+      }
+    }
+  }
+
+  @Override
+  public void open(MetricConfig config) {}
+  @Override
+  public void close() {}
+
+  static synchronized Map<String, Object> capture(String phase, long elapsedNanos, long due, long emitted) {
+    if (SAMPLES.size() >= 128) {
+      throw new IllegalStateException("Measurement event bound exceeded");
+    }
+    Map<String, Object> sample = new LinkedHashMap<>();
+    sample.put("phase", phase);
+    sample.put("elapsedNanos", elapsedNanos);
+    sample.put("offeredDue", due);
+    sample.put("emitted", emitted);
+    sample.put("sourceSchedulingDeficit", Math.max(0, due - emitted));
+    Map<String, Object> metrics = new LinkedHashMap<>(FINAL);
+    ACTIVE.forEach((id, metric) -> metrics.put(id, value(metric)));
+    sample.put("flinkMetrics", metrics);
+    List<Object> submitted = new ArrayList<>();
+    metrics.forEach((id, count) -> { if (id.endsWith(".numRecordsSend")) { submitted.add(count); } });
+    // One writer only; ambiguous scope must not be silently summed.
+    sample.put("submitted", submitted.size() == 1 ? submitted.get(0) : null);
+    MemoryUsage heap = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
+    sample.put("heapUsedBytes", heap.getUsed());
+    sample.put("heapCommittedBytes", heap.getCommitted());
+    sample.put("heapMaxBytes", heap.getMax() < 0 ? null : heap.getMax());
+    List<Map<String, Object>> collectors = new ArrayList<>();
+    ManagementFactory.getGarbageCollectorMXBeans().forEach(gc -> {
+      Map<String, Object> collector = new LinkedHashMap<>();
+      collector.put("name", gc.getName());
+      collector.put("count", gc.getCollectionCount() < 0 ? null : gc.getCollectionCount());
+      collector.put("timeMillis", gc.getCollectionTime() < 0 ? null : gc.getCollectionTime());
+      collectors.add(collector);
+    });
+    sample.put("gc", collectors);
+    java.lang.management.OperatingSystemMXBean os = ManagementFactory.getOperatingSystemMXBean();
+    long cpu = os instanceof com.sun.management.OperatingSystemMXBean
+        ? ((com.sun.management.OperatingSystemMXBean) os).getProcessCpuTime() : -1;
+    sample.put("processCpuNanos", cpu < 0 ? null : cpu);
+    SAMPLES.add(sample);
+    return sample;
+  }
+
+  static synchronized List<Map<String, Object>> samples() { return new ArrayList<>(SAMPLES); }
+}

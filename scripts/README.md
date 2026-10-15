@@ -1,5 +1,7 @@
 # Real-service reconciliation IT
 
+For the separate offline one-writer workload, see [Local capacity harness](capacity.md).
+
 Run two small, synthetic Flink jobs against one newly created table: normal completion and one
 completed-checkpoint restart. Default elastic `AT_LEAST_ONCE` only. This is not the broad live suite.
 

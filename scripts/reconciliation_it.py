@@ -250,13 +250,17 @@ def child_environment(config, key, manifest, directory, scenario, phase):
 def maven(env, timeout):
     command = ["mvn", "-q", "-f", str(ROOT / "pom.xml"), "clean", "verify", "-Dtest=NONE",
                "-Dsurefire.failIfNoSpecifiedTests=false", "-Dit.test=SnowflakeSinkReconciliationIT"]
+    run_process(command, env, timeout)
+
+
+def run_process(command, env, timeout):
     # Do not capture unbounded logs or serialize credentials into command arguments.
     process = None
     try:
         with defer_termination():
             process = subprocess.Popen(command, env=env, start_new_session=True)
         if process.wait(timeout=timeout) != 0:
-            raise RuntimeError("Selected reconciliation IT failed; inspect local Maven reports")
+            raise RuntimeError("Selected child process failed; inspect its local reports")
     finally:
         if process is not None:
             with protect_cleanup():
