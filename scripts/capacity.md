@@ -61,9 +61,7 @@ Separate scenarios (append `--image sha256:<id>` to `local`):
 ```bash
 # Fixed resources; change only offered load.
 python3 scripts/capacity.py plan --scenario capacity --points 5 10 20 --repeats 3
-# Fixed writer density and load; scale TaskManagers, writers and aggregate CPU/memory/heap.
-python3 scripts/capacity.py plan --scenario workers --points 1 2 --partitions 4 --repeats 3
-# Real separate worker processes; per-worker limits stay fixed.
+# Fixed writer density and load; real separate worker processes and fixed per-worker limits.
 python3 scripts/capacity.py plan --backend isolated --scenario workers --points 1 2 --partitions 4 --repeats 3
 # Fixed resources; change writer density.
 python3 scripts/capacity.py plan --scenario density --points 1 2 --slots 2 --partitions 4
@@ -75,6 +73,13 @@ python3 scripts/capacity.py plan --scenario density --density-axis partitions --
 range and sample standard deviation are available only if **all requested trials** pass; a single
 trial has no standard deviation. These describe observed between-trial variation, not a confidence
 interval, throughput SLA or service capacity. Trial order is explicit and deterministic, not randomized.
+
+`--scenario workers` requires `--backend isolated`; `mini` is rejected, not reclassified as scale-out.
+Each isolated worker must produce a unique process identity linked to its container and final export.
+The worker scenario additionally requires writer-counter activity and a worker-local fake client on
+**every** worker; idle registered containers alone do not pass. Namespace-local PIDs may coincide across
+containers and are not used as globally unique identities. Missing or duplicate evidence invalidates
+the experiment. MiniCluster remains available for ordinary load and density diagnostics only.
 
 ## Absolute pacing and overload
 

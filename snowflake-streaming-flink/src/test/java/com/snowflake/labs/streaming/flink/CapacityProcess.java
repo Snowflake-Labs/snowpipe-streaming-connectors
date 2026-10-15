@@ -198,6 +198,7 @@ public final class CapacityProcess {
       throw new IllegalArgumentException("Worker requires slots, memory MiB, heap MiB, CPU and JDK 21.0.6");
     }
     Path output = directory().resolve(System.getProperty("capacity.process"));
+    String processIdentity = java.util.UUID.randomUUID().toString();
     Files.createDirectories(output);
     FakeIngestClientFactory.reset();
     CapacitySource.reset();
@@ -231,6 +232,8 @@ public final class CapacityProcess {
     try {
       runner.start();
       CapacityWorkload.write(output.resolve("process.json"), Map.of("resolvedFlinkConfiguration", config.toMap(),
+          "processIdentity", processIdentity, "worker", System.getProperty("capacity.process"),
+          "pid", ProcessHandle.current().pid(),
           "clockScope", "SYSTEM_NANOTIME_SAME_LINUX_KERNEL_ONLY", "bootId",
           Files.readString(Path.of("/proc/sys/kernel/random/boot_id")).trim()));
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(360);
@@ -263,7 +266,8 @@ public final class CapacityProcess {
       CapacityWorkload.write(output.resolve("committed-tokens.json"), tokens);
       CapacityWorkload.write(output.resolve("terminal-metrics.json"), CapacityMetrics.capture("worker-terminal", 0, 0, 0));
       CapacityWorkload.write(output.resolve("export-complete.json"), Map.of("rows", rows.size(),
-          "jdk", System.getProperty("java.runtime.version"), "pid", ProcessHandle.current().pid()));
+          "jdk", System.getProperty("java.runtime.version"), "pid", ProcessHandle.current().pid(),
+          "processIdentity", processIdentity, "worker", System.getProperty("capacity.process")));
     } finally { runner.closeAsync().get(30, TimeUnit.SECONDS); }
   }
 }

@@ -89,6 +89,8 @@ def validate(args):
             "fakePipe": "DB.PUBLIC.EVENTS-STREAMING",
             "resources": resources(args), "expectedEventCap": 10000, "exportRowCap": 30000,
             "backend": args.backend, "coordinatorResources": {"cpus": 1, "memoryMiB": 2048, "heapMiB": 1024},
+            "scenario": args.scenario,
+            "scaleOutEvidence": "ISOLATED_PROCESS_EVIDENCE_REQUIRED" if args.scenario == "workers" else "NOT_A_SCALE_OUT_CLAIM",
             "exportRowsPerPart": 400, "maximumExportParts": 75,
             "worstCaseExportBytes": export_bytes, "repeats": args.repeats,
             "versions": {"connector": "0.4.0", "flink": "2.1.3", "sdk": "1.8.1", "jdk": "21.0.6"},
@@ -256,6 +258,7 @@ def local(args, run_id=None):
             if failed:
                 status["failedContainers"] = failed
                 raise RuntimeError("Isolated process did not exit successfully; see retained container logs")
+            status["workerProcesses"] = verify_worker_processes(directory, args, verified)
             status["resources"] = {alias: peak_rss(directory / alias / "rss.txt")
                                    for alias in ["manager", *[f"worker-{worker}" for worker in range(args.workers)]]}
         elif args.host:
@@ -380,7 +383,46 @@ def remove_network(name, run_id):
     docker("network", "rm", info["Id"])
 
 
+def verify_worker_processes(directory, args, containers):
+    if len(containers) != args.workers + 1 or len({container["id"] for container in containers}) != len(containers):
+        raise ValueError("Missing or duplicate isolated container evidence")
+    identities = set()
+    metric_ids = set()
+    processes = []
+    for worker in range(args.workers):
+        alias = "worker-" + str(worker)
+        folder = directory / alias
+        process = read_json(folder / "process.json")
+        completed = read_json(folder / "export-complete.json")
+        metrics = read_json(folder / "terminal-metrics.json")
+        identity = process.get("processIdentity")
+        if (not isinstance(identity, str) or not re.fullmatch(r"[a-f0-9-]{36}", identity)
+                or identity in identities or process.get("worker") != alias
+                or completed.get("processIdentity") != identity or completed.get("worker") != alias
+                or type(process.get("pid")) is not int or process["pid"] <= 0
+                or completed.get("pid") != process["pid"] or not completed.get("jdk", "").startswith("21.0.6+")):
+            raise ValueError("Missing, duplicate or inconsistent worker process identity")
+        identities.add(identity)
+        counters = {name: value for name, value in metrics["flinkMetrics"].items() if name.endswith(".numRecordsSend")}
+        if metric_ids.intersection(counters) or any(type(value) is not int or value < 0 for value in counters.values()):
+            raise ValueError("Invalid or duplicate worker counter scope")
+        metric_ids.update(counters)
+        clients = metrics.get("fakeCreatedClients")
+        if type(clients) is not int or clients < 0:
+            raise ValueError("Missing worker-local client evidence")
+        if args.scenario == "workers" and (not counters or clients == 0 or sum(counters.values()) == 0):
+            raise ValueError("Scale-out worker has no observed writer/client work")
+        processes.append({"worker": alias, "processIdentity": identity, "namespacePid": process["pid"],
+                          "containerId": containers[worker + 1]["id"], "writerCounters": counters,
+                          "fakeCreatedClients": clients})
+    if len(metric_ids) != args.writers:
+        raise ValueError("Terminal worker counters do not cover configured writers")
+    return processes
+
+
 def experiment_points(args):
+    if args.scenario == "workers" and args.backend != "isolated":
+        raise ValueError("Worker scale-out requires --backend isolated; MiniCluster shares a JVM/client pool")
     points = args.points or [getattr(args, {"capacity": "rate", "workers": "workers", "density": args.density_axis}[args.scenario])]
     if len(points) > 6 or len(set(points)) != len(points) or args.workers < 1:
         raise ValueError("Use 1..6 distinct explicit experiment points")
@@ -392,14 +434,8 @@ def experiment_points(args):
         elif args.scenario == "workers":
             if args.writers % args.workers:
                 raise ValueError("Worker scenario requires integral writers per worker")
-            if args.backend == "mini" and any(value * point % args.workers for value in (args.cpus, args.memory_mib, args.heap_mib)):
-                raise ValueError("Non-integral resource scaling")
             trial.workers = point
             trial.writers = point * (args.writers // args.workers)
-            if args.backend == "mini":
-                trial.cpus = args.cpus * point // args.workers
-                trial.memory_mib = args.memory_mib * point // args.workers
-                trial.heap_mib = args.heap_mib * point // args.workers
         else:
             setattr(trial, args.density_axis, point)
         validate(trial)

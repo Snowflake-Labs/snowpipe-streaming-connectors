@@ -16,6 +16,7 @@ class CapacityTests(unittest.TestCase):
     def test_default_manifest_and_bounds(self):
         manifest = capacity.validate(self.arguments())
         self.assertEqual(manifest["plannedEvents"], 350)
+        self.assertEqual(manifest["plannedPhaseDemand"]["measurementEvents"], 300)
         self.assertEqual(manifest["checkpointSeconds"], [5, 10, 15, 20, 25, 30])
         self.assertLess(manifest["worstCaseExportBytes"], 1048576)
         self.assertEqual(capacity.validate(self.arguments("--rate", "100", "--warmup", "0", "--duration", "4",
@@ -54,10 +55,10 @@ class CapacityTests(unittest.TestCase):
         points = capacity.experiment_points(args)
         self.assertEqual([point.rate for point in points], [5, 10])
         self.assertEqual([capacity.resources(point) for point in points], [capacity.resources(args)] * 2)
-        args = self.arguments("--scenario", "workers", "--points", "1", "2", "--partitions", "4")
+        args = self.arguments("--backend", "isolated", "--scenario", "workers", "--points", "1", "2", "--partitions", "4")
         points = capacity.experiment_points(args)
         self.assertEqual([(p.workers, p.writers, p.cpus, p.memory_mib, p.heap_mib) for p in points],
-                         [(1, 1, 2, 2048, 1024), (2, 2, 4, 4096, 2048)])
+                         [(1, 1, 2, 2048, 1024), (2, 2, 2, 2048, 1024)])
         self.assertEqual([p.partitions for p in points], [4, 4])
         args = self.arguments("--scenario", "density", "--points", "1", "2", "--slots", "2")
         points = capacity.experiment_points(args)
@@ -158,6 +159,36 @@ class CapacityTests(unittest.TestCase):
         self.assertEqual(capacity.resources(points[1])["scope"], "PER_ISOLATED_WORKER")
         with self.assertRaises(ValueError):
             capacity.validate(self.arguments("--backend", "isolated", "--host"))
+        with self.assertRaisesRegex(ValueError, "requires --backend isolated"):
+            capacity.experiment_points(self.arguments("--scenario", "workers"))
+
+    def test_worker_evidence_requires_distinct_processes_and_real_worker_activity(self):
+        args = self.arguments("--backend", "isolated", "--scenario", "workers", "--workers", "2", "--writers", "2")
+        containers = [{"id": "manager"}, {"id": "worker-a"}, {"id": "worker-b"}]
+        def fixtures(path):
+            worker = path.parent.name
+            identity = "00000000-0000-0000-0000-" + ("a" if worker == "worker-0" else "b") * 12
+            if path.name == "terminal-metrics.json":
+                return {"flinkMetrics": {worker + ".numRecordsSend": 10}, "fakeCreatedClients": 1}
+            return {"processIdentity": identity, "worker": worker, "pid": 7, "jdk": "21.0.6+7-LTS"}
+        with patch("capacity.read_json", side_effect=fixtures):
+            self.assertEqual(len(capacity.verify_worker_processes(Path("evidence"), args, containers)), 2)
+        for defect in ("duplicate", "missing", "idle", "client"):
+            def broken(path):
+                record = fixtures(path)
+                if defect == "duplicate" and "processIdentity" in record:
+                    record["processIdentity"] = "00000000-0000-0000-0000-" + "a" * 12
+                if defect == "missing":
+                    record.pop("processIdentity", None)
+                if path.name == "terminal-metrics.json" and defect == "idle":
+                    record["flinkMetrics"] = {}
+                if path.name == "terminal-metrics.json" and defect == "client":
+                    record["fakeCreatedClients"] = 0
+                return record
+            with self.subTest(defect=defect), patch("capacity.read_json", side_effect=broken), self.assertRaises(ValueError):
+                capacity.verify_worker_processes(Path("evidence"), args, containers)
+        with self.assertRaises(ValueError):
+            capacity.verify_worker_processes(Path("evidence"), args, containers[:2])
 
     def test_internal_network_cleanup_is_owned_and_empty_only(self):
         owned = {"Name": "capacity-test-net", "Id": "net-id", "Internal": True,

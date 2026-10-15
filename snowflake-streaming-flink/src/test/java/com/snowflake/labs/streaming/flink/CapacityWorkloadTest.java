@@ -184,6 +184,11 @@ class CapacityWorkloadTest {
     Map<String, Object> report = CapacityWorkload.run(new CapacityConfig(5, 64, 1, 3, 1, 1), directory, "capacity-test");
     assertThat(report).containsEntry("evidence", "FAKE_SDK_ONLY").containsEntry("emittedEvents", 20L)
         .containsEntry("snapshotReconciliation", "MATCH").containsEntry("workloadValidity", "VALID_LOCAL_LOAD");
+    @SuppressWarnings("unchecked")
+    Map<String, Object> flow = (Map<String, Object>) report.get("measurement");
+    assertThat(flow).containsEntry("scope", "SAMPLED_WINDOW_FLOW_NOT_PLANNED_PHASE_DEMAND")
+        .containsEntry("sourceFlowBalanceValid", true);
+    assertThat(report.get("plannedPhases")).isEqualTo(new CapacityConfig(5, 64, 1, 3, 1, 1).plannedPhases());
     assertThat(CapacityMetrics.samples()).anySatisfy(sample -> assertThat(sample).containsEntry("submitted", 20L));
     assertThat(LiveReconciliationEvidence.read(directory.resolve("workload.json")).path("checkpoints").size()).isEqualTo(3);
     assertThatThrownBy(() -> CapacityWorkload.run(new CapacityConfig(5, 64, 1, 3, 1, 1), directory, "capacity-test"))
