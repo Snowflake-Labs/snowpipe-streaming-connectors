@@ -13,6 +13,7 @@ import statistics
 import subprocess
 import sys
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import reconciliation_it as shared
 
@@ -28,7 +29,7 @@ def resources(args):
             "heapBytes": args.heap_mib * 1048576, "taskManagers": args.workers,
             "slotsPerTaskManager": args.slots, "writers": args.writers,
             "sourcePartitions": args.partitions, "sourceParallelism": 1,
-            "scope": "WHOLE_SHARED_JVM_MINICLUSTER_NOT_PER_WORKER"}
+            "scope": "PER_ISOLATED_WORKER" if args.backend == "isolated" else "WHOLE_SHARED_JVM_MINICLUSTER_NOT_PER_WORKER"}
 
 
 def validate(args):
@@ -40,6 +41,10 @@ def validate(args):
             and 1 <= args.checkpoint <= 180 and 0 <= args.seed <= 2147483647):
         raise ValueError("Invalid bounded workload configuration")
     events = args.rate * (args.warmup + args.duration)
+    if args.backend == "isolated" and args.host:
+        raise ValueError("Isolated workers require verified containers")
+    if args.backend == "isolated" and args.memory_mib < args.heap_mib + 1024:
+        raise ValueError("Isolated workers need at least 1024 MiB beyond heap for Flink/native overhead")
     if events > 10000 or (args.warmup + args.duration) // args.checkpoint > 60:
         raise ValueError("Limit is 10000 planned events and 60 checkpoint boundaries")
     if not (1 <= args.partitions <= 16 and 1 <= args.writers <= 16 and 1 <= args.workers <= 4
@@ -78,6 +83,7 @@ def validate(args):
             "ackTimeoutSeconds": 600, "sdkOverrides": {}, "fakeTarget": "DB.PUBLIC.EVENTS",
             "fakePipe": "DB.PUBLIC.EVENTS-STREAMING",
             "resources": resources(args), "expectedEventCap": 10000, "exportRowCap": 30000,
+            "backend": args.backend, "coordinatorResources": {"cpus": 1, "memoryMiB": 2048, "heapMiB": 1024},
             "exportRowsPerPart": 400, "maximumExportParts": 75,
             "worstCaseExportBytes": export_bytes, "repeats": args.repeats,
             "versions": {"connector": "0.4.0", "flink": "2.1.3", "sdk": "1.8.1", "jdk": "21.0.6"},
@@ -129,11 +135,11 @@ def stop_container(name, run_id):
     docker("rm", container_id)
 
 
-def check_resources(info, image_id, limits):
+def check_resources(info, image_id, limits, network="none"):
     host = info["HostConfig"]
     if (info["Image"] != image_id or host["NanoCpus"] != limits["cpuQuota"] * 1_000_000_000
             or host["Memory"] != limits["memoryBytes"] or host["MemorySwap"] != limits["memoryBytes"]
-            or host["NetworkMode"] != "none" or not host["ReadonlyRootfs"]):
+            or host["NetworkMode"] != network or not host["ReadonlyRootfs"]):
         raise ValueError("Container resource/isolation configuration does not match manifest")
 
 
@@ -146,6 +152,12 @@ def peak_rss(path):
     return {"peakRssBytes": int(matches[0]) * 1024 if len(matches) == 1 else None,
             "scope": "WORKLOAD_JVM_LIFETIME_PEAK" if len(matches) == 1 else "UNAVAILABLE",
             "source": "GNU time -v directly around workload JVM; not measured-window RSS"}
+
+
+def container_log(name):
+    result = subprocess.run(["docker", "logs", "--tail", "120", name], env=environment(),
+                            capture_output=True, text=True, timeout=20, check=True)
+    return (result.stdout + result.stderr)[-65536:]
 
 
 def local(args, run_id=None):
@@ -163,8 +175,11 @@ def local(args, run_id=None):
     shared.write_json(directory / "manifest.json", manifest)
     status = {"state": "INCOMPLETE", "runId": run_id, "workloadValidity": "INCOMPLETE",
               "snapshotReconciliation": "INCOMPLETE"}
+    shared.write_json(directory / "status.json", status)
     container_name = None
     primary = None
+    isolated_names = []
+    isolated_network = None
     try:
         image_id = None
         if not args.host:
@@ -182,7 +197,63 @@ def local(args, run_id=None):
                   args.checkpoint, args.seed, args.partitions, args.writers, args.workers, args.slots,
                   args.shape, args.profile, args.skew, args.mode, args.stall_at, args.stall_millis)]
         options = [f"-Xms{args.heap_mib}m", f"-Xmx{args.heap_mib}m", "-XX:+UseG1GC"]
-        if args.host:
+        if args.backend == "isolated":
+            isolated_network = run_id + "-net"
+            with shared.defer_termination():
+                docker("network", "create", "--internal", "--label", LABEL + "=" + run_id, isolated_network)
+            network = json.loads(docker("network", "inspect", isolated_network))[0]
+            if not network["Internal"] or network.get("Labels", {}).get(LABEL) != run_id:
+                raise ValueError("Network isolation/ownership mismatch")
+            verified = []
+            for worker in range(-1, args.workers):
+                manager = worker == -1
+                alias = "manager" if manager else "worker-" + str(worker)
+                name = run_id + "-" + alias
+                isolated_names.append(name)
+                memory = 2048 if manager else args.memory_mib
+                heap = 1024 if manager else args.heap_mib
+                cpu = 1 if manager else args.cpus
+                (directory / alias).mkdir()
+                java = ["java", f"-Xms{heap}m", f"-Xmx{heap}m", "-XX:+UseG1GC",
+                        "-Dcapacity.process=" + alias, "-Dcapacity.evidence=/evidence", "-cp",
+                        "/work/test-classes:/work/classes:/work/capacity/lib/*"]
+                entry = [MAIN, "/evidence", run_id, *values] if manager else [
+                    "com.snowflake.labs.streaming.flink.CapacityProcess", str(args.slots), str(memory), str(heap)]
+                if not manager:
+                    entry.append(str(cpu))
+                with shared.defer_termination():
+                    docker("create", "--name", name, "--label", LABEL + "=" + run_id,
+                           "--cpus", str(cpu), "--memory", f"{memory}m", "--memory-swap", f"{memory}m",
+                           "--network", isolated_network, "--network-alias", alias, "--hostname", alias,
+                           "--read-only", "--init", "--pids-limit", "512", "--user", f"{os.getuid()}:{os.getgid()}",
+                           "--tmpfs", "/tmp:rw,exec,size=512m", "--volume", str(MODULE / "target") + ":/work:ro",
+                           "--volume", str(directory) + ":/evidence:rw", image_id,
+                           "/usr/bin/time", "-v", "-o", f"/evidence/{alias}/rss.txt", *java, *entry)
+                info = inspect_owned(name, run_id)
+                check_resources(info, image_id, {"cpuQuota": cpu, "memoryBytes": memory * 1048576}, isolated_network)
+                verified.append({"name": name, "id": info["Id"], "cpus": cpu, "memoryMiB": memory, "heapMiB": heap})
+            manifest["verifiedContainers"] = verified
+            manifest["verifiedNetwork"] = {"id": network["Id"], "internal": network["Internal"]}
+            shared.write_json(directory / "manifest.json", manifest)
+            for name in isolated_names:
+                docker("start", name)
+            # Wait on the coordinator; workers finish exporting before it completes.
+            docker("wait", isolated_names[0], timeout=360)
+            failed = []
+            manager_failed = inspect_owned(isolated_names[0], run_id)["State"]["ExitCode"] != 0
+            for name in isolated_names:
+                if not manager_failed:
+                    docker("wait", name, timeout=40)
+                info = inspect_owned(name, run_id)
+                shared.write_json(directory / (name + "-log.json"), {"log": container_log(name)})
+                if info["State"]["Running"] or info["State"]["ExitCode"] != 0 or info["State"].get("OOMKilled"):
+                    failed.append(name)
+            if failed:
+                status["failedContainers"] = failed
+                raise RuntimeError("Isolated process did not exit successfully; see retained container logs")
+            status["resources"] = {alias: peak_rss(directory / alias / "rss.txt")
+                                   for alias in ["manager", *[f"worker-{worker}" for worker in range(args.workers)]]}
+        elif args.host:
             target = MODULE / "target"
             classpath = os.pathsep.join(str(target / suffix) for suffix in ("test-classes", "classes", "capacity/lib/*"))
             shared.run_process(["java", *options, "-cp", classpath, MAIN, str(directory), run_id, *values], environment(), 360)
@@ -240,8 +311,27 @@ def local(args, run_id=None):
     finally:
         with shared.protect_cleanup():
             try:
+                for name in isolated_names:
+                    try:
+                        if inspect_owned(name, run_id):
+                            shared.write_json(directory / (name + "-log.json"), {"log": container_log(name)})
+                    except Exception as log_error:
+                        status.setdefault("logCaptureFailures", []).append(type(log_error).__name__)
                 if container_name:
                     stop_container(container_name, run_id)
+                if isolated_names:
+                    failures = []
+                    with ThreadPoolExecutor(max_workers=5) as pool:
+                        futures = [pool.submit(stop_container, name, run_id) for name in isolated_names]
+                        for future in futures:
+                            try:
+                                future.result(timeout=90)
+                            except Exception as error:
+                                failures.append(error)
+                    if failures:
+                        raise failures[0]
+                if isolated_network:
+                    remove_network(isolated_network, run_id)
             except BaseException as cleanup:
                 status["cleanupFailureType"] = type(cleanup).__name__
                 status["state"] = "INCOMPLETE"
@@ -250,12 +340,18 @@ def local(args, run_id=None):
                 print("Owned container cleanup failed; supervisor intervention required", file=sys.stderr)
             finally:
                 status["finishedAt"] = shared.utc()
-                if not (directory / "reconciliation.json").exists():
-                    shared.write_json(directory / "reconciliation.json", {
-                        "verdict": "INCONCLUSIVE", "reason": "WORKLOAD_DID_NOT_PRODUCE_INDEPENDENT_EVIDENCE",
-                        "plannedEvents": manifest["plannedEvents"], "matchedEvents": None})
-                shared.write_json(directory / "status.json", status)
-                print(directory)
+                try:
+                    if not (directory / "reconciliation.json").exists():
+                        shared.write_json(directory / "reconciliation.json", {
+                            "verdict": "INCONCLUSIVE", "reason": "WORKLOAD_DID_NOT_PRODUCE_INDEPENDENT_EVIDENCE",
+                            "plannedEvents": manifest["plannedEvents"], "matchedEvents": None})
+                    shared.write_json(directory / "status.json", status)
+                except Exception as evidence_error:
+                    if primary is not None:
+                        raise primary from evidence_error
+                    raise
+                finally:
+                    print(directory)
     return status
 
 
@@ -263,6 +359,20 @@ def read_json(path):
     if path.stat().st_size > 1048576:
         raise ValueError("Evidence exceeds 1 MiB")
     return json.loads(path.read_text())
+
+
+def remove_network(name, run_id):
+    try:
+        info = json.loads(docker("network", "inspect", name))[0]
+    except subprocess.CalledProcessError as error:
+        if "not found" in error.stderr or "No such network" in error.stderr:
+            return
+        raise
+    if info["Name"] != name or info.get("Labels", {}).get(LABEL) != run_id or not info["Internal"]:
+        raise ValueError("Network ownership mismatch; refusing cleanup")
+    if info.get("Containers"):
+        raise ValueError("Network still has attached containers; refusing cleanup")
+    docker("network", "rm", info["Id"])
 
 
 def experiment_points(args):
@@ -277,13 +387,14 @@ def experiment_points(args):
         elif args.scenario == "workers":
             if args.writers % args.workers:
                 raise ValueError("Worker scenario requires integral writers per worker")
-            if any(value * point % args.workers for value in (args.cpus, args.memory_mib, args.heap_mib)):
+            if args.backend == "mini" and any(value * point % args.workers for value in (args.cpus, args.memory_mib, args.heap_mib)):
                 raise ValueError("Non-integral resource scaling")
             trial.workers = point
             trial.writers = point * (args.writers // args.workers)
-            trial.cpus = args.cpus * point // args.workers
-            trial.memory_mib = args.memory_mib * point // args.workers
-            trial.heap_mib = args.heap_mib * point // args.workers
+            if args.backend == "mini":
+                trial.cpus = args.cpus * point // args.workers
+                trial.memory_mib = args.memory_mib * point // args.workers
+                trial.heap_mib = args.heap_mib * point // args.workers
         else:
             setattr(trial, args.density_axis, point)
         validate(trial)
@@ -363,6 +474,7 @@ def parser():
     result.add_argument("--points", type=int, nargs="+")
     result.add_argument("--image", help="Immutable local image ID; never pulls or builds implicitly")
     result.add_argument("--host", action="store_true", help="Unconstrained host diagnostic, not fixed-resource evidence")
+    result.add_argument("--backend", choices=("mini", "isolated"), default="mini")
     return result
 
 

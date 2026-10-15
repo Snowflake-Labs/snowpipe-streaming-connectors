@@ -32,7 +32,7 @@ Do not run concurrent builds in this checkout. `--host` is an unconstrained diag
 | `--rate`, `--warmup`, `--duration` | 1..10000 events/s; 0..60s warm-up; 1..120s measurement; at most 10000 total events |
 | `--payload-bytes`, `--shape` | 32..1024 exact ASCII payload bytes; `flat` five columns or `wide` eight additional deterministic numeric columns; JSON estimate is not wire size |
 | `--partitions`, `--writers` | Independently 1..16 logical source partitions / sink parallelism; ordered partition-to-writer routing |
-| `--workers`, `--slots` | 1..4 MiniCluster TaskManagers, 1..16 slots each; total slots must cover writers |
+| `--backend`, `--workers`, `--slots` | `mini` (default) or `isolated`; 1..4 TaskManagers, 1..16 slots each; total slots must cover writers |
 | `--cpus`, `--memory-mib`, `--heap-mib` | 1..8 container CPU quota; 1024..8192 MiB container memory/swap; heap 512 MiB through memory minus 512 MiB |
 | `--mode` | `ELASTIC_AT_LEAST_ONCE`, `STATEFUL_AT_LEAST_ONCE`, `EXACTLY_ONCE`, `ELASTIC_NONE`, `STATEFUL_NONE` |
 | `--skew` | `uniform` round-robin partitions, or `hot`: first eight of every ten events go to partition zero, remainder round-robin |
@@ -46,6 +46,16 @@ including the SDK client pool. CPU/memory limits apply to that **whole JVM/conta
 Changing TaskManager count is a local topology experiment, not a simulation of independent JVM pools.
 Exactly-once assigns one owner per partition; no restart/rescale guarantee is claimed by these runs.
 
+Those sharing limits apply to `--backend mini`. For process-level worker scale-out, use
+`--backend isolated`: a fixed 1-CPU/2-GiB coordinator and 1..4 standalone TaskManager containers with
+separate JVMs, client pools and verified per-worker CPU/memory/heap. Worker scale-out holds per-worker
+quotas and writer density fixed; total resources grow with workers. The single source stays fixed.
+The backend is local Linux Docker only, on a run-owned `--internal` network without published ports.
+It does not connect to Snowflake. All workers use the same pinned image and compiled read-only classes.
+Isolated workers require at least 1024 MiB beyond heap for Flink/native overhead; Flink derives network,
+metaspace and overhead memory from its pinned implementation, with managed memory disabled for this
+stateless workload. Full resolved configuration is retained in each worker's `process.json`.
+
 Separate scenarios (append `--image sha256:<id>` to `local`):
 
 ```bash
@@ -53,6 +63,8 @@ Separate scenarios (append `--image sha256:<id>` to `local`):
 python3 scripts/capacity.py plan --scenario capacity --points 5 10 20 --repeats 3
 # Fixed writer density and load; scale TaskManagers, writers and aggregate CPU/memory/heap.
 python3 scripts/capacity.py plan --scenario workers --points 1 2 --partitions 4 --repeats 3
+# Real separate worker processes; per-worker limits stay fixed.
+python3 scripts/capacity.py plan --backend isolated --scenario workers --points 1 2 --partitions 4 --repeats 3
 # Fixed resources; change writer density.
 python3 scripts/capacity.py plan --scenario density --points 1 2 --slots 2 --partitions 4
 # Fixed resources/writers; change source-aligned channel density.
@@ -99,6 +111,15 @@ Artifacts live under `.integration-runs/capacity-<uuid>/` and experiment summari
 - `rss.txt`: GNU time directly wraps the JVM; RSS is lifetime process peak, not measured-window RSS,
   container consumption, heap, Maven RSS or Docker CLI RSS.
 
+The isolated backend retains per-worker `process.json`, phase samples, terminal metrics, committed
+tokens, full row parts and lifetime `rss.txt`. Bounded local file rendezvous (10ms checks; no SDK calls)
+requests worker samples at source boundaries. They are asynchronous observations: reported boundary
+skew and request-observation delay are not hidden. Rates aggregate the verified writer counters using
+actual observation elapsed time; per-worker heap/GC/CPU remain available in raw samples. The source's
+own rate/backlog samples are separate. Monotonic comparison requires the same Linux kernel boot ID,
+verified before aggregation; this protocol is not a cross-host clock scheme. Coordinator samples are
+not substituted for worker samples. Missing worker evidence invalidates the trial.
+
 | Quantity | Source and scope |
 |---|---|
 | Offered | Immutable scheduled demand / actual observed boundary elapsed time, not emitted rows |
@@ -126,6 +147,11 @@ Per trial: build 300s; workload 360s; startup 30s; checkpoint and final drain wa
 The largest explicit experiment has 60 trials; each retains its own limits and status. No retries.
 Container isolation: no external network/credentials, read-only root and classes, G1, PID/tmpfs bounds.
 
+Isolated startup allows 45s for all workers to register, exports allow 20s, and each worker has a
+360s lifetime bound. The coordinator must complete before the outer 360s wait; worker exits get at
+most 40s each. On failure all owned containers are stopped concurrently (at most five), then the
+label-verified internal network is removed only when empty. Bounded container logs survive cleanup.
+
 The runner reuses TERM/INT process-group cleanup, then separately stops/waits/removes only a container
 whose exact name and run label match. Cleanup failure stops subsequent trials and preserves the primary
 failure. A Docker CLI exit alone is not cleanup. SIGKILL/host failure requires a supervisor to remove
@@ -138,16 +164,16 @@ Local implementation and commits are authorized; live execution, publication and
 
 | Acceptance criterion | Implementation | Verification / boundary |
 |---|---|---|
-| Independent load, shape, topology, resources, modes, skew/burst | `capacity.py` validation/CLI; `CapacityConfig`, `CapacityWorkload` | Python bounds/scenario tests; Java all-five-mode, two-writer/two-TaskManager tests; fixed one destination |
+| Independent load, shape, topology, resources, modes, skew/burst | `capacity.py` validation/CLI; `CapacityConfig`, `CapacityWorkload`, `CapacityCluster` | Python bounds/scenario tests; Java all-five-mode tests; separate one/two-process container runs; fixed one destination |
 | Pinned versions, topology, quotas, checkpoints and parameters | Manifest, source digests, compiled-version check, immutable image/resource inspection | Resource tamper tests; actual image and trial manifests; service quotas explicitly unavailable |
 | Distinct rates, backlog, checkpoint/recovery, resources and counts | `CapacityMetrics`, workload boundary deltas, source stall diagnostic, GNU time | Missing-boundary/counter tests; source-stall tests; semantics table above; no native/service proxies |
 | Separate scenarios, warm-up, measurement, repeats/uncertainty | `experiment_points`, `experiment`, `summarize` | Axis-invariant tests; failed/missing-trial uncertainty tests; repeat container evidence |
-| Bounded runtime/failure/teardown; partial-run tests | Existing process-group helpers, owned-container cleanup, persisted incomplete artifacts | Real OS signal regression suite plus ownership/escalation/build/partial-experiment tests |
+| Bounded runtime/failure/teardown; partial-run tests | Existing process-group helpers, owned-container/network cleanup, persisted incomplete artifacts | Real OS signal regression suite plus ownership/escalation/build/partial-experiment tests; retained failed isolated startup trials |
 | Independent oracle before qualifying live runs; missing evidence invalid | Full precomputed truth, bounded parts, `DeliveryVerifier`, independent Python verdict gate | Corruption/missing/shape tests, overload comparison failure, all-default-event reconciliation; live qualification is always inconclusive and live execution cannot be invoked |
 
-The local harness implements these controls without a general benchmark platform. Genuine distributed
-worker resource isolation and real-service scaling are **not verified or implemented by MiniCluster**.
-If closure requires a deployable multi-process/live backend, that is a remaining implementation gap,
-not something a live run of this local-only command can prove. No live check is necessary to verify
-the offline controls; the parent's live scaling envelope requires separately approved resources,
-runtime, one fixed target and independent destination snapshots.
+The local harness implements these controls, including process-isolated worker experiments, without a
+general benchmark platform. Cross-host deployment and real-service scaling remain unqualified. No live
+check is necessary to verify these offline controls. The parent's live scaling envelope requires a
+separately reviewed real-SDK execution/export path and approved resources, one fixed target and
+independent destination snapshots. The local harness cannot accidentally qualify a live run: it has
+no live execution path and always marks real-service delivery qualification inconclusive.

@@ -1,0 +1,269 @@
+package com.snowflake.labs.streaming.flink;
+
+import com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory;
+import com.snowflake.labs.streaming.core.testing.FakeSnowflake;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import org.apache.flink.configuration.Configuration;
+import org.apache.flink.core.plugin.PluginUtils;
+import org.apache.flink.runtime.taskexecutor.TaskManagerRunner;
+
+/** Bounded local file rendezvous. No service polling or SDK observer. */
+public final class CapacityProcess {
+  private CapacityProcess() {}
+
+  static boolean enabled() { return System.getProperty("capacity.process") != null; }
+  static boolean coordinator() { return "manager".equals(System.getProperty("capacity.process")); }
+  static Path directory() { return Path.of(System.getProperty("capacity.evidence")); }
+
+  static void publishSource(String phase) {
+    if (!enabled() || coordinator()) { return; }
+    try {
+      Map<String, Object> state = new LinkedHashMap<>();
+      state.put("startNanos", CapacitySource.startNanos);
+      state.put("emitted", CapacitySource.emitted);
+      state.put("finished", CapacitySource.finished.isDone());
+      state.put("scheduleMiss", CapacitySource.scheduleMiss);
+      state.put("lastCollect", CapacitySource.lastCollectCompletedElapsedNanos);
+      state.put("maxLateness", CapacitySource.maxEmissionLatenessNanos);
+      state.put("collectNanos", CapacitySource.collectNanos);
+      state.put("stallStart", CapacitySource.stallStartedElapsedNanos);
+      state.put("recovery", CapacitySource.recoveryNanos);
+      state.put("offsets", CapacitySource.CHECKPOINT_OFFSETS);
+      state.put("snapshots", CapacitySource.CHECKPOINT_TIMES);
+      state.put("completed", CapacitySource.CHECKPOINT_COMPLETED_TIMES);
+      state.put("samples", CapacityMetrics.samples());
+      atomic("source.json", state);
+      if (List.of("measurement-start", "offering-end").contains(phase)) {
+        atomic("request-" + phase + ".json", Map.of("requestedNanos", System.nanoTime(),
+            "startNanos", CapacitySource.startNanos));
+      }
+    } catch (Exception error) { throw new IllegalStateException("Cannot publish source evidence", error); }
+  }
+
+  static void atomic(String name, Object value) throws Exception {
+    Path destination = directory().resolve(name);
+    Path pending = directory().resolve(name + ".pending-" + System.getProperty("capacity.process"));
+    byte[] bytes = LiveReconciliationEvidence.JSON.writeValueAsBytes(value);
+    if (bytes.length > 1048576) { throw new IllegalStateException("Process evidence exceeds bound"); }
+    Files.write(pending, bytes);
+    Files.move(pending, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+  }
+
+  static void syncSource() throws Exception {
+    Path file = directory().resolve("source.json");
+    if (!Files.exists(file)) { return; }
+    var state = LiveReconciliationEvidence.read(file);
+    CapacitySource.startNanos = state.path("startNanos").asLong();
+    if (CapacitySource.startNanos != 0) { CapacitySource.started.complete(CapacitySource.startNanos); }
+    CapacitySource.emitted = state.path("emitted").asLong();
+    CapacitySource.scheduleMiss = state.path("scheduleMiss").asBoolean();
+    CapacitySource.lastCollectCompletedElapsedNanos = state.path("lastCollect").asLong();
+    CapacitySource.maxEmissionLatenessNanos = state.path("maxLateness").asLong();
+    CapacitySource.collectNanos = state.path("collectNanos").asLong();
+    CapacitySource.stallStartedElapsedNanos = state.path("stallStart").isNull() ? null : state.path("stallStart").asLong();
+    CapacitySource.recoveryNanos = state.path("recovery").isNull() ? null : state.path("recovery").asLong();
+    state.path("offsets").fields().forEachRemaining(entry -> CapacitySource.CHECKPOINT_OFFSETS.put(
+        Long.parseLong(entry.getKey()), entry.getValue().asLong()));
+    state.path("snapshots").fields().forEachRemaining(entry -> CapacitySource.CHECKPOINT_TIMES.put(
+        Long.parseLong(entry.getKey()), entry.getValue().asLong()));
+    state.path("completed").fields().forEachRemaining(entry -> {
+      long id = Long.parseLong(entry.getKey());
+      CapacitySource.CHECKPOINT_COMPLETED_TIMES.put(id, entry.getValue().asLong());
+      CapacitySource.completion(id).complete(null);
+    });
+    if (state.path("finished").asBoolean()) { CapacitySource.finished.complete(null); }
+  }
+
+  static void await(java.util.concurrent.CompletableFuture<?> future, java.util.concurrent.CompletableFuture<?> terminal,
+      int seconds) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+    while (!future.isDone()) {
+      syncSource();
+      if (future.isDone()) { break; }
+      if (terminal.isDone()) { throw new IllegalStateException("Job ended before source evidence arrived"); }
+      if (System.nanoTime() >= deadline) { throw new IllegalStateException("Source evidence deadline exceeded"); }
+      Thread.sleep(10);
+    }
+  }
+
+  static List<Map<String, Object>> rows(String kind, int workers) throws Exception {
+    List<Map<String, Object>> rows = new ArrayList<>();
+    for (int worker = 0; worker < workers; worker++) {
+      Path folder = directory().resolve("worker-" + worker);
+      var index = LiveReconciliationEvidence.read(folder.resolve(kind + ".json"));
+      if (!"BOUNDED_PARTS_V1".equals(index.path("format").asText())
+          || !index.path("parts").isArray() || index.path("parts").size() > 75) {
+        throw new IllegalStateException("Invalid bounded worker export index");
+      }
+      int before = rows.size();
+      int partNumber = 0;
+      for (var part : index.path("parts")) {
+        if (!part.asText().equals(kind + "-" + partNumber++ + ".json")) {
+          throw new IllegalStateException("Invalid worker export part name/order");
+        }
+        var array = LiveReconciliationEvidence.read(folder.resolve(part.asText()));
+        if (!array.isArray() || array.size() > 400) { throw new IllegalStateException("Invalid export part"); }
+        for (var row : array) {
+          Map<String, Object> converted = new LinkedHashMap<>();
+          row.fields().forEachRemaining(field -> converted.put(field.getKey(), field.getValue().isIntegralNumber()
+              ? field.getValue().longValue() : field.getValue().asText()));
+          rows.add(converted);
+        }
+      }
+      if (rows.size() - before != index.path("rows").asInt(-1)) {
+        throw new IllegalStateException("Worker export row count mismatch");
+      }
+      if (rows.size() > 30000) { throw new IllegalStateException("Combined worker export exceeds row bound"); }
+    }
+    return rows;
+  }
+
+  static List<Map<String, Object>> boundarySamples(int workers, int writers) throws Exception {
+    List<Map<String, Object>> combined = new ArrayList<>();
+    for (String phase : List.of("measurement-start", "offering-end")) {
+      long submitted = 0;
+      int counters = 0;
+      long minimum = Long.MAX_VALUE;
+      long maximum = Long.MIN_VALUE;
+      long maximumObservationDelay = 0;
+      long processCpu = 0;
+      boolean cpuAvailable = true;
+      long fakeDurable = 0;
+      long fakeMaterialized = 0;
+      String bootId = Files.readString(Path.of("/proc/sys/kernel/random/boot_id")).trim();
+      for (int worker = 0; worker < workers; worker++) {
+        var process = LiveReconciliationEvidence.read(directory().resolve("worker-" + worker + "/process.json"));
+        if (!bootId.equals(process.path("bootId").asText())) {
+          throw new IllegalStateException("Cross-host monotonic timestamps cannot be compared");
+        }
+        var sample = LiveReconciliationEvidence.read(directory().resolve("worker-" + worker + "/" + phase + ".json"));
+        var metrics = sample.path("flinkMetrics");
+        var fields = metrics.fields();
+        while (fields.hasNext()) {
+          var field = fields.next();
+          if (field.getKey().endsWith(".numRecordsSend") && field.getValue().isNumber()) {
+            submitted += field.getValue().longValue();
+            counters++;
+          }
+        }
+        minimum = Math.min(minimum, sample.path("elapsedNanos").asLong());
+        maximum = Math.max(maximum, sample.path("elapsedNanos").asLong());
+        maximumObservationDelay = Math.max(maximumObservationDelay, sample.path("requestObservationDelayNanos").asLong());
+        if (sample.path("processCpuNanos").isNumber()) { processCpu += sample.path("processCpuNanos").asLong(); }
+        else { cpuAvailable = false; }
+        fakeDurable += sample.path("fakeDurableRows").asLong();
+        fakeMaterialized += sample.path("fakeMaterializedRows").asLong();
+      }
+      Map<String, Object> sample = new LinkedHashMap<>();
+      sample.put("phase", phase);
+      sample.put("elapsedNanos", maximum);
+      sample.put("boundarySkewNanos", maximum - minimum);
+      sample.put("submitted", counters == writers ? submitted : null);
+      sample.put("processCpuNanos", cpuAvailable ? processCpu : null);
+      sample.put("fakeDurableRows", fakeDurable);
+      sample.put("fakeMaterializedRows", fakeMaterialized);
+      sample.put("maximumRequestObservationDelayNanos", maximumObservationDelay);
+      sample.put("scope", "ALL_ISOLATED_WORKERS_ASYNC_BOUNDARY_OBSERVATIONS");
+      combined.add(sample);
+    }
+    return combined;
+  }
+
+  @SuppressWarnings("unchecked")
+  static List<Map<String, Object>> sourceSamples() throws Exception {
+    return LiveReconciliationEvidence.JSON.convertValue(
+        LiveReconciliationEvidence.read(directory().resolve("source.json")).path("samples"), List.class);
+  }
+
+  static void export(int workers) throws Exception {
+    atomic("export.json", Map.of("requested", true));
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    for (int worker = 0; worker < workers; worker++) {
+      while (!Files.exists(directory().resolve("worker-" + worker + "/export-complete.json"))) {
+        if (System.nanoTime() >= deadline) { throw new IllegalStateException("Worker export incomplete"); }
+        Thread.sleep(10);
+      }
+    }
+  }
+
+  public static void main(String[] args) throws Exception {
+    if (args.length != 4 || !System.getProperty("java.runtime.version").startsWith("21.0.6+")) {
+      throw new IllegalArgumentException("Worker requires slots, memory MiB, heap MiB, CPU and JDK 21.0.6");
+    }
+    Path output = directory().resolve(System.getProperty("capacity.process"));
+    Files.createDirectories(output);
+    FakeIngestClientFactory.reset();
+    CapacitySource.reset();
+    CapacityMetrics.reset();
+    Configuration config = new Configuration();
+    config.setString("jobmanager.rpc.address", "manager");
+    config.setString("jobmanager.rpc.port", "6123");
+    config.setString("taskmanager.host", System.getProperty("capacity.process"));
+    config.setString("taskmanager.bind-host", "0.0.0.0");
+    config.setString("taskmanager.numberOfTaskSlots", args[0]);
+    config.setString("taskmanager.memory.process.size", args[1] + "m");
+    config.setString("taskmanager.memory.task.heap.size", Math.max(128, Integer.parseInt(args[2]) - 256) + "m");
+    config.setString("taskmanager.memory.managed.size", "0b");
+    config.setString("taskmanager.memory.network.min", "64m");
+    config.setString("taskmanager.memory.network.max", "256m");
+    config.setString("taskmanager.cpu.cores", args[3]);
+    var spec = org.apache.flink.runtime.clusterframework.TaskExecutorProcessUtils.processSpecFromConfig(config);
+    config.setString("taskmanager.memory.task.off-heap.size", spec.getTaskOffHeapSize().getBytes() + "b");
+    config.setString("taskmanager.memory.network.min", spec.getNetworkMemSize().getBytes() + "b");
+    config.setString("taskmanager.memory.network.max", spec.getNetworkMemSize().getBytes() + "b");
+    config.setString("taskmanager.memory.managed.size", spec.getManagedMemorySize().getBytes() + "b");
+    config.setString("taskmanager.memory.framework.heap.size", "128m");
+    config.setString("taskmanager.memory.framework.off-heap.size", "128m");
+    config.setString("taskmanager.memory.jvm-metaspace.size", spec.getJvmMetaspaceSize().getBytes() + "b");
+    config.setString("taskmanager.memory.jvm-overhead.min", spec.getJvmOverheadSize().getBytes() + "b");
+    config.setString("taskmanager.memory.jvm-overhead.max", spec.getJvmOverheadSize().getBytes() + "b");
+    config.setString("metrics.reporters", "capacity");
+    config.setString("metrics.reporter.capacity.factory.class", CapacityMetrics.Factory.class.getName());
+    TaskManagerRunner runner = new TaskManagerRunner(config, PluginUtils.createPluginManagerFromRootFolder(config),
+        TaskManagerRunner::createTaskExecutorService);
+    try {
+      runner.start();
+      CapacityWorkload.write(output.resolve("process.json"), Map.of("resolvedFlinkConfiguration", config.toMap(),
+          "clockScope", "SYSTEM_NANOTIME_SAME_LINUX_KERNEL_ONLY", "bootId",
+          Files.readString(Path.of("/proc/sys/kernel/random/boot_id")).trim()));
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(360);
+      java.util.Set<String> captured = new java.util.HashSet<>();
+      while (!Files.exists(directory().resolve("export.json"))) {
+        for (String phase : List.of("measurement-start", "offering-end")) {
+          Path request = directory().resolve("request-" + phase + ".json");
+          if (!captured.contains(phase) && Files.exists(request)) {
+            var trigger = LiveReconciliationEvidence.read(request);
+            Map<String, Object> sample = CapacityMetrics.capture("worker-" + phase,
+                System.nanoTime() - trigger.path("startNanos").asLong(), 0, 0);
+            sample.put("requestObservationDelayNanos", System.nanoTime() - trigger.path("requestedNanos").asLong());
+            CapacityWorkload.write(output.resolve(phase + ".json"), sample);
+            captured.add(phase);
+          }
+        }
+        if (runner.getTerminationFuture().isDone()) { throw new IllegalStateException("Worker terminated early"); }
+        if (System.nanoTime() >= deadline) { throw new IllegalStateException("Worker lifetime deadline exceeded"); }
+        Thread.sleep(10);
+      }
+      List<Map<String, Object>> rows = new ArrayList<>();
+      List<Map<String, Object>> rejected = new ArrayList<>();
+      FakeSnowflake.channels().values().forEach(channel -> {
+        rows.addAll(channel.committedRows()); rejected.addAll(channel.rejectedRows());
+      });
+      CapacityWorkload.writeRows(output, "rows", rows);
+      CapacityWorkload.writeRows(output, "rejected", rejected);
+      Map<String, Object> tokens = new LinkedHashMap<>();
+      FakeSnowflake.channels().forEach((name, channel) -> tokens.put(name, channel.committedToken()));
+      CapacityWorkload.write(output.resolve("committed-tokens.json"), tokens);
+      CapacityWorkload.write(output.resolve("terminal-metrics.json"), CapacityMetrics.capture("worker-terminal", 0, 0, 0));
+      CapacityWorkload.write(output.resolve("export-complete.json"), Map.of("rows", rows.size(),
+          "jdk", System.getProperty("java.runtime.version"), "pid", ProcessHandle.current().pid()));
+    } finally { runner.closeAsync().get(30, TimeUnit.SECONDS); }
+  }
+}

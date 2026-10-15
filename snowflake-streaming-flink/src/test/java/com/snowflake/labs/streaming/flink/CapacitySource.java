@@ -79,6 +79,7 @@ final class CapacitySource extends NumberSequenceSource {
     private boolean measured;
     private boolean ended;
     private boolean stalled;
+    private long stallUntil;
 
     Reader(SourceReaderContext context, CapacityConfig config) {
       super(context);
@@ -93,6 +94,7 @@ final class CapacitySource extends NumberSequenceSource {
         startNanos = System.nanoTime();
         CapacityMetrics.capture("offering-start", 0, 0, 0);
         started.complete(startNanos);
+        CapacityProcess.publishSource("offering-start");
       }
     }
 
@@ -107,9 +109,11 @@ final class CapacitySource extends NumberSequenceSource {
       if (startNanos == 0) { return super.pollNext(output); }
       long now = System.nanoTime();
       long elapsed = now - startNanos;
+      if (now < stallUntil) { return InputStatus.NOTHING_AVAILABLE; }
       if (!measured && elapsed >= config.warmupSeconds * 1_000_000_000L) {
         measured = true;
         CapacityMetrics.capture("measurement-start", elapsed, due(config, elapsed), emitted);
+        CapacityProcess.publishSource("measurement-start");
       }
       if (pacer.missed(elapsed, emitted)) { scheduleMiss = true; }
       if (pacer.ended(elapsed) || scheduleMiss) {
@@ -117,6 +121,7 @@ final class CapacitySource extends NumberSequenceSource {
           ended = true;
           CapacityMetrics.capture("offering-end", elapsed, due(config, elapsed), emitted);
           finished.complete(null);
+          CapacityProcess.publishSource("offering-end");
         }
         return InputStatus.END_OF_INPUT;
       }
@@ -132,6 +137,7 @@ final class CapacitySource extends NumberSequenceSource {
       if (!stalled && emitted == config.stallAt) {
         stalled = true;
         stallStartedElapsedNanos = elapsed;
+        stallUntil = now + TimeUnit.MILLISECONDS.toNanos(config.stallMillis);
         ready = new CompletableFuture<>();
         CompletableFuture<Void> signal = ready;
         timer.schedule(() -> signal.complete(null), config.stallMillis, TimeUnit.MILLISECONDS);
@@ -174,6 +180,7 @@ final class CapacitySource extends NumberSequenceSource {
       CapacityMetrics.capture("checkpoint-complete-" + id, System.nanoTime() - startNanos,
           due(config, System.nanoTime() - startNanos), emitted);
       completion(id).complete(null);
+      CapacityProcess.publishSource("checkpoint");
     }
 
     @Override

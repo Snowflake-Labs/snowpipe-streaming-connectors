@@ -17,9 +17,6 @@ import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.configuration.Configuration;
-import org.apache.flink.core.execution.CheckpointType;
-import org.apache.flink.runtime.minicluster.MiniCluster;
-import org.apache.flink.runtime.minicluster.MiniClusterConfiguration;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 
 /** Standalone, test-classpath-only local workload. There is deliberately no real SDK factory path. */
@@ -71,7 +68,7 @@ public final class CapacityWorkload {
     report.put("evidence", "FAKE_SDK_ONLY");
     report.put("topology", Map.of("taskManagers", config.workers, "slotsPerTaskManager", config.slots,
         "sinkParallelism", config.writers, "sourceParallelism", 1, "sourcePartitions", config.partitions,
-        "isolation", "SHARED_JVM_MINICLUSTER_NOT_PROCESS_SCALE_OUT"));
+        "isolation", CapacityProcess.coordinator() ? "ISOLATED_TASKMANAGER_JVMS" : "SHARED_JVM_MINICLUSTER_NOT_PROCESS_SCALE_OUT"));
     report.put("mode", config.mode);
     report.put("shape", config.shape);
     report.put("profile", config.profile);
@@ -116,14 +113,12 @@ public final class CapacityWorkload {
     settings.setString("restart-strategy.type", "none");
     settings.setString("metrics.reporters", "capacity");
     settings.setString("metrics.reporter.capacity.factory.class", CapacityMetrics.Factory.class.getName());
-    MiniCluster cluster = new MiniCluster(new MiniClusterConfiguration.Builder().setConfiguration(settings)
-        .setNumTaskManagers(config.workers).setNumSlotsPerTaskManager(config.slots).setCommonBindAddress("127.0.0.1")
-        .withRandomPorts().build());
+    CapacityCluster cluster = new CapacityCluster(settings, config);
     JobID jobId = null;
     CompletableFuture<?> terminal = null;
     Exception primary = null;
     try {
-      cluster.start();
+      cluster.start(config.workers);
       StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment(settings);
       env.setParallelism(1);
       // Enable checkpoint state, but use only the explicit bounded schedule below.
@@ -152,9 +147,10 @@ public final class CapacityWorkload {
             index -> Integer.parseInt(config.partition(index).substring(1)));
       }
       source.sinkTo(sink).name("capacity-sink").setParallelism(config.writers);
-      jobId = cluster.submitJob(env.getStreamGraph()).get(30, TimeUnit.SECONDS).getJobID();
-      terminal = cluster.requestJobResult(jobId);
-      CompletableFuture.anyOf(CapacitySource.started, terminal).get(30, TimeUnit.SECONDS);
+      jobId = cluster.submit(env.getStreamGraph());
+      terminal = cluster.result(jobId);
+      if (CapacityProcess.coordinator()) { CapacityProcess.await(CapacitySource.started, terminal, 30); }
+      else { CompletableFuture.anyOf(CapacitySource.started, terminal).get(30, TimeUnit.SECONDS); }
       if (!CapacitySource.started.isDone()) {
         throw new IllegalStateException("Job terminated before source startup");
       }
@@ -171,13 +167,15 @@ public final class CapacityWorkload {
           continue;
         }
         TimeUnit.NANOSECONDS.sleep(remaining); // Driver thread only, never the source mailbox.
+        if (CapacityProcess.coordinator()) { CapacityProcess.syncSource(); }
         if (CapacitySource.finished.isDone()) {
           checkpoint.put("status", "SOURCE_STOPPED_BEFORE_CHECKPOINT");
           break;
         }
         long requested = System.nanoTime();
         checkpoint.put("requestedElapsedNanos", requested - start);
-        long id = cluster.triggerCheckpoint(jobId, CheckpointType.FULL).get(120, TimeUnit.SECONDS);
+        long id = cluster.checkpoint(jobId).get(120, TimeUnit.SECONDS);
+        if (CapacityProcess.coordinator()) { CapacityProcess.await(CapacitySource.completion(id), terminal, 120); }
         CapacitySource.completion(id).get(120, TimeUnit.SECONDS);
         checkpoint.put("id", id);
         checkpoint.put("triggerToCompletionNanos", System.nanoTime() - requested);
@@ -189,9 +187,13 @@ public final class CapacityWorkload {
             ? null : completedTime - snapshotTime);
         checkpoint.put("status", "COMPLETED");
       }
-      CompletableFuture.anyOf(CapacitySource.finished, terminal).get(
-          config.warmupSeconds + config.measurementSeconds + 30, TimeUnit.SECONDS);
-      org.apache.flink.runtime.jobmaster.JobResult result = cluster.requestJobResult(jobId).get(120, TimeUnit.SECONDS);
+      if (CapacityProcess.coordinator()) {
+        CapacityProcess.await(CapacitySource.finished, terminal, config.warmupSeconds + config.measurementSeconds + 30);
+      } else {
+        CompletableFuture.anyOf(CapacitySource.finished, terminal).get(
+            config.warmupSeconds + config.measurementSeconds + 30, TimeUnit.SECONDS);
+      }
+      org.apache.flink.runtime.jobmaster.JobResult result = (org.apache.flink.runtime.jobmaster.JobResult) terminal.get(120, TimeUnit.SECONDS);
       result.toJobExecutionResult(CapacityWorkload.class.getClassLoader());
       CapacityMetrics.capture("terminal", System.nanoTime() - start, config.events(), CapacitySource.emitted);
       List<Map<String, Object>> rows = new ArrayList<>();
@@ -200,6 +202,16 @@ public final class CapacityWorkload {
         rows.addAll(channel.committedRows());
         rejected.addAll(channel.rejectedRows());
       });
+      List<Map<String, Object>> measuredSamples = CapacityMetrics.samples();
+      if (CapacityProcess.coordinator()) {
+        CapacityProcess.export(config.workers);
+        rows.addAll(CapacityProcess.rows("rows", config.workers));
+        rejected.addAll(CapacityProcess.rows("rejected", config.workers));
+        measuredSamples = CapacityProcess.boundarySamples(config.workers, config.writers);
+        report.put("isolatedWorkerBoundaries", measuredSamples);
+        report.put("sourceMeasurement", measurement(CapacityProcess.sourceSamples()));
+        report.put("workerEvidence", "worker-N/{process,measurement-start,offering-end,terminal-metrics,committed-tokens}.json");
+      }
       writeRows(directory, "fake-rows", rows);
       DeliveryVerifier.Result reconciliation = DeliveryVerifier.verify(truth,
           new DeliveryVerifier.Observation(rows, rows, rejected, true),
@@ -210,14 +222,14 @@ public final class CapacityWorkload {
       report.put("rowShapeMatches", shapeMatches);
       Map<String, Object> tokens = new LinkedHashMap<>();
       FakeSnowflake.channels().forEach((name, channel) -> tokens.put(name, channel.committedToken()));
-      report.put("fakeCommittedTokensAtDrain", tokens);
+      report.put("fakeCommittedTokensAtDrain", CapacityProcess.coordinator() ? null : tokens);
       report.put("snapshotReconciliation", shapeMatches && (reconciliation.verdict == DeliveryVerifier.Verdict.PASS
           || reconciliation.verdict == DeliveryVerifier.Verdict.OBSERVED_ONLY) ? "MATCH" : "FAIL");
       report.put("unemittedPlannedEvents", config.events() - CapacitySource.emitted);
       report.put("workloadValidity", !CapacitySource.scheduleMiss && CapacitySource.emitted == config.events()
           && checkpoints.stream().allMatch(checkpoint -> "COMPLETED".equals(checkpoint.get("status")))
           ? "VALID_LOCAL_LOAD" : "LOAD_MISS");
-      Map<String, Object> measurement = measurement(CapacityMetrics.samples());
+      Map<String, Object> measurement = measurement(measuredSamples);
       report.put("measurement", measurement);
       report.put("measurementValidity", Boolean.TRUE.equals(measurement.get("completeBoundaries"))
           && measurement.get("submittedRowsPerSecond") != null ? "COMPLETE_BOUNDARY_METRICS" : "INCOMPLETE");
@@ -225,19 +237,20 @@ public final class CapacityWorkload {
     } catch (Exception error) {
       primary = error;
       report.put("failureType", error.getClass().getName());
+      report.put("failure", error.toString());
       throw error;
     } finally {
       Exception finalFailure = null;
       try {
         if (jobId != null && (terminal == null || !terminal.isDone())) {
-          cluster.cancelJob(jobId).get(10, TimeUnit.SECONDS);
-          cluster.requestJobResult(jobId).get(30, TimeUnit.SECONDS);
+          cluster.cancel(jobId);
+          cluster.result(jobId).get(30, TimeUnit.SECONDS);
         }
       } catch (Exception cleanup) {
         finalFailure = cleanup;
       }
       try {
-        cluster.closeAsync().get(30, TimeUnit.SECONDS);
+        cluster.close();
       } catch (Exception cleanup) {
         if (finalFailure == null) { finalFailure = cleanup; } else { finalFailure.addSuppressed(cleanup); }
       }
@@ -260,7 +273,7 @@ public final class CapacityWorkload {
               config.mode, false, false).write(directory.resolve("reconciliation.json"), "capacity-incomplete",
                   Map.of("runId", runId), Map.of());
         }
-        report.put("samples", CapacityMetrics.samples());
+        report.put("samples", CapacityProcess.coordinator() ? List.of() : CapacityMetrics.samples());
         write(directory.resolve("workload.json"), report);
       } catch (Exception evidenceFailure) {
         if (finalFailure == null) { finalFailure = evidenceFailure; } else { finalFailure.addSuppressed(evidenceFailure); }

@@ -150,6 +150,27 @@ class CapacityTests(unittest.TestCase):
         self.assertEqual(manifest["pacing"]["maximumLatenessNanos"], 50_000_000)
         self.assertEqual(manifest["pacing"]["minimumSpacingNanos"], 25_000_000)
 
+    def test_isolated_scale_out_keeps_per_worker_quotas_fixed(self):
+        args = self.arguments("--backend", "isolated", "--scenario", "workers", "--points", "1", "2")
+        points = capacity.experiment_points(args)
+        self.assertEqual([(p.workers, p.writers, p.cpus, p.memory_mib) for p in points],
+                         [(1, 1, 2, 2048), (2, 2, 2, 2048)])
+        self.assertEqual(capacity.resources(points[1])["scope"], "PER_ISOLATED_WORKER")
+        with self.assertRaises(ValueError):
+            capacity.validate(self.arguments("--backend", "isolated", "--host"))
+
+    def test_internal_network_cleanup_is_owned_and_empty_only(self):
+        owned = {"Name": "capacity-test-net", "Id": "net-id", "Internal": True,
+                 "Labels": {capacity.LABEL: "capacity-test"}, "Containers": {}}
+        with patch("capacity.docker", side_effect=[json.dumps([owned]), ""]) as docker:
+            capacity.remove_network("capacity-test-net", "capacity-test")
+            self.assertEqual(docker.call_args.args, ("network", "rm", "net-id"))
+        for changed in ({"Internal": False}, {"Labels": {}}, {"Containers": {"foreign": {}}}):
+            with patch("capacity.docker", return_value=json.dumps([owned | changed])) as docker:
+                with self.assertRaises(ValueError):
+                    capacity.remove_network("capacity-test-net", "capacity-test")
+                self.assertEqual(docker.call_count, 1)
+
     def test_container_ownership_and_absence(self):
         foreign = {"Name": "/capacity-test", "Config": {"Labels": {capacity.LABEL: "foreign"}}}
         with patch("capacity.docker", return_value=json.dumps([foreign])) as docker:
