@@ -11,3 +11,6 @@ profile.json
 .metals/
 .bloop/
 .bsp/
+.integration-runs/
+.venv-it/
+__pycache__/

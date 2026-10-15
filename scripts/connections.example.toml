@@ -1,0 +1,10 @@
+# Non-secret example only. Use your existing external connections.toml/config.toml.
+[reconciliation]
+account = "YOURORG-YOURACCOUNT"
+user = "YOUR_TEST_USER"
+role = "YOUR_TEST_ROLE"
+warehouse = "YOUR_TEST_WAREHOUSE"
+database = "YOUR_TEST_DATABASE"
+schema = "YOUR_TEST_SCHEMA"
+authenticator = "SNOWFLAKE_JWT"
+private_key_file = "/absolute/path/outside/repo/to/existing-key.p8"

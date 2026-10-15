@@ -54,7 +54,7 @@ From the root of the 0.4.0 source checkout, use JDK 21 and Maven 3.9 or later to
 into your local Maven repository, with real-account tests explicitly disabled:
 
 ```bash
-env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION mvn clean install
+env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean install
 ```
 
 Then add the dependency to your job:
@@ -541,16 +541,57 @@ Use JDK 21 for local verification and Maven 3.9 or later. Connector sources reta
 compilation target; this does not establish Java 11 runtime qualification.
 
 ```bash
-env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION mvn clean verify
+env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify
 ```
 
 This runs unit and Flink MiniCluster tests against in-memory SDK fakes, covering held, failed,
 per-append deadlines, idle-input failures, out-of-order elastic acknowledgements, failed commit waits,
-interruption and job cancellation, restart replay, source-position ordering, rescaling, and
-worker-side customizers. Tests also separate simulated durability from materialization/rejection
+interruption and job cancellation, restart replay, source-position ordering, channel reuse at different
+parallelism, and worker-side customizers. Tests also separate simulated durability from materialization/rejection
 and verify diagnostic safety, status uncertainty and corrected writer-attempt-local counters.
 These are deterministic connector tests, not live verification of SDK retry behavior or server
 status freshness.
+
+`DeliveryVerifierTest` checks an independent synthetic source manifest against observed event IDs,
+source positions and SHA-256 payload digests. It detects gaps, unexpected events, duplicates and
+payload corruption, including damaged results with unchanged row counts. Missing observation,
+rejection or lifecycle evidence cannot yield `PASS`. At-least-once permits duplicates; source-aligned
+exactly-once requires the [documented assumptions](#source-aligned-exactly-once). `NONE` reports
+`OBSERVED_ONLY` for complete matching observations, never a checkpoint-recovery guarantee.
+
+`DeliveryReconciliationMiniClusterTest` covers normal completion in all five mode combinations and
+one controlled failure after a completed Flink checkpoint. It records the checkpoint ID, restored
+source split and replayed events, then reconciles materialized fake rows independently of sink counters
+and tokens. Normal completion uses two sink writers; recovery uses one writer with three ordered source
+partitions. Separate scenarios distinguish durability without materialization, exact fake rejections
+and rows materialized between observation samples. The fake transitions are synchronous: there is
+no wall-clock materialization wait or destination polling. Unknown evidence remains unknown; missing
+rows at the final sample are not proof of permanent loss.
+
+In-flight checkpoint scenarios complete a checkpoint at source index 60, hold SDK work for the next
+30 events, then explicitly trigger another checkpoint. Nonblocking fake-SDK signals establish drain
+entry before a bounded 200 ms negative completion check. Guaranteed modes remain blocked until every
+required acknowledgement or named-channel commit completes, including out-of-order acknowledgements
+and sequential source-partition drains. The checkpoint then completes with only the original 60 rows
+materialized: table visibility is not a checkpoint requirement. `NONE` controls complete the checkpoint
+without draining held work and retain observation-only verdicts.
+
+Separate SDK-failure cases verify the pending checkpoint fails, only the earlier checkpoint was
+complete at restore, and the source restores at index 60 and replays 30 events. The verifier checks
+identities and payloads after replay, including allowed elastic duplicates and source-aligned recovery
+with one partition already committed. An elastic acknowledgement remains pending through writer close
+and can still complete under fake-SDK ownership; the connector never cancels it. Later checkpoints
+after recovery are recorded separately. These cases use one writer and test-controlled SDK transitions,
+not task-manager process loss, concurrent-writer failure or native transport behavior.
+
+Compact JSON verdicts (at most 16 KiB each) are written to
+`snowflake-streaming-flink/target/reconciliation-verdicts/`. They include scenario, build versions,
+source ranges, result counts, lifecycle evidence, deadlines and limitations, without row payloads or
+credentials. Intentional negative cases produce `FAIL` or `INCONCLUSIVE` reports while their JUnit
+tests pass by asserting those outcomes. `mvn clean` removes prior reports. This remains test-only
+coverage: live-table verification, the broader failure-timing matrix and actual savepoint
+restore/rescale remain unverified.
+
 The default command explicitly disables real-account tests. Running them requires separate approval,
 even when credentials are available. The integration test, `SnowflakeSinkIT`, streams 10,000 rows
 into a real table and runs only when these environment variables are set:
@@ -570,10 +611,17 @@ acknowledgement timeouts, and live job cancellation. It writes each scenario's `
 `SNOWFLAKE_LIVE_ROWS` and `SNOWFLAKE_LIVE_ACK_TIMEOUT` (an ISO-8601 duration). Run it on its own with
 `mvn clean verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=SnowflakeSinkLiveValidationIT`.
 
+For a smaller automated real-service check, use the [reconciliation IT runner](scripts/README.md).
+It accepts an external standard Snowflake JWT connection or protected CI environment inputs, captures
+setup/cleanup DDL, and runs only 120 normal events plus one 120-event completed-checkpoint restart.
+Independent destination queries run outside the sink. Snapshot matches do not assert complete
+rejection visibility or service quiescence; full qualification remains explicitly inconclusive.
+
 ## Contributing
 
 Issues and pull requests are welcome. Run
-`env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION mvn clean verify` before opening a pull request.
+`env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify`
+before opening a pull request. Check that Failsafe reports mark all live tests skipped.
 Keep engine-independent code in `core` and Flink-specific code in `flink`.
 
 ## License

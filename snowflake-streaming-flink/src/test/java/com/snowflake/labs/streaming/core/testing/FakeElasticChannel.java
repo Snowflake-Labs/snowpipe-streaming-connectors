@@ -24,6 +24,14 @@ public final class FakeElasticChannel implements SnowflakeStreamingIngestElastic
   public RuntimeException flushFailure;
   public Throwable immediateAckFailure;
   public int statusReads;
+  private volatile CompletableFuture<Void> flushEntered;
+
+  /** Observe the next SDK flush call without preventing the connector from entering its own wait. */
+  public CompletableFuture<Void> observeNextFlush() {
+    CompletableFuture<Void> entered = new CompletableFuture<>();
+    flushEntered = entered;
+    return entered;
+  }
 
   FakeElasticChannel(FakeIngestClient client) {
     this.client = client;
@@ -109,6 +117,10 @@ public final class FakeElasticChannel implements SnowflakeStreamingIngestElastic
   public void initiateFlush() {
     if (flushFailure != null) {
       throw flushFailure;
+    }
+    CompletableFuture<Void> entered = flushEntered;
+    if (entered != null) {
+      entered.complete(null);
     }
   }
 

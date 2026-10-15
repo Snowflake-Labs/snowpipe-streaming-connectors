@@ -71,9 +71,22 @@
   </dependencies>
 
   <build>
+    <testResources>
+      <testResource>
+        <directory>src/test/resources</directory>
+        <filtering>false</filtering>
+        <excludes><exclude>reconciliation-build.properties</exclude></excludes>
+      </testResource>
+      <testResource>
+        <directory>src/test/resources</directory>
+        <filtering>true</filtering>
+        <includes><include>reconciliation-build.properties</include></includes>
+      </testResource>
+    </testResources>
     <plugins>
       <plugin>
-        <!-- Runs *IT tests (real Snowflake) on `mvn verify`; they skip without credentials. -->
+        <!-- Runs *IT tests on verify; unset SNOWFLAKE_URL, SNOWFLAKE_LIVE_VALIDATION and
+             RECON_LIVE_APPROVED for offline verification. Credentials alone do not define the gates. -->
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-failsafe-plugin</artifactId>
         <executions>

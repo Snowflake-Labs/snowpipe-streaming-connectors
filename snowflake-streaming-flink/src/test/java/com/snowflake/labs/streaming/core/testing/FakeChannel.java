@@ -26,6 +26,8 @@ public final class FakeChannel implements SnowflakeStreamingIngestChannel {
   private String bufferedToken;
   private volatile boolean closed;
   private volatile CompletableFuture<Void> pendingCommitWait;
+  private CompletableFuture<CompletableFuture<Void>> controlledWaitEntered;
+  private Predicate<String> controlledPredicate;
   public RuntimeException statusFailure;
   public RuntimeException flushFailure;
   public RuntimeException closeFailure;
@@ -72,13 +74,36 @@ public final class FakeChannel implements SnowflakeStreamingIngestChannel {
       throw flushFailure;
     }
     if (!client.holdCommits) {
-      state.commit(new ArrayList<>(buffered), bufferedToken);
-      buffered.clear();
+      releaseCommit();
     }
   }
 
+  /** Opt-in event-driven wait for checkpoint tests; no poller or synthetic timeout is started. */
+  public synchronized CompletableFuture<CompletableFuture<Void>> controlCommitWait() {
+    controlledWaitEntered = new CompletableFuture<>();
+    return controlledWaitEntered;
+  }
+
+  /** Fake server progress, independent of materialization and the client's hold flag. */
+  public synchronized void releaseCommit() {
+    checkOpen();
+    state.commit(new ArrayList<>(buffered), bufferedToken);
+    buffered.clear();
+    if (controlledPredicate != null && controlledPredicate.test(state.committedToken())) {
+      pendingCommitWait.complete(null);
+    }
+  }
+
+  /** Fake SDK failure; the connector must not complete or cancel this future itself. */
+  public synchronized void failControlledCommit(Throwable error) {
+    if (controlledPredicate == null) {
+      throw new IllegalStateException("No controlled commit wait entered");
+    }
+    pendingCommitWait.completeExceptionally(error);
+  }
+
   @Override
-  public CompletableFuture<Void> waitForCommit(Predicate<String> predicate, Duration timeout) {
+  public synchronized CompletableFuture<Void> waitForCommit(Predicate<String> predicate, Duration timeout) {
     if (commitFailure != null) {
       return CompletableFuture.failedFuture(commitFailure);
     }
@@ -86,6 +111,12 @@ public final class FakeChannel implements SnowflakeStreamingIngestChannel {
       return CompletableFuture.completedFuture(null);
     }
     CompletableFuture<Void> f = new CompletableFuture<>();
+    if (controlledWaitEntered != null) {
+      pendingCommitWait = f;
+      controlledPredicate = predicate;
+      controlledWaitEntered.complete(f);
+      return f;
+    }
     if (client.stallCommitWaits) {
       pendingCommitWait = f;
       return f;
@@ -115,7 +146,7 @@ public final class FakeChannel implements SnowflakeStreamingIngestChannel {
     return f;
   }
 
-  /** The last commit wait left pending by {@link FakeIngestClient#stallCommitWaits}. */
+  /** The last stalled or explicitly controlled SDK commit future. */
   public CompletableFuture<Void> pendingCommitWait() {
     return pendingCommitWait;
   }

@@ -24,15 +24,21 @@ snowflake-streaming-flink/       Flink module (directory name = artifactId)
 ## Build and test
 
 ```bash
-env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION mvn clean verify
+env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify
 ```
 
 - Always build with `clean`. IDE builds that write into `target/` can leave stale classes that
   cause misleading compile or JUnit errors.
 - Unit tests and `SnowflakeSinkMiniClusterTest` run against fakes and need no credentials.
-- Disable real-account tests explicitly with both gates unset as above. Running `SnowflakeSinkIT`
-  or `SnowflakeSinkLiveValidationIT` requires separate approval, even when credentials are available.
+- Disable real-account tests explicitly with all three gates unset as above. Running `SnowflakeSinkIT`,
+  `SnowflakeSinkLiveValidationIT` or `SnowflakeSinkReconciliationIT` requires separate approval, even
+  when credentials are available.
   See the README for their environment gates. Never commit credentials, keys or `profile.json`.
+- `scripts/reconciliation_it.py` is the separately approved, bounded real-service path. It creates
+  one unique table and performs external verification queries; never infer permission to run it from
+  local-test approval. `RECON_LIVE_APPROVED` gates only `SnowflakeSinkReconciliationIT`; unset it as
+  well as the two existing live gates for a credential-free verification run. `.integration-runs/`
+  contains ignored local synthetic evidence, not committed credentials or production payloads.
 
 ## Design rules
 
@@ -111,7 +117,8 @@ Do not create duplicate connector issues or another board.
 
 ## Change checklist
 
-1. `env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION mvn clean verify` passes.
+1. `env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify` passes;
+   verify Failsafe reports show every live test skipped.
 2. New behaviour has a test. Prefer the fakes in `core/testing`. Add to `SnowflakeSinkIT` when
    the behaviour depends on the real service.
 3. Update the README when user-visible behaviour, configuration or limitations change.
