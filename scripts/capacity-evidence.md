@@ -19,11 +19,12 @@ Branch: `test/capacity-harness`. Baseline branch `test/capacity-baseline` remain
 No production runtime Java or POM changes. One fixed destination remains `DB.PUBLIC.EVENTS` in the
 fakes. No real SDK transport, credentials, account operations, push, PR, merge or release occurred.
 
-## Final-source default repeat evidence
+## Preserved pre-review default repeat evidence
 
 Built image: `sha256:9baf53535cbd8edf046b6314cd34f16d684aa29de64b5277eae689b9b326b2c1`.
 Maven 3.10.0; host and container JDK 21.0.6; Linux arm64 container; Flink 2.1.3; connector 0.4.0;
-SDK 1.8.1. Final-source trials ran at `11f5d10` before documentation-only closeout changes.
+SDK 1.8.1. These historical trials ran at `11f5d10`; they are preserved, not rewritten by the
+subsequent review corrections below. The user reports HC independently verified the three defaults.
 
 Every trial below planned, emitted and independently matched **350 events**. All retained the original
 35-second offering window, six scheduled checkpoints, zero missing/unexpected/corrupt/duplicate rows,
@@ -70,10 +71,10 @@ that observed interval. It does **not** mean a missing planned event: independen
 
 | Criterion | Confirmed implementation and verification | Remaining boundary |
 |---|---|---|
-| Independent workload/topology controls | CLI/config bounds; five mode tests; profiles/shapes/skew; MiniCluster and isolated workers; observed quota checks | Synthetic local workloads, not service qualification |
+| Independent workload/topology controls | CLI/config bounds; five mode tests; profiles/shapes; corrected hot-tail routing independently tested at 1/2/4/10/16 partitions; isolated worker processes and observed quota checks | Synthetic local workloads, not service qualification |
 | Pin/capture versions, topology, quotas, checkpoints | Immutable image, source hashes, Git revision, compile-version check, per-worker resolved Flink config and launch limits | Service quotas unavailable offline |
-| Measurement semantics and availability | Separate demand/emission/append return/fake durability/materialization; checkpoint/stall recovery; CPU/heap/GC/RSS; scoped fake counts; worker boundary skew | Real ACK/query-visible rates, native counts, container consumption and process-restart recovery explicitly unavailable |
-| Separate scenarios/repeats/uncertainty | Load, isolated worker scale-out and writer/channel-density axes; warm-up; all-trial mean/range/sample deviation; fail/missing trials never excluded | No confidence interval or live scaling envelope asserted |
+| Measurement semantics and availability | Immutable half-open planned-phase demand; sampled-window newly-due/emitted/append return and opening/closing backlog; fake durability/materialization; checkpoint/stall recovery; CPU/heap/GC/RSS; scoped fake counts; worker boundary skew | Real ACK/query-visible rates, native counts, container consumption and process-restart recovery explicitly unavailable |
+| Separate scenarios/repeats/uncertainty | Load, isolated worker scale-out and writer/channel-density axes; warm-up; all-trial mean/range/sample deviation; fail/missing trials never excluded; scale-out rejects MiniCluster and requires distinct active process/client evidence on every worker | No confidence interval or live scaling envelope asserted |
 | Bounds, quiescence, teardown and partial failures | Fixed offering window and export bounds; bounded waits; source termination; owned process groups/containers/internal network; interruption/failure tests | SIGKILL/host death requires supervisor cleanup |
 | Independent reconciliation and invalid evidence | Immutable full truth before execution, bounded row parts, identity/position/payload and wide-shape checks, required verdict gate, incomplete artifacts | No live execution exists; any future live path must supply independent destination evidence before qualification |
 
@@ -82,7 +83,96 @@ local functionality. A real-service backend and parent scaling-envelope experime
 implemented or qualified here; neither a passing fake run nor the prior tiny live IT closes that work.
 No live approval is requested by this record. No tracker checkbox was changed.
 
-## Verification
+## Review corrections and smallest deployable process path
+
+The earlier hot-skew implementation was wrong: tail routing reused the global event index, so ten
+partitions received only `p0/p8/p9`; copied truth made reconciliation blind to this defect. The corrected
+contract sends eight of every ten to `p0` and advances the remaining events continuously through
+`p1..p(N-1)`. N=1 uses only `p0`; partial blocks are prefixes. Literal tail sequences and histograms,
+independent of both routing and cursor-based truth generation, now check 1/2/4/10/16 partitions.
+
+The earlier measurement field names also obscured two different denominators. `plannedPhases` now
+records 50 warm-up and 300 measurement events for the defaults, unchanged by sampling. The sampled
+source window independently records 299 newly due events, 300 emissions and opening/closing backlog
+1/0. Exact, delayed, zero-warm-up and burst boundary regressions verify the accounting identity.
+No pacing deadlines, expected identities or offering duration changed.
+
+The smallest deployable worker path is the existing **single-host Docker isolated backend**, not
+MiniCluster: one fixed standalone Flink coordinator plus 1..4 separate TaskManager containers/JVMs,
+per-worker quotas and client pools, one internal-only network, mounted compiled classes and bounded
+evidence exchange. No Kubernetes, cloud provisioning, multi-host clocks or live credentials are needed.
+`--scenario workers` now requires `--backend isolated`. Python checks unique container/process IDs,
+matching process/export records, all configured writer counters, worker-local clients and nonzero
+work on every worker. Equal namespace-local PIDs do not imply shared JVMs. Missing/duplicate/idle
+worker evidence fails rather than qualifying registered containers as process-level scale-out.
+
+Reproduce the local process acceptance check with:
+
+```bash
+python3 scripts/capacity.py local --backend isolated --scenario workers --points 1 2 \
+  --partitions 10 --skew hot --mode EXACTLY_ONCE --rate 10 --warmup 1 --duration 9 \
+  --checkpoint 2 --repeats 2 \
+  --image sha256:9baf53535cbd8edf046b6314cd34f16d684aa29de64b5277eae689b9b326b2c1
+```
+
+Acceptance requires all four trials to reconcile 100/100 within 10 seconds, the actual histogram
+`[80,3,3,2,2,2,2,2,2,2]`, two distinct active worker processes at the two-worker point, fixed
+per-worker 2 CPU/2 GiB/1 GiB heap and fixed coordinator 1 CPU/2 GiB, and no owned resources left over.
+These are implementation checks, not measured Snowflake scaling qualification.
+
+Review commits (all local, on `test/capacity-harness`):
+
+- `6a75251e110575852e6812529279dcd20c5e26f9` - correct hot-tail distribution and independent tests.
+- `46c2b3b3c50f3ed36f81993c81270a01d38f683f` - planned-phase versus sampled-window accounting.
+- `6e499c11130672ad88a6e42d5074de9fdf26738e` - require isolated, active worker-process evidence.
+- `9e9020628deb1703dcf94e95e327d918139208c3` - bounded single-descriptor source rendezvous reads.
+
+## Corrected-source verification
+
+Defaults at `6e499c1`: `capacity-experiment-fd41caa19bb04553acfe6e404a2bc182`, all three passed
+350 planned/emitted/matched within 35 seconds, 300 planned measurement events, 299 newly due,
+300 sampled emissions, backlog 1/0 and `sourceFlowBalanceValid=true`:
+
+| Trial directory under `.integration-runs/` | Last collection (seconds) |
+|---|---:|
+| `capacity-de09d6b6ba4d42fbb35f89011d688389` | 34.902060974 |
+| `capacity-d2f1c3b033b94ff5963d2d70945f67a5` | 34.904795725 |
+| `capacity-ac70f0d5012843018e15a2c6aa1ce1b1` | 34.904118600 |
+
+Initial corrected isolated experiment `capacity-experiment-c7630711dc7d471dbd4e6e4f3e5e7a69`
+remains **invalid**: three trials passed; `capacity-8125f29819684cb8a8a64f98fd24937f` failed when
+`source.json` disappeared between existence/size checks and opening it. The underlying bind-mount
+replacement cause is inferred; the FileNotFoundException and failed verdict are confirmed. The fix
+reads one bounded descriptor, treating absence as unavailable only under the existing deadline;
+corrupt/oversized evidence still fails. No historical verdict was changed or failed trial excluded.
+
+New isolated experiment at `9e90206`: `capacity-experiment-d206fc92cfb94ab8b974af4f95f6fd16`,
+**all four passed**. Independent inspection of actual row parts confirmed the literal histogram above
+in every trial, along with 100/100 reconciliation and process/client evidence:
+
+| Worker count | Trial directory | Last collection (seconds) | Per-worker append returns |
+|---|---|---:|---|
+| 1 | `capacity-e0b2462b58b242f7b88c73b3b184b786` | 9.900593588 | 100 |
+| 1 | `capacity-27a9bc9f17b048c6859486e3376d1193` | 9.900565255 | 100 |
+| 2 | `capacity-9b04c1f39f9643789a95c5f58c1242be` | 9.900475088 | 89, 11 |
+| 2 | `capacity-bc8ac48e835d4a08ba7c59276418eb53` | 9.900310253 | 11, 89 |
+
+Each worker created one fake client. Both two-worker trials had distinct process UUIDs/container IDs,
+and both workers did work; placement order varied without changing deterministic source routing.
+The rendezvous-only change after the default trials does not execute in the default MiniCluster path.
+
+- Final Python suite: **41 passed**.
+- Final clean Maven verify: **276 offline tests passed**, zero failures/errors; all seven live cases
+  individually skipped (1 ordinary, 5 validation, 1 reconciliation).
+- Production JAR excludes capacity/test reporter classes. No owned containers or networks remained.
+- Baseline branch and all three HC-reviewed saved defaults were rechecked and preserved.
+
+No material design decision remains for these review corrections. The complete local implementation
+mapping is above; Keith owns sign-off/closure, with no tracker changes authorized. Actual Snowflake
+capacity/scale-out qualification still needs separately reviewed real-service execution and independent
+destination observations. No live check is requested or claimed as necessary for these local corrections.
+
+## Historical pre-review verification
 
 - `python3 -m unittest discover -s scripts -p 'test_*.py'`: 40 passed.
 - `env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify`:
