@@ -67,13 +67,15 @@ public final class FakeIngestClient implements SnowflakeStreamingIngestClient {
     return channels.get(channelName);
   }
 
+  public synchronized int channelOpenCount() { return openCalls; }
+
   @Override
   public OpenChannelResult openChannel(String channelName) {
     return openChannel(channelName, null);
   }
 
   @Override
-  public OpenChannelResult openChannel(String channelName, String offsetToken) {
+  public synchronized OpenChannelResult openChannel(String channelName, String offsetToken) {
     openCalls++;
     if (openFailure != null) {
       throw openFailure;
