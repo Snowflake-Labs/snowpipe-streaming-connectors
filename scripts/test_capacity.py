@@ -111,6 +111,45 @@ class CapacityTests(unittest.TestCase):
             self.assertEqual(status["snapshotReconciliation"], "INCOMPLETE")
             self.assertEqual(status["failureType"], "RuntimeError")
 
+    def test_primary_failure_survives_container_cleanup_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "scripts").mkdir()
+            (Path(root) / "scripts/capacity.Dockerfile").write_text("test recipe")
+            args = self.arguments("--image", "sha256:" + "a" * 64)
+            with patch("capacity.ROOT", Path(root)), patch("capacity.shared.source_fingerprints", return_value={}), \
+                    patch("capacity.Path.relative_to", return_value=Path("fixture")), \
+                    patch("capacity.subprocess.check_output", side_effect=["revision", ""]), \
+                    patch("capacity.shared.run_process"), \
+                    patch("capacity.docker", side_effect=[json.dumps([{"Id": args.image}]), "created"]), \
+                    patch("capacity.inspect_owned", return_value={}), \
+                    patch("capacity.check_resources", side_effect=ValueError("original failure")), \
+                    patch("capacity.stop_container", side_effect=TimeoutError("cleanup failed")):
+                status = capacity.local(args)
+            self.assertEqual(status["failureType"], "ValueError")
+            self.assertEqual(status["failure"], "original failure")
+            self.assertEqual(status["cleanupFailureType"], "TimeoutError")
+            persisted = json.loads(next(Path(root).rglob("status.json")).read_text())
+            self.assertEqual(persisted, status)
+
+    def test_interrupt_keeps_attempt_link_and_prevents_next_trial(self):
+        with tempfile.TemporaryDirectory() as root:
+            with patch("capacity.ROOT", Path(root)), \
+                    patch("capacity.local", side_effect=capacity.shared.TerminationRequested(15)) as local:
+                with self.assertRaises(capacity.shared.TerminationRequested):
+                    capacity.experiment(self.arguments("--repeats", "3"))
+            self.assertEqual(local.call_count, 1)
+            report = json.loads(next(Path(root).rglob("experiment.json")).read_text())
+            trial = report["points"][0]
+            self.assertEqual(trial["attemptedTrials"], 1)
+            self.assertEqual(trial["completedTrials"], 0)
+            self.assertTrue(trial["trials"][0]["runId"].startswith("capacity-"))
+
+    def test_burst_manifest_records_actual_schedule(self):
+        manifest = capacity.validate(self.arguments("--profile", "burst"))
+        self.assertIn("2*rate", manifest["pacing"]["schedule"])
+        self.assertEqual(manifest["pacing"]["maximumLatenessNanos"], 50_000_000)
+        self.assertEqual(manifest["pacing"]["minimumSpacingNanos"], 25_000_000)
+
     def test_container_ownership_and_absence(self):
         foreign = {"Name": "/capacity-test", "Config": {"Labels": {capacity.LABEL: "foreign"}}}
         with patch("capacity.docker", return_value=json.dumps([foreign])) as docker:

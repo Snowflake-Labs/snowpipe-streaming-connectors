@@ -62,7 +62,8 @@ def validate(args):
             "rateRowsPerSecond": args.rate, "payloadUtf8Bytes": args.payload_bytes,
             "warmupSeconds": args.warmup, "measurementSeconds": args.duration,
             "seed": args.seed, "plannedEvents": events, "payloadBytesTotal": events * args.payload_bytes,
-            "pacing": {"schedule": "start + floor(index * 1e9 / rate)",
+            "pacing": {"schedule": ("start + floor(index * 1e9 / rate)" if args.profile == "steady" else
+                                   "start + floor(index/rate)*1e9 + floor((index%rate)*1e9/(2*rate))"),
                        "maximumLatenessNanos": interval,
                        "minimumSpacingNanos": interval // 2,
                        "onMiss": "STOP_OFFERING_KEEP_FULL_TRUTH"},
@@ -266,7 +267,7 @@ def read_json(path):
 
 def experiment_points(args):
     points = args.points or [getattr(args, {"capacity": "rate", "workers": "workers", "density": args.density_axis}[args.scenario])]
-    if len(points) > 6 or len(set(points)) != len(points):
+    if len(points) > 6 or len(set(points)) != len(points) or args.workers < 1:
         raise ValueError("Use 1..6 distinct explicit experiment points")
     result = []
     for point in points:
@@ -294,7 +295,8 @@ def summarize(trials, requested):
     valid = [trial["submittedRowsPerSecond"] for trial in trials
              if trial.get("state") == "LOCAL_HARNESS_PASS_NOT_SERVICE_CAPACITY"]
     complete = len(trials) == requested and len(valid) == requested
-    return {"requestedTrials": requested, "completedTrials": len(trials), "validTrials": len(valid),
+    return {"requestedTrials": requested, "attemptedTrials": len(trials),
+            "completedTrials": sum("finishedAt" in trial for trial in trials), "validTrials": len(valid),
             "state": "COMPLETE_LOCAL_ONLY" if complete else "INCOMPLETE_OR_INVALID",
             "allTrialMean": statistics.mean(valid) if complete else None,
             "sampleStddev": statistics.stdev(valid) if complete and len(valid) > 1 else None,
@@ -312,10 +314,10 @@ def experiment(args):
               "state": "INCOMPLETE", "points": []}
     shared.write_json(directory / "experiment.json", report)
     try:
-        for index, point in enumerate(points):
+        for point in points:
             trials = []
             report["points"].append(summarize(trials, args.repeats))
-            for repeat in range(args.repeats):
+            for _ in range(args.repeats):
                 run_id = "capacity-" + uuid.uuid4().hex
                 trials.append({"state": "INCOMPLETE", "runId": run_id})
                 report["points"][-1] = summarize(trials, args.repeats)

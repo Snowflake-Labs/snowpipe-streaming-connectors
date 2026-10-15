@@ -113,7 +113,7 @@ public final class CapacityMetrics implements MetricReporter {
       for (int index = 0; index < appends; index++) {
         if (!channel.ack(index).isDone()) { pendingAcks++; }
       }
-      namedOpens += client.openCalls;
+      namedOpens += client.channelOpenCount();
     }
     sample.put("fakePendingElasticAppends", pendingAcks);
     sample.put("fakeUsedElasticChannels", elasticChannels);
