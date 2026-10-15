@@ -54,7 +54,7 @@ From the root of the 0.4.0 source checkout, use JDK 21 and Maven 3.9 or later to
 into your local Maven repository, with real-account tests explicitly disabled:
 
 ```bash
-env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION mvn clean install
+env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean install
 ```
 
 Then add the dependency to your job:
@@ -541,7 +541,7 @@ Use JDK 21 for local verification and Maven 3.9 or later. Connector sources reta
 compilation target; this does not establish Java 11 runtime qualification.
 
 ```bash
-env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION mvn clean verify
+env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify
 ```
 
 This runs unit and Flink MiniCluster tests against in-memory SDK fakes, covering held, failed,
@@ -620,7 +620,8 @@ rejection visibility or service quiescence; full qualification remains explicitl
 ## Contributing
 
 Issues and pull requests are welcome. Run
-`env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION mvn clean verify` before opening a pull request.
+`env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify`
+before opening a pull request. Check that Failsafe reports mark all live tests skipped.
 Keep engine-independent code in `core` and Flink-specific code in `flink`.
 
 ## License

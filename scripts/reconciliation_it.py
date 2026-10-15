@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
@@ -23,12 +24,89 @@ SQL = Path(__file__).resolve().parent / "sql"
 WAIT_SECONDS = 120
 MAX_ROWS = 512
 MAX_EXPORT_BYTES = 1024 * 1024
+TERMINATE_GRACE_SECONDS = 30
+KILL_WAIT_SECONDS = 10
 SAFE_FIELDS = ("account", "host", "user", "role", "warehouse", "database", "schema")
 FIELDS = SAFE_FIELDS + ("authenticator", "private_key_file", "private_key_file_pwd", "private_key")
 
 
 class ConfigurationError(ValueError):
     pass
+
+
+class TerminationRequested(BaseException):
+    def __init__(self, signum):
+        self.signum = signum
+
+
+def request_termination(signum, frame):
+    # A second TERM/INT must not interrupt group cleanup or the stopped-status write.
+    for interrupt in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(interrupt, signal.SIG_IGN)
+    raise TerminationRequested(signum)
+
+
+@contextmanager
+def defer_termination():
+    """Record signals during Popen until the child handle exists; do not block them in the child."""
+    pending = []
+    previous = {signum: signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGINT)}
+    for signum in previous:
+        signal.signal(signum, lambda received, frame: pending.append(received))
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+        if pending:
+            request_termination(pending[0], None)
+
+
+@contextmanager
+def protect_cleanup():
+    pending = []
+    completed = False
+    previous = {signum: signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGINT)}
+    for signum, handler in previous.items():
+        if handler != signal.SIG_IGN:
+            signal.signal(signum, lambda received, frame: pending.append(received))
+    try:
+        yield
+        completed = True
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+        if pending and completed:
+            request_termination(pending[0], None)
+
+
+def group_exists(process):
+    process.poll()  # Reap the direct child even if other members keep its process group alive.
+    try:
+        os.killpg(process.pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # An uninspectable group is not proof of exit. Keep waiting within the same deadline.
+        return True
+
+
+def stop_process_group(process):
+    """Wait for the whole owned group, not just Maven's group leader."""
+    for signum, grace in ((signal.SIGTERM, TERMINATE_GRACE_SECONDS), (signal.SIGKILL, KILL_WAIT_SECONDS)):
+        if not group_exists(process):
+            process.wait(timeout=KILL_WAIT_SECONDS)
+            return
+        try:
+            os.killpg(process.pid, signum)
+        except ProcessLookupError:
+            pass
+        deadline = time.monotonic() + grace
+        while group_exists(process) and time.monotonic() < deadline:
+            time.sleep(0.02)
+    if group_exists(process) or process.poll() is None:
+        raise RuntimeError("Child process group still exists after bounded termination; supervisor cleanup required")
 
 
 def identifier(value):
@@ -173,19 +251,16 @@ def maven(env, timeout):
     command = ["mvn", "-q", "-f", str(ROOT / "pom.xml"), "clean", "verify", "-Dtest=NONE",
                "-Dsurefire.failIfNoSpecifiedTests=false", "-Dit.test=SnowflakeSinkReconciliationIT"]
     # Do not capture unbounded logs or serialize credentials into command arguments.
-    process = subprocess.Popen(command, env=env, start_new_session=True)
+    process = None
     try:
+        with defer_termination():
+            process = subprocess.Popen(command, env=env, start_new_session=True)
         if process.wait(timeout=timeout) != 0:
             raise RuntimeError("Selected reconciliation IT failed; inspect local Maven reports")
-    except BaseException:
-        if process.poll() is None:
-            os.killpg(process.pid, signal.SIGTERM)
-            try:
-                process.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait(timeout=10)
-        raise
+    finally:
+        if process is not None:
+            with protect_cleanup():
+                stop_process_group(process)
 
 
 def normalize_rows(rows, run_id):
@@ -379,14 +454,23 @@ def main():
     if os.name != "posix":
         print("This process-group cleanup runner currently requires macOS or Linux", file=sys.stderr)
         return 2
+    previous = {signum: signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGINT)}
+    for signum in previous:
+        signal.signal(signum, request_termination)
     try:
         {"run": run, "resume": resume, "cleanup": cleanup}[args.action](args)
+    except TerminationRequested as error:
+        print("IT terminated; local child group cleanup completed; remote outcome may be unknown", file=sys.stderr)
+        return 128 + error.signum
     except ConfigurationError as error:
         print(str(error), file=sys.stderr)  # Only fixed, secret-free messages authored here.
         return 2
     except (Exception, KeyboardInterrupt) as error:
         print("IT stopped (" + type(error).__name__ + "); no automatic retry or object removal", file=sys.stderr)
         return 1
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
     return 0
 
 

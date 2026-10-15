@@ -92,6 +92,23 @@ deadline is not shortened or qualified by this test. The runner bounds child-pro
 is 900 seconds with cleanup grace. Native SDK retries remain SDK-owned; source limits do not bound
 billed retries or service-side late arrivals. No hard memory or dollar billing cap is claimed.
 
+SIGTERM/SIGINT sent to the runner enter its stopped-status path and terminate Maven's entire separate
+process group, including its Flink/JVM descendants. The runner reaps its direct child and waits for the
+group to disappear, even if Maven's leader exits first. TERM/INT during launch is deferred until the
+child handle is recorded; repeated signals do not interrupt cleanup. After 30 seconds it escalates to
+SIGKILL and waits up to another 10 seconds. A surviving group is an error, not successful cleanup.
+This is local process-lifecycle checking, not destination polling. Offline regressions use harmless
+Python child/grandchild processes and real OS signals; no ingestion is needed to test termination.
+
+**SIGKILL of the runner cannot be caught.** It can prevent child cleanup and status/artifact writes;
+host failure has the same limitation. CI must supervise the whole job container/process tree and allow
+at least 40 seconds for graceful shutdown before forced termination. A child that deliberately escapes
+the owned process group also requires supervisor cleanup. Even successfully killing every local process
+does not cancel data already accepted by Snowflake or prove service quiescence. Retain evidence and
+confirm local ingestion has stopped before explicitly cleaning up the table.
+Python signal dispatch can also wait for a native call to return; the supervisor's whole-job limit
+remains necessary. Process-group permission errors stop the runner as failures, not successful cleanup.
+
 Four destination SELECTs maximum, 30-second statement and 15-second queue limits, 512 rows per
 snapshot with a 513th-row overflow sentinel, and a 1 MiB artifact limit. Overflow or malformed values
 stop the run rather than truncating data. No deduplication or filtering to expected event IDs is done.
@@ -144,3 +161,6 @@ before cleanup; the runner cannot prove remote quiescence. Never re-ingest the s
 python3 -m unittest discover -s scripts -p 'test_*.py'
 env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify
 ```
+
+All three variables must be removed even if a shell or CI environment already sets them. Verify the
+Failsafe XML reports mark every live test skipped; a successful Maven exit alone is not that check.

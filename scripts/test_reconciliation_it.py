@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 from decimal import Decimal
 from pathlib import Path
 import tempfile
@@ -141,6 +142,36 @@ class ConfigurationTests(unittest.TestCase):
                     runner.scenarios(None, config, b"dummy-bytes", {}, root, time.monotonic())
                 maven.assert_not_called()
                 snapshot.assert_not_called()
+
+    def test_signal_during_cleanup_cannot_hide_cleanup_failure(self):
+        previous = {signum: signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGINT)}
+        try:
+            for signum in previous:
+                signal.signal(signum, runner.request_termination)
+            with self.assertRaisesRegex(RuntimeError, "cleanup failure"):
+                with runner.protect_cleanup():
+                    signal.raise_signal(signal.SIGTERM)
+                    raise RuntimeError("cleanup failure")
+        finally:
+            for signum, handler in previous.items():
+                signal.signal(signum, handler)
+
+    def test_denied_group_probe_is_not_proof_of_exit(self):
+        process = MagicMock(pid=123)
+        with patch.object(runner.os, "killpg", side_effect=PermissionError):
+            self.assertTrue(runner.group_exists(process))
+        process.poll.assert_called_once()
+
+    def test_bounded_cleanup_reports_a_group_that_never_disappears(self):
+        process = MagicMock(pid=123)
+        with patch.object(runner, "group_exists", return_value=True), \
+                patch.object(runner.os, "killpg") as killpg, \
+                patch.object(runner, "TERMINATE_GRACE_SECONDS", 0), \
+                patch.object(runner, "KILL_WAIT_SECONDS", 0):
+            with self.assertRaisesRegex(RuntimeError, "supervisor cleanup required"):
+                runner.stop_process_group(process)
+        self.assertEqual([call.args for call in killpg.call_args_list],
+                         [(123, signal.SIGTERM), (123, signal.SIGKILL)])
 
 
 if __name__ == "__main__":
