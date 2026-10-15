@@ -29,24 +29,41 @@ class CapacityWorkloadTest {
   }
 
   @Test
-  void fakeClockPacingNeverCatchesUpOrEmitsAfterWindow() {
+  void repeatedSchedulingDelayDoesNotAccumulate() {
     CapacityConfig config = new CapacityConfig(10, 32, 5, 30, 5, 1);
     CapacityPacer pacer = new CapacityPacer(config);
-    long elapsed = 0;
     for (int emitted = 0; emitted < 350; emitted++) {
+      long elapsed = pacer.scheduled(emitted) + 2_000_000;
       assertThat(pacer.delay(elapsed, emitted)).isZero();
+      assertThat(pacer.missed(elapsed, emitted)).isFalse();
       pacer.emittedAt(elapsed);
-      assertThat(pacer.delay(elapsed, emitted + 1)).isEqualTo(100_000_000);
-      elapsed += 100_000_000;
+      assertThat(pacer.delay(elapsed, emitted + 1)).isEqualTo(98_000_000);
     }
-    assertThat(pacer.ended(elapsed)).isTrue();
-    pacer = new CapacityPacer(config);
-    pacer.emittedAt(0);
-    assertThat(pacer.due(2_000_000_000L)).isEqualTo(21);
-    assertThat(pacer.delay(2_000_000_000L, 1)).isZero();
-    pacer.emittedAt(2_000_000_000L);
-    assertThat(pacer.delay(2_000_000_000L, 2)).isEqualTo(100_000_000);
     assertThat(pacer.ended(config.durationNanos())).isTrue();
+  }
+
+  @Test
+  void catchupIsSpacedAndStallsCannotChangeTruthOrWindow() {
+    CapacityConfig config = new CapacityConfig(10, 32, 5, 30, 5, 1);
+    CapacityPacer pacer = new CapacityPacer(config);
+    pacer.emittedAt(0);
+    assertThat(pacer.missed(200_000_000, 1)).isFalse();
+    pacer.emittedAt(200_000_000);
+    assertThat(pacer.delay(200_000_000, 2)).isEqualTo(50_000_000);
+    assertThat(pacer.missed(200_000_001, 1)).isTrue();
+    assertThat(pacer.missed(2_000_000_000L, 1)).isTrue();
+    assertThat(config.truth()).hasSize(350);
+    assertThat(pacer.ended(35_000_000_000L)).isTrue();
+    assertThat(pacer.delay(35_000_000_000L, 2)).isZero();
+  }
+
+  @Test
+  void rationalScheduleHasNoRoundingDrift() {
+    CapacityPacer pacer = new CapacityPacer(new CapacityConfig(3, 32, 0, 120, 5, 1));
+    assertThat(pacer.scheduled(3)).isEqualTo(1_000_000_000L);
+    assertThat(pacer.due(333_333_332)).isEqualTo(1);
+    assertThat(pacer.due(333_333_333)).isEqualTo(2);
+    assertThat(pacer.scheduled(359)).isEqualTo(119_666_666_666L);
   }
 
   @Test

@@ -21,6 +21,8 @@ final class CapacitySource extends NumberSequenceSource {
   static volatile long startNanos;
   static volatile long maxEmissionLatenessNanos;
   static volatile long collectNanos;
+  static volatile long lastCollectCompletedElapsedNanos;
+  static volatile boolean scheduleMiss;
   static final java.util.Map<Long, Long> CHECKPOINT_OFFSETS = new java.util.concurrent.ConcurrentHashMap<>();
   static final java.util.Map<Long, Long> CHECKPOINT_TIMES = new java.util.concurrent.ConcurrentHashMap<>();
   static final java.util.Map<Long, Long> CHECKPOINT_COMPLETED_TIMES = new java.util.concurrent.ConcurrentHashMap<>();
@@ -34,6 +36,8 @@ final class CapacitySource extends NumberSequenceSource {
     startNanos = 0;
     maxEmissionLatenessNanos = 0;
     collectNanos = 0;
+    lastCollectCompletedElapsedNanos = 0;
+    scheduleMiss = false;
     CHECKPOINT_OFFSETS.clear();
     CHECKPOINT_TIMES.clear();
     CHECKPOINT_COMPLETED_TIMES.clear();
@@ -102,7 +106,8 @@ final class CapacitySource extends NumberSequenceSource {
         measured = true;
         CapacityMetrics.capture("measurement-start", elapsed, due(config, elapsed), emitted);
       }
-      if (pacer.ended(elapsed)) {
+      if (pacer.missed(elapsed, emitted)) { scheduleMiss = true; }
+      if (pacer.ended(elapsed) || scheduleMiss) {
         if (!ended) {
           ended = true;
           CapacityMetrics.capture("offering-end", elapsed, config.events(), emitted);
@@ -121,9 +126,11 @@ final class CapacitySource extends NumberSequenceSource {
       }
       InputStatus status = super.pollNext(output);
       if (nextIndex > emitted) {
-        collectNanos += System.nanoTime() - now;
+        lastCollectCompletedElapsedNanos = System.nanoTime() - startNanos;
+        collectNanos += lastCollectCompletedElapsedNanos - elapsed;
+        if (lastCollectCompletedElapsedNanos >= config.durationNanos()) { scheduleMiss = true; }
         maxEmissionLatenessNanos = Math.max(maxEmissionLatenessNanos,
-            elapsed - emitted * config.intervalNanos());
+            elapsed - pacer.scheduled(emitted));
         emitted = nextIndex;
         pacer.emittedAt(elapsed);
       }

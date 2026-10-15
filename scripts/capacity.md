@@ -36,15 +36,18 @@ the existing 512-row snapshot and 10,000-event verifier bounds are not increased
 
 ## Scheduling and evidence
 
-Monotonic availability deadlines pace the source without sleeping in Flink's mailbox. A late emission
-does not cause a catch-up burst; the next emission waits another interval. Offering ends at the fixed
-window boundary. Planned demand, due demand, emitted records and append submissions remain separate.
+Monotonic availability deadlines pace the source without sleeping in Flink's mailbox. Event `i` is
+due at `start + floor(i * 1e9 / rate)`, independent of previous scheduling delays. Lateness is bounded
+to one nominal interval; actual emissions remain separated by at least half an interval (at most 2x
+catch-up). A missed deadline stops offering and invalidates the load. No identities are skipped or
+removed from truth. Offering ends at the original fixed window boundary; a collection that completes
+after it also invalidates the load. Planned demand, due demand, emission and submission remain separate.
 If the engine cannot supply the whole planned load, the result is `LOAD_MISS`, not a smaller successful
 denominator. Source phase boundaries are observed when the mailbox next runs; actual elapsed times
 are retained. Driver checkpoint requests use one fixed schedule with no overlapping/catch-up requests.
-OS scheduling overhead accumulates under this strict minimum-spacing policy; even the default small
-load can report `LOAD_MISS`. This is generator undersupply, not proof of a connector throughput limit.
-The full planned-event comparison still fails, and `unemittedPlannedEvents` distinguishes that deficit.
+Scheduling delays no longer accumulate. A genuine stall can still produce `LOAD_MISS`, which is
+generator undersupply, not proof of a connector throughput limit. Full planned-event comparison still
+fails, and `unemittedPlannedEvents` distinguishes that deficit.
 Flink may also complete its own final checkpoint after bounded input ends; it appears in event samples,
 not as an extra planned load checkpoint. Exactly-once barriers do not change the at-least-once sink mode.
 

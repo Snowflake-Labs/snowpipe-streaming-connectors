@@ -136,6 +136,10 @@ public final class CapacityWorkload {
           continue;
         }
         TimeUnit.NANOSECONDS.sleep(remaining); // Driver thread only, never the source mailbox.
+        if (CapacitySource.finished.isDone()) {
+          checkpoint.put("status", "SOURCE_STOPPED_BEFORE_CHECKPOINT");
+          break;
+        }
         long requested = System.nanoTime();
         checkpoint.put("requestedElapsedNanos", requested - start);
         long id = cluster.triggerCheckpoint(jobId, CheckpointType.FULL).get(120, TimeUnit.SECONDS);
@@ -169,7 +173,7 @@ public final class CapacityWorkload {
           Map.of("runId", runId, "evidence", "FAKE_SDK_ONLY"), Map.of("checkpointMillis", 120_000L));
       report.put("snapshotReconciliation", reconciliation.verdict == DeliveryVerifier.Verdict.PASS ? "MATCH" : "FAIL");
       report.put("unemittedPlannedEvents", config.events() - CapacitySource.emitted);
-      report.put("workloadValidity", CapacitySource.emitted == config.events()
+      report.put("workloadValidity", !CapacitySource.scheduleMiss && CapacitySource.emitted == config.events()
           && checkpoints.stream().allMatch(checkpoint -> "COMPLETED".equals(checkpoint.get("status")))
           ? "VALID_LOCAL_LOAD" : "LOAD_MISS");
       Map<String, Object> measurement = measurement(CapacityMetrics.samples());
@@ -204,6 +208,9 @@ public final class CapacityWorkload {
         report.put("emittedEvents", CapacitySource.emitted);
         report.put("maxEmissionLatenessNanos", CapacitySource.maxEmissionLatenessNanos);
         report.put("collectNanos", CapacitySource.collectNanos);
+        report.put("lastCollectCompletedElapsedNanos", CapacitySource.lastCollectCompletedElapsedNanos);
+        report.put("scheduleMiss", CapacitySource.scheduleMiss);
+        report.put("offeringWindowNanos", config.durationNanos());
         report.put("samples", CapacityMetrics.samples());
         write(directory.resolve("workload.json"), report);
       } catch (Exception evidenceFailure) {
