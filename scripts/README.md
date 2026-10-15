@@ -1,6 +1,8 @@
 # Real-service reconciliation IT
 
-For the separate offline one-writer workload, see [Local capacity harness](capacity.md).
+For bounded offline load, worker scale-out and writer/channel-density experiments, see
+[Local capacity harness](capacity.md). It supports MiniCluster and isolated TaskManager containers;
+neither backend executes live ingestion or account operations.
 
 Run two small, synthetic Flink jobs against one newly created table: normal completion and one
 completed-checkpoint restart. Default elastic `AT_LEAST_ONCE` only. This is not the broad live suite.

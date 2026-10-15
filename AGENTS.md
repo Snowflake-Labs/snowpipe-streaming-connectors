@@ -41,6 +41,8 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
   contains ignored local synthetic evidence, not committed credentials or production payloads.
 - `scripts/capacity.py` runs the separate, test-only fake-SDK load harness; see `scripts/capacity.md`.
   It has no live action. A local load/reconciliation pass is not Snowflake capacity qualification.
+  `--backend isolated` uses run-owned, internal-only Docker networking and separately limited
+  TaskManager containers. Never replace its per-worker metrics with coordinator/MiniCluster values.
 
 ## Design rules
 

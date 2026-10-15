@@ -159,6 +159,9 @@ the run-labeled container; the harness never cleans unrelated containers or reta
 
 ## Acceptance mapping
 
+See [confirmed implementation and repeat-run evidence](capacity-evidence.md) for exact commits,
+trial directories, image identity, results and acceptance disposition.
+
 Owning tracked work: [Build a repeatable capacity and scale-out harness](https://github.com/snowflake-eng/afe-de-vault/issues/9).
 Local implementation and commits are authorized; live execution, publication and tracker edits are not.
 
