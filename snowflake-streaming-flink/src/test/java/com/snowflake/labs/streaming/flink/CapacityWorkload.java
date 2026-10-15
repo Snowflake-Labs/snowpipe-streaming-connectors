@@ -27,11 +27,14 @@ public final class CapacityWorkload {
   private CapacityWorkload() {}
 
   public static void main(String[] args) throws Exception {
-    if (args.length != 8) {
-      throw new IllegalArgumentException("Expected directory, run ID, rate, bytes, warmup, duration, checkpoint, seed");
+    if (args.length != 18) {
+      throw new IllegalArgumentException("Expected directory, run ID and the 16 bounded workload parameters");
     }
     CapacityConfig config = new CapacityConfig(Integer.parseInt(args[2]), Integer.parseInt(args[3]),
-        Integer.parseInt(args[4]), Integer.parseInt(args[5]), Integer.parseInt(args[6]), Integer.parseInt(args[7]));
+        Integer.parseInt(args[4]), Integer.parseInt(args[5]), Integer.parseInt(args[6]), Integer.parseInt(args[7]),
+        Integer.parseInt(args[8]), Integer.parseInt(args[9]), Integer.parseInt(args[10]), Integer.parseInt(args[11]),
+        args[12], args[13], args[14], DeliveryVerifier.Mode.valueOf(args[15]),
+        Integer.parseInt(args[16]), Integer.parseInt(args[17]));
     try {
       if (!System.getProperty("java.runtime.version").startsWith("21.0.6+")) {
         throw new IllegalStateException("Standalone workload requires pinned JDK 21.0.6");
@@ -58,13 +61,21 @@ public final class CapacityWorkload {
           ? "warmup" : "measurement");
       expected.add(annotated);
     }
-    write(directory.resolve("expected.json"), expected);
+    writeRows(directory, "expected", expected);
     FakeIngestClientFactory.reset();
     CapacitySource.reset();
     CapacityMetrics.reset();
+    CapacityMetrics.expectWriters(config.writers);
     Map<String, Object> report = new LinkedHashMap<>();
     report.put("runId", runId);
     report.put("evidence", "FAKE_SDK_ONLY");
+    report.put("topology", Map.of("taskManagers", config.workers, "slotsPerTaskManager", config.slots,
+        "sinkParallelism", config.writers, "sourceParallelism", 1, "sourcePartitions", config.partitions,
+        "isolation", "SHARED_JVM_MINICLUSTER_NOT_PROCESS_SCALE_OUT"));
+    report.put("mode", config.mode);
+    report.put("shape", config.shape);
+    report.put("profile", config.profile);
+    report.put("skew", config.skew);
     report.put("plannedEvents", config.events());
     report.put("offeredRateRowsPerSecond", config.rate);
     report.put("payloadUtf8Bytes", config.payloadBytes);
@@ -86,9 +97,19 @@ public final class CapacityWorkload {
     report.put("versions", versions);
     report.put("unavailable", List.of("acknowledgementRate", "acknowledgementLatency", "sdkOutstandingRows",
         "serverBacklog", "nativeClientCount", "nativeChannelCount", "visibleThroughput",
-        "containerMemoryUsage", "statisticalUncertainty"));
+        "containerMemoryUsage", "processRestartRecovery"));
+    report.put("measurementSemantics", Map.of(
+        "offered", "IMMUTABLE_DUE_DEMAND_NOT_GENERATOR_OUTPUT",
+        "submitted", "APPEND_CALL_RETURNED_NOT_ACKNOWLEDGED",
+        "fakeDurableRows", "TEST_STORE_DURABILITY_NOT_NATIVE_SDK_ACK_TIMING",
+        "fakeMaterializedRows", "TEST_STORE_MATERIALIZATION_NOT_QUERY_VISIBLE",
+        "committedProgress", "NAMED_CHANNEL_TOKEN_NOT_MATERIALIZATION_OR_ROW_RATE",
+        "unavailableReason", "NO_EXPORTED_MEASUREMENT_WITH_VERIFIED_SCOPE_NO_NEW_SDK_OBSERVER",
+        "backlog", "DUE_MINUS_EMITTED_NOT_SERVER_BACKLOG"));
     report.put("deliveryQualification", "INCONCLUSIVE_NO_REAL_SERVICE_EVIDENCE");
     report.put("workloadValidity", "INCOMPLETE");
+    report.put("snapshotReconciliation", "INCOMPLETE");
+    report.put("measurementValidity", "INCOMPLETE");
     List<Map<String, Object>> checkpoints = new ArrayList<>();
     report.put("checkpoints", checkpoints);
     Configuration settings = new Configuration();
@@ -96,7 +117,7 @@ public final class CapacityWorkload {
     settings.setString("metrics.reporters", "capacity");
     settings.setString("metrics.reporter.capacity.factory.class", CapacityMetrics.Factory.class.getName());
     MiniCluster cluster = new MiniCluster(new MiniClusterConfiguration.Builder().setConfiguration(settings)
-        .setNumTaskManagers(1).setNumSlotsPerTaskManager(1).setCommonBindAddress("127.0.0.1")
+        .setNumTaskManagers(config.workers).setNumSlotsPerTaskManager(config.slots).setCommonBindAddress("127.0.0.1")
         .withRandomPorts().build());
     JobID jobId = null;
     CompletableFuture<?> terminal = null;
@@ -110,13 +131,27 @@ public final class CapacityWorkload {
       env.getCheckpointConfig().setCheckpointTimeout(120_000);
       env.getCheckpointConfig().setMaxConcurrentCheckpoints(1);
       env.getCheckpointConfig().setMinPauseBetweenCheckpoints(0);
-      SnowflakeSink<Long> sink = SnowflakeSink.<Long>builder()
+      SnowflakeSinkBuilder<Long> builder = SnowflakeSink.<Long>builder()
           .url("https://acct.snowflakecomputing.com").user("u").privateKey(TestKeys.pkcs8Pem())
           .database("DB").schema("PUBLIC").table("EVENTS")
           .serializationSchema((index, context) -> config.row(index, runId))
-          .ingestClientFactory(FakeIngestClientFactory.INSTANCE).build(runId);
-      env.fromSource(new CapacitySource(config), WatermarkStrategy.noWatermarks(), "paced-source", Types.LONG)
-          .sinkTo(sink).name("capacity-sink");
+          .ingestClientFactory(FakeIngestClientFactory.INSTANCE);
+      if (config.mode == DeliveryVerifier.Mode.EXACTLY_ONCE) {
+        builder.exactlyOnce(index -> SourcePosition.of(config.partition(index), index));
+      } else {
+        if (config.mode.name().startsWith("STATEFUL")) { builder.statefulChannels(); }
+        if (config.mode.name().endsWith("NONE")) {
+          builder.deliveryGuarantee(org.apache.flink.connector.base.DeliveryGuarantee.NONE);
+        }
+      }
+      SnowflakeSink<Long> sink = builder.build(runId);
+      org.apache.flink.streaming.api.datastream.DataStream<Long> source = env.fromSource(
+          new CapacitySource(config), WatermarkStrategy.noWatermarks(), "paced-source", Types.LONG).setParallelism(1);
+      if (config.writers > 1) {
+        source = source.partitionCustom((partition, count) -> partition % count,
+            index -> Integer.parseInt(config.partition(index).substring(1)));
+      }
+      source.sinkTo(sink).name("capacity-sink").setParallelism(config.writers);
       jobId = cluster.submitJob(env.getStreamGraph()).get(30, TimeUnit.SECONDS).getJobID();
       terminal = cluster.requestJobResult(jobId);
       CompletableFuture.anyOf(CapacitySource.started, terminal).get(30, TimeUnit.SECONDS);
@@ -165,13 +200,19 @@ public final class CapacityWorkload {
         rows.addAll(channel.committedRows());
         rejected.addAll(channel.rejectedRows());
       });
-      write(directory.resolve("fake-rows.json"), rows);
+      writeRows(directory, "fake-rows", rows);
       DeliveryVerifier.Result reconciliation = DeliveryVerifier.verify(truth,
           new DeliveryVerifier.Observation(rows, rows, rejected, true),
-          DeliveryVerifier.Mode.ELASTIC_AT_LEAST_ONCE, false, true);
+          config.mode, config.mode == DeliveryVerifier.Mode.EXACTLY_ONCE, true);
       reconciliation.write(directory.resolve("reconciliation.json"), "capacity-local",
           Map.of("runId", runId, "evidence", "FAKE_SDK_ONLY"), Map.of("checkpointMillis", 120_000L));
-      report.put("snapshotReconciliation", reconciliation.verdict == DeliveryVerifier.Verdict.PASS ? "MATCH" : "FAIL");
+      boolean shapeMatches = rows.stream().allMatch(row -> config.shapeMatches(row, runId));
+      report.put("rowShapeMatches", shapeMatches);
+      Map<String, Object> tokens = new LinkedHashMap<>();
+      FakeSnowflake.channels().forEach((name, channel) -> tokens.put(name, channel.committedToken()));
+      report.put("fakeCommittedTokensAtDrain", tokens);
+      report.put("snapshotReconciliation", shapeMatches && (reconciliation.verdict == DeliveryVerifier.Verdict.PASS
+          || reconciliation.verdict == DeliveryVerifier.Verdict.OBSERVED_ONLY) ? "MATCH" : "FAIL");
       report.put("unemittedPlannedEvents", config.events() - CapacitySource.emitted);
       report.put("workloadValidity", !CapacitySource.scheduleMiss && CapacitySource.emitted == config.events()
           && checkpoints.stream().allMatch(checkpoint -> "COMPLETED".equals(checkpoint.get("status")))
@@ -211,6 +252,14 @@ public final class CapacityWorkload {
         report.put("lastCollectCompletedElapsedNanos", CapacitySource.lastCollectCompletedElapsedNanos);
         report.put("scheduleMiss", CapacitySource.scheduleMiss);
         report.put("offeringWindowNanos", config.durationNanos());
+        report.put("stallStartedElapsedNanos", CapacitySource.stallStartedElapsedNanos);
+        report.put("sourceScheduleRecoveryNanos", CapacitySource.recoveryNanos);
+        report.put("recoveryScope", "FIRST_POST_STALL_EMISSION_WITHIN_10_PERCENT_INTERVAL_NOT_PROCESS_RECOVERY");
+        if (!Files.exists(directory.resolve("reconciliation.json"))) {
+          DeliveryVerifier.verify(truth, new DeliveryVerifier.Observation(null, null, null, false),
+              config.mode, false, false).write(directory.resolve("reconciliation.json"), "capacity-incomplete",
+                  Map.of("runId", runId), Map.of());
+        }
         report.put("samples", CapacityMetrics.samples());
         write(directory.resolve("workload.json"), report);
       } catch (Exception evidenceFailure) {
@@ -229,6 +278,17 @@ public final class CapacityWorkload {
     Files.write(path, bytes, StandardOpenOption.CREATE_NEW);
   }
 
+  static void writeRows(Path directory, String name, List<Map<String, Object>> rows) throws Exception {
+    if (rows.size() > 30000) { throw new IllegalArgumentException("Capacity row bound exceeded"); }
+    List<String> parts = new ArrayList<>();
+    for (int start = 0; start < rows.size(); start += 400) {
+      String part = name + "-" + parts.size() + ".json";
+      write(directory.resolve(part), rows.subList(start, Math.min(rows.size(), start + 400)));
+      parts.add(part);
+    }
+    write(directory.resolve(name + ".json"), Map.of("format", "BOUNDED_PARTS_V1", "rows", rows.size(), "parts", parts));
+  }
+
   static Map<String, Object> measurement(List<Map<String, Object>> samples) {
     Map<String, Object> first = samples.stream().filter(sample -> "measurement-start".equals(sample.get("phase")))
         .findFirst().orElse(null);
@@ -236,13 +296,14 @@ public final class CapacityWorkload {
         .findFirst().orElse(null);
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("completeBoundaries", first != null && last != null);
-    for (String field : List.of("elapsedNanos", "emitted", "submitted", "processCpuNanos")) {
+    for (String field : List.of("elapsedNanos", "offeredDue", "emitted", "submitted", "processCpuNanos",
+        "fakeDurableRows", "fakeMaterializedRows")) {
       Object start = first == null ? null : first.get(field);
       Object end = last == null ? null : last.get(field);
       result.put(field + "Delta", delta(start, end));
     }
     Number elapsed = (Number) result.get("elapsedNanosDelta");
-    for (String field : List.of("emitted", "submitted")) {
+    for (String field : List.of("offeredDue", "emitted", "submitted", "fakeDurableRows", "fakeMaterializedRows")) {
       Number delta = (Number) result.get(field + "Delta");
       result.put(field + "RowsPerSecond", elapsed != null && elapsed.longValue() > 0 && delta != null
           ? delta.doubleValue() * 1_000_000_000 / elapsed.doubleValue() : null);

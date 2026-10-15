@@ -20,6 +20,9 @@ public final class CapacityMetrics implements MetricReporter {
   private static final Map<String, Metric> ACTIVE = new LinkedHashMap<>();
   private static final Map<String, Object> FINAL = new LinkedHashMap<>();
   private static final List<Map<String, Object>> SAMPLES = new ArrayList<>();
+  private static int expectedWriters = 1;
+
+  static synchronized void expectWriters(int writers) { expectedWriters = writers; }
 
   public static final class Factory implements MetricReporterFactory {
     @Override
@@ -30,6 +33,7 @@ public final class CapacityMetrics implements MetricReporter {
     ACTIVE.clear();
     FINAL.clear();
     SAMPLES.clear();
+    expectedWriters = 1;
   }
 
   private static boolean selected(String name) {
@@ -88,8 +92,33 @@ public final class CapacityMetrics implements MetricReporter {
     sample.put("flinkMetrics", metrics);
     List<Object> submitted = new ArrayList<>();
     metrics.forEach((id, count) -> { if (id.endsWith(".numRecordsSend")) { submitted.add(count); } });
-    // One writer only; ambiguous scope must not be silently summed.
-    sample.put("submitted", submitted.size() == 1 ? submitted.get(0) : null);
+    // No restarts in this workload: one metric identifier per writer, retained on removal.
+    sample.put("registeredWriterCounters", submitted.size());
+    sample.put("submitted", submitted.size() == expectedWriters && submitted.stream().allMatch(Number.class::isInstance)
+        ? submitted.stream().mapToLong(count -> ((Number) count).longValue()).sum() : null);
+    sample.put("submittedScope", "ALL_WRITERS_SINGLE_ATTEMPT_APPEND_RETURNED");
+    sample.put("fakeDurableRows", com.snowflake.labs.streaming.core.testing.FakeSnowflake.channels().values()
+        .stream().mapToLong(channel -> channel.durableRows().size()).sum());
+    sample.put("fakeMaterializedRows", com.snowflake.labs.streaming.core.testing.FakeSnowflake.totalCommittedRows());
+    sample.put("fakeCreatedClients", com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory.created().size());
+    sample.put("fakeMaterializationStates", com.snowflake.labs.streaming.core.testing.FakeSnowflake.channels().size());
+    long pendingAcks = 0;
+    long elasticChannels = 0;
+    long namedOpens = 0;
+    for (com.snowflake.labs.streaming.core.testing.FakeIngestClient client
+        : com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory.created()) {
+      com.snowflake.labs.streaming.core.testing.FakeElasticChannel channel = client.getElasticChannel();
+      int appends = channel.appendedCount();
+      if (appends > 0) { elasticChannels++; }
+      for (int index = 0; index < appends; index++) {
+        if (!channel.ack(index).isDone()) { pendingAcks++; }
+      }
+      namedOpens += client.openCalls;
+    }
+    sample.put("fakePendingElasticAppends", pendingAcks);
+    sample.put("fakeUsedElasticChannels", elasticChannels);
+    sample.put("fakeNamedChannelOpenCalls", namedOpens);
+    sample.put("fakeMetricScope", "TEST_OBJECTS_NOT_NATIVE_SDK_OR_SERVICE");
     MemoryUsage heap = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
     sample.put("heapUsedBytes", heap.getUsed());
     sample.put("heapCommittedBytes", heap.getCommitted());

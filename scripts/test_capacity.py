@@ -20,7 +20,7 @@ class CapacityTests(unittest.TestCase):
         self.assertLess(manifest["worstCaseExportBytes"], 1048576)
         self.assertEqual(capacity.validate(self.arguments("--rate", "100", "--warmup", "0", "--duration", "4",
                                                         "--payload-bytes", "1024"))["plannedEvents"], 400)
-        for args in (("--rate", "100"), ("--payload-bytes", "1025"), ("--checkpoint", "0"),
+        for args in (("--rate", "10000"), ("--payload-bytes", "1025"), ("--checkpoint", "0"),
                      ("--warmup", "-1"), ("--seed", "2147483648")):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 capacity.validate(self.arguments(*args))
@@ -41,12 +41,75 @@ class CapacityTests(unittest.TestCase):
     def test_resources_fail_closed(self):
         info = {"Image": "sha256:test", "HostConfig": {"NanoCpus": 2000000000, "Memory": 2147483648,
                 "MemorySwap": 2147483648, "NetworkMode": "none", "ReadonlyRootfs": True}}
-        capacity.check_resources(info, "sha256:test")
+        limits = capacity.resources(self.arguments())
+        capacity.check_resources(info, "sha256:test", limits)
         for key, wrong in (("NanoCpus", 0), ("Memory", 0), ("NetworkMode", "default"), ("ReadonlyRootfs", False)):
             mutated = json.loads(json.dumps(info))
             mutated["HostConfig"][key] = wrong
             with self.subTest(key=key), self.assertRaises(ValueError):
-                capacity.check_resources(mutated, "sha256:test")
+                capacity.check_resources(mutated, "sha256:test", limits)
+
+    def test_scenarios_change_only_declared_axes(self):
+        args = self.arguments("--scenario", "capacity", "--points", "5", "10")
+        points = capacity.experiment_points(args)
+        self.assertEqual([point.rate for point in points], [5, 10])
+        self.assertEqual([capacity.resources(point) for point in points], [capacity.resources(args)] * 2)
+        args = self.arguments("--scenario", "workers", "--points", "1", "2", "--partitions", "4")
+        points = capacity.experiment_points(args)
+        self.assertEqual([(p.workers, p.writers, p.cpus, p.memory_mib, p.heap_mib) for p in points],
+                         [(1, 1, 2, 2048, 1024), (2, 2, 4, 4096, 2048)])
+        self.assertEqual([p.partitions for p in points], [4, 4])
+        args = self.arguments("--scenario", "density", "--points", "1", "2", "--slots", "2")
+        points = capacity.experiment_points(args)
+        self.assertEqual([(p.writers, p.cpus, p.workers, p.slots) for p in points], [(1, 2, 1, 2), (2, 2, 1, 2)])
+
+    def test_invalid_topology_and_bounded_points(self):
+        for values in (("--writers", "2"), ("--partitions", "17"), ("--workers", "5"),
+                       ("--heap-mib", "2048"), ("--repeats", "11"), ("--stall-at", "3"),
+                       ("--points", "1", "1")):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                capacity.experiment_points(self.arguments(*values))
+        args = self.arguments("--scenario", "density", "--density-axis", "partitions", "--points", "1", "4",
+                              "--mode", "EXACTLY_ONCE")
+        points = capacity.experiment_points(args)
+        self.assertEqual([(p.partitions, p.writers, p.workers) for p in points], [(1, 1, 1), (4, 1, 1)])
+
+    def test_uncertainty_never_filters_failed_or_missing_trials(self):
+        passed = lambda rate: {"state": "LOCAL_HARNESS_PASS_NOT_SERVICE_CAPACITY", "submittedRowsPerSecond": rate}
+        result = capacity.summarize([passed(9), passed(10), passed(11)], 3)
+        self.assertEqual(result["allTrialMean"], 10)
+        self.assertEqual(result["sampleStddev"], 1)
+        self.assertEqual(result["observedRange"], [9, 11])
+        for trials in ([passed(9)], [passed(9), {"state": "INCOMPLETE"}]):
+            self.assertIsNone(capacity.summarize(trials, 2)["allTrialMean"])
+        self.assertIsNone(capacity.summarize([passed(9)], 1)["sampleStddev"])
+
+    def test_partial_experiment_and_cleanup_failure_retained(self):
+        with tempfile.TemporaryDirectory() as root:
+            args = self.arguments("--repeats", "2")
+            failed = {"state": "INCOMPLETE", "failureType": "ValueError", "cleanupFailureType": "TimeoutError"}
+            with patch("capacity.ROOT", Path(root)), patch("capacity.local", return_value=failed) as local:
+                with self.assertRaises(RuntimeError):
+                    capacity.experiment(args)
+                self.assertEqual(local.call_count, 1)
+            report = json.loads(next(Path(root).rglob("experiment.json")).read_text())
+            self.assertEqual(report["state"], "INCOMPLETE")
+            self.assertEqual(report["points"][0]["trials"][0], failed)
+
+    def test_local_build_failure_persists_incomplete_without_forging_reconciliation(self):
+        with tempfile.TemporaryDirectory() as root:
+            args = self.arguments("--host")
+            with patch("capacity.ROOT", Path(root)), patch("capacity.shared.source_fingerprints", return_value={}), \
+                    patch("capacity.subprocess.check_output", side_effect=["revision", ""]), \
+                    patch("capacity.shared.run_process", side_effect=RuntimeError("build failed")):
+                # Input recipe/service descriptors must still be readable under the test root.
+                (Path(root) / "scripts").mkdir()
+                (Path(root) / "scripts/capacity.Dockerfile").write_text("test recipe")
+                with patch("capacity.Path.relative_to", return_value=Path("fixture")):
+                    status = capacity.local(args)
+            self.assertEqual(status["state"], "INCOMPLETE")
+            self.assertEqual(status["snapshotReconciliation"], "INCOMPLETE")
+            self.assertEqual(status["failureType"], "RuntimeError")
 
     def test_container_ownership_and_absence(self):
         foreign = {"Name": "/capacity-test", "Config": {"Labels": {capacity.LABEL: "foreign"}}}

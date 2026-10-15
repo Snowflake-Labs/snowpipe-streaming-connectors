@@ -23,6 +23,8 @@ final class CapacitySource extends NumberSequenceSource {
   static volatile long collectNanos;
   static volatile long lastCollectCompletedElapsedNanos;
   static volatile boolean scheduleMiss;
+  static volatile Long stallStartedElapsedNanos;
+  static volatile Long recoveryNanos;
   static final java.util.Map<Long, Long> CHECKPOINT_OFFSETS = new java.util.concurrent.ConcurrentHashMap<>();
   static final java.util.Map<Long, Long> CHECKPOINT_TIMES = new java.util.concurrent.ConcurrentHashMap<>();
   static final java.util.Map<Long, Long> CHECKPOINT_COMPLETED_TIMES = new java.util.concurrent.ConcurrentHashMap<>();
@@ -38,6 +40,8 @@ final class CapacitySource extends NumberSequenceSource {
     collectNanos = 0;
     lastCollectCompletedElapsedNanos = 0;
     scheduleMiss = false;
+    stallStartedElapsedNanos = null;
+    recoveryNanos = null;
     CHECKPOINT_OFFSETS.clear();
     CHECKPOINT_TIMES.clear();
     CHECKPOINT_COMPLETED_TIMES.clear();
@@ -74,6 +78,7 @@ final class CapacitySource extends NumberSequenceSource {
     private long nextIndex;
     private boolean measured;
     private boolean ended;
+    private boolean stalled;
 
     Reader(SourceReaderContext context, CapacityConfig config) {
       super(context);
@@ -110,7 +115,7 @@ final class CapacitySource extends NumberSequenceSource {
       if (pacer.ended(elapsed) || scheduleMiss) {
         if (!ended) {
           ended = true;
-          CapacityMetrics.capture("offering-end", elapsed, config.events(), emitted);
+          CapacityMetrics.capture("offering-end", elapsed, due(config, elapsed), emitted);
           finished.complete(null);
         }
         return InputStatus.END_OF_INPUT;
@@ -124,6 +129,14 @@ final class CapacitySource extends NumberSequenceSource {
         timer.schedule(() -> signal.complete(null), Math.max(1, deadline - now), TimeUnit.NANOSECONDS);
         return InputStatus.NOTHING_AVAILABLE;
       }
+      if (!stalled && emitted == config.stallAt) {
+        stalled = true;
+        stallStartedElapsedNanos = elapsed;
+        ready = new CompletableFuture<>();
+        CompletableFuture<Void> signal = ready;
+        timer.schedule(() -> signal.complete(null), config.stallMillis, TimeUnit.MILLISECONDS);
+        return InputStatus.NOTHING_AVAILABLE;
+      }
       InputStatus status = super.pollNext(output);
       if (nextIndex > emitted) {
         lastCollectCompletedElapsedNanos = System.nanoTime() - startNanos;
@@ -132,6 +145,9 @@ final class CapacitySource extends NumberSequenceSource {
         maxEmissionLatenessNanos = Math.max(maxEmissionLatenessNanos,
             elapsed - pacer.scheduled(emitted));
         emitted = nextIndex;
+        if (stalled && recoveryNanos == null && elapsed - pacer.scheduled(emitted - 1) <= config.intervalNanos() / 10) {
+          recoveryNanos = elapsed - stallStartedElapsedNanos;
+        }
         pacer.emittedAt(elapsed);
       }
       return status == InputStatus.END_OF_INPUT ? InputStatus.MORE_AVAILABLE : status;

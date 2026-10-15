@@ -8,10 +8,16 @@ final class CapacityPacer {
   CapacityPacer(CapacityConfig config) { this.config = config; }
 
   long due(long elapsed) {
-    return Math.min(config.events(), elapsed < 0 ? 0 : ((elapsed + 1) * config.rate + 999_999_999L) / 1_000_000_000L);
+    long low = 0;
+    long high = config.events();
+    while (low < high) {
+      long middle = (low + high) / 2;
+      if (scheduled(middle) <= elapsed) { low = middle + 1; } else { high = middle; }
+    }
+    return low;
   }
 
-  long scheduled(long index) { return index * 1_000_000_000L / config.rate; }
+  long scheduled(long index) { return config.scheduled(index); }
 
   boolean missed(long elapsed, long index) {
     return index < config.events() && elapsed - scheduled(index) > config.intervalNanos();

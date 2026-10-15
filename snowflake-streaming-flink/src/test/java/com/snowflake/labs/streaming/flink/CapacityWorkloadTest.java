@@ -23,7 +23,7 @@ class CapacityWorkloadTest {
     assertThat(CapacitySource.due(config, -1)).isZero();
     assertThat(CapacitySource.due(config, 0)).isEqualTo(1);
     assertThat(CapacitySource.due(config, config.durationNanos())).isEqualTo(350);
-    assertThatThrownBy(() -> new CapacityConfig(100, 256, 5, 30, 5, 1)).isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new CapacityConfig(10000, 256, 5, 30, 5, 1)).isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> new CapacityConfig(1, 1025, 0, 1, 1, 1)).isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> new CapacityConfig(1, 32, 0, 1, 0, 1)).isInstanceOf(IllegalArgumentException.class);
   }
@@ -109,6 +109,73 @@ class CapacityWorkloadTest {
     rows.set(0, Map.of("EVENT_ID", "event-0", "SOURCE_PARTITION", "p0", "SOURCE_OFFSET", 0L, "PAYLOAD", "wrong"));
     assertThat(DeliveryVerifier.verify(config.truth(), new DeliveryVerifier.Observation(rows, rows, java.util.List.of(), true),
         DeliveryVerifier.Mode.ELASTIC_AT_LEAST_ONCE, false, true).verdict).isEqualTo(DeliveryVerifier.Verdict.FAIL);
+  }
+
+  private CapacityConfig topology(DeliveryVerifier.Mode mode, int stallAt, int stallMillis) {
+    return new CapacityConfig(5, 64, 1, 3, 1, 1, 4, 2, 2, 1, "wide", "steady", "hot", mode, stallAt, stallMillis);
+  }
+
+  @Test
+  void burstAndSkewRemainDeterministicAndBounded() throws Exception {
+    CapacityConfig config = new CapacityConfig(10, 64, 0, 1, 1, 1,
+        4, 2, 1, 2, "wide", "burst", "hot", DeliveryVerifier.Mode.EXACTLY_ONCE, -1, 0);
+    assertThat(config.scheduled(9)).isEqualTo(450_000_000);
+    assertThat(config.scheduled(10)).isEqualTo(1_000_000_000);
+    assertThat(new CapacityPacer(config).due(700_000_000)).isEqualTo(10);
+    assertThat(config.truth().stream().filter(event -> event.partition.equals("p0")).count()).isEqualTo(9);
+    Map<String, Object> row = config.row(9, "capacity-test");
+    assertThat(config.shapeMatches(row, "capacity-test")).isTrue();
+    row.put("VALUE_0", -1L);
+    assertThat(config.shapeMatches(row, "capacity-test")).isFalse();
+    ArrayList<Map<String, Object>> rows = new ArrayList<>();
+    for (int index = 0; index < 1000; index++) { rows.add(config.row(index, "capacity-test")); }
+    CapacityWorkload.writeRows(directory, "parts", rows);
+    assertThat(LiveReconciliationEvidence.read(directory.resolve("parts.json")).path("parts").size()).isEqualTo(3);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(DeliveryVerifier.Mode.class)
+  @Timeout(60)
+  void allModesReconcileAcrossWritersAndTaskManagers(DeliveryVerifier.Mode mode) throws Exception {
+    Map<String, Object> report = CapacityWorkload.run(topology(mode, -1, 0), directory, "capacity-modes");
+    assertThat(report).containsEntry("snapshotReconciliation", "MATCH").containsEntry("workloadValidity", "VALID_LOCAL_LOAD")
+        .containsEntry("rowShapeMatches", true).containsEntry("measurementValidity", "COMPLETE_BOUNDARY_METRICS");
+    assertThat(CapacityMetrics.samples()).anySatisfy(sample -> assertThat(sample).containsEntry("submitted", 20L));
+  }
+
+  @Test
+  @Timeout(60)
+  void excessiveSourceStallRetainsTruthAndFailsIndependentComparison() throws Exception {
+    Map<String, Object> report = CapacityWorkload.run(topology(DeliveryVerifier.Mode.ELASTIC_AT_LEAST_ONCE, 7, 600),
+        directory, "capacity-stall");
+    assertThat(report).containsEntry("plannedEvents", 20).containsEntry("workloadValidity", "LOAD_MISS")
+        .containsEntry("snapshotReconciliation", "FAIL").containsEntry("scheduleMiss", true);
+  }
+
+  @Test
+  @Timeout(60)
+  void recoverableAvailabilityStallDoesNotExtendWindow() throws Exception {
+    Map<String, Object> report = CapacityWorkload.run(topology(DeliveryVerifier.Mode.ELASTIC_AT_LEAST_ONCE, 7, 100),
+        directory, "capacity-recover");
+    assertThat(report).containsEntry("workloadValidity", "VALID_LOCAL_LOAD").containsEntry("snapshotReconciliation", "MATCH");
+    assertThat((Long) report.get("sourceScheduleRecoveryNanos")).isNotNull().isLessThan(1_000_000_000L);
+    assertThat((Long) report.get("lastCollectCompletedElapsedNanos")).isLessThan(4_000_000_000L);
+  }
+
+  @Test
+  void fakeDurabilityIsNotAppendSubmissionOrNativeMetric() throws Exception {
+    com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory.reset();
+    CapacityMetrics.reset();
+    var client = new com.snowflake.labs.streaming.core.testing.FakeIngestClient(
+        "metrics", "DB", "PUBLIC", "EVENTS-STREAMING", new java.util.Properties(), Map.of());
+    client.getElasticChannel().holdAcks = true;
+    client.getElasticChannel().appendRowWithWait(new CapacityConfig(1, 32, 0, 1, 1, 1).row(0, "capacity-test"), null);
+    assertThat(CapacityMetrics.capture("held", 0, 1, 1)).containsEntry("fakeDurableRows", 0L)
+        .containsEntry("submitted", null).containsEntry("fakeMetricScope", "TEST_OBJECTS_NOT_NATIVE_SDK_OR_SERVICE");
+    client.getElasticChannel().release();
+    assertThat(CapacityMetrics.capture("released", 1, 1, 1)).containsEntry("fakeDurableRows", 1L);
+    com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory.reset();
+    CapacityMetrics.reset();
   }
 
   @Test

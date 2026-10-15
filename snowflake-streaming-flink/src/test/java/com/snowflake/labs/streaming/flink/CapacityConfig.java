@@ -5,7 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-/** Strict first-increment limits: larger experiments require a different export contract. */
+/** Bounded synthetic workload, independent of SDK transport and engine scheduling. */
 final class CapacityConfig implements Serializable {
   final int rate;
   final int payloadBytes;
@@ -13,14 +13,37 @@ final class CapacityConfig implements Serializable {
   final int measurementSeconds;
   final int checkpointSeconds;
   final int seed;
+  final int partitions;
+  final int writers;
+  final int workers;
+  final int slots;
+  final String shape;
+  final String profile;
+  final String skew;
+  final DeliveryVerifier.Mode mode;
+  final int stallAt;
+  final int stallMillis;
 
   CapacityConfig(int rate, int payloadBytes, int warmupSeconds, int measurementSeconds,
       int checkpointSeconds, int seed) {
-    if (rate < 1 || rate > 100 || payloadBytes < 32 || payloadBytes > 1024
+    this(rate, payloadBytes, warmupSeconds, measurementSeconds, checkpointSeconds, seed,
+        1, 1, 1, 1, "flat", "steady", "uniform", DeliveryVerifier.Mode.ELASTIC_AT_LEAST_ONCE, -1, 0);
+  }
+
+  CapacityConfig(int rate, int payloadBytes, int warmupSeconds, int measurementSeconds,
+      int checkpointSeconds, int seed, int partitions, int writers, int workers, int slots,
+      String shape, String profile, String skew, DeliveryVerifier.Mode mode, int stallAt, int stallMillis) {
+    if (rate < 1 || rate > 10000 || payloadBytes < 32 || payloadBytes > 1024
         || warmupSeconds < 0 || measurementSeconds < 1 || checkpointSeconds < 1
         || warmupSeconds > 60 || measurementSeconds > 120 || checkpointSeconds > 180 || seed < 0
-        || (long) rate * (warmupSeconds + measurementSeconds) > 400
-        || (warmupSeconds + measurementSeconds) / checkpointSeconds > 60) {
+        || (long) rate * (warmupSeconds + measurementSeconds) > 10000
+        || (warmupSeconds + measurementSeconds) / checkpointSeconds > 60
+        || partitions < 1 || partitions > 16 || writers < 1 || writers > 16
+        || workers < 1 || workers > 4 || slots < 1 || slots > 16 || workers * slots < writers
+        || !List.of("flat", "wide").contains(shape) || !List.of("steady", "burst").contains(profile)
+        || !List.of("uniform", "hot").contains(skew) || mode == null
+        || stallAt < -1 || stallAt >= (long) rate * (warmupSeconds + measurementSeconds)
+        || stallMillis < 0 || stallMillis > 5000 || (stallAt == -1) != (stallMillis == 0)) {
       throw new IllegalArgumentException("Capacity configuration exceeds bounded workload limits");
     }
     this.rate = rate;
@@ -29,11 +52,31 @@ final class CapacityConfig implements Serializable {
     this.measurementSeconds = measurementSeconds;
     this.checkpointSeconds = checkpointSeconds;
     this.seed = seed;
+    this.partitions = partitions;
+    this.writers = writers;
+    this.workers = workers;
+    this.slots = slots;
+    this.shape = shape;
+    this.profile = profile;
+    this.skew = skew;
+    this.mode = mode;
+    this.stallAt = stallAt;
+    this.stallMillis = stallMillis;
   }
 
   int events() { return rate * (warmupSeconds + measurementSeconds); }
   long durationNanos() { return (warmupSeconds + measurementSeconds) * 1_000_000_000L; }
-  long intervalNanos() { return 1_000_000_000L / rate; }
+  long intervalNanos() { return 1_000_000_000L / (rate * (profile.equals("burst") ? 2 : 1)); }
+
+  long scheduled(long index) {
+    return profile.equals("burst")
+        ? index / rate * 1_000_000_000L + index % rate * 1_000_000_000L / (2L * rate)
+        : index * 1_000_000_000L / rate;
+  }
+
+  String partition(long index) {
+    return "p" + (skew.equals("hot") && index % 10 < 8 ? 0 : index % partitions);
+  }
 
   String payload(long index) {
     String prefix = "seed=" + seed + ";event=" + index + ";";
@@ -41,8 +84,13 @@ final class CapacityConfig implements Serializable {
   }
 
   Map<String, Object> row(long index, String runId) {
-    return Map.of("RUN_ID", runId, "EVENT_ID", "event-" + index, "SOURCE_PARTITION", "p0",
-        "SOURCE_OFFSET", index, "PAYLOAD", payload(index));
+    Map<String, Object> row = new java.util.LinkedHashMap<>(Map.of("RUN_ID", runId,
+        "EVENT_ID", "event-" + index, "SOURCE_PARTITION", partition(index),
+        "SOURCE_OFFSET", index, "PAYLOAD", payload(index)));
+    if (shape.equals("wide")) {
+      for (int column = 0; column < 8; column++) { row.put("VALUE_" + column, index + column); }
+    }
+    return row;
   }
 
   List<DeliveryVerifier.Expected> truth() {
@@ -50,9 +98,22 @@ final class CapacityConfig implements Serializable {
     // Independent of row serialization and observed counters; includes every planned event.
     for (long index = 0; index < events(); index++) {
       String prefix = "seed=" + seed + ";event=" + index + ";";
-      result.add(new DeliveryVerifier.Expected("event-" + index, "p0", index,
+      String partition = "p" + (skew.equals("hot") && index % 10 < 8 ? 0 : index % partitions);
+      result.add(new DeliveryVerifier.Expected("event-" + index, partition, index,
           prefix + "x".repeat(payloadBytes - prefix.length())));
     }
     return result;
+  }
+
+  boolean shapeMatches(Map<String, Object> row, String runId) {
+    if (!runId.equals(row.get("RUN_ID")) || row.size() != (shape.equals("wide") ? 13 : 5)) { return false; }
+    if (shape.equals("wide")) {
+      if (!(row.get("SOURCE_OFFSET") instanceof Long)) { return false; }
+      long index = (Long) row.get("SOURCE_OFFSET");
+      for (int column = 0; column < 8; column++) {
+        if (!Long.valueOf(index + column).equals(row.get("VALUE_" + column))) { return false; }
+      }
+    }
+    return true;
   }
 }
