@@ -30,6 +30,29 @@ class CapacityProcessTest {
   }
 
   @Test
+  void transientMissingSourceIsUnavailableWithoutForgivingCorruptOrOversizedEvidence() throws Exception {
+    Path source = directory.resolve("source.json");
+    assertThat(CapacityProcess.availableSource(source)).isNull();
+    Files.writeString(source, "{\"emitted\":7}");
+    assertThat(CapacityProcess.availableSource(source).path("emitted").asLong()).isEqualTo(7);
+    Files.delete(source);
+    assertThat(CapacityProcess.availableSource(source)).isNull();
+    Files.writeString(source, "{");
+    assertThatThrownBy(() -> CapacityProcess.availableSource(source)).isInstanceOf(java.io.IOException.class);
+    Files.writeString(source, "x".repeat(1048577));
+    assertThatThrownBy(() -> CapacityProcess.availableSource(source)).isInstanceOf(java.io.IOException.class);
+    Files.delete(source);
+    System.setProperty("capacity.evidence", directory.toString());
+    try {
+      CapacitySource.reset();
+      assertThatThrownBy(() -> CapacityProcess.await(CapacitySource.started,
+          new java.util.concurrent.CompletableFuture<>(), 0))
+          .isInstanceOf(IllegalStateException.class).hasMessageContaining("deadline");
+      assertThat(CapacitySource.started).isNotCompleted();
+    } finally { System.clearProperty("capacity.evidence"); }
+  }
+
+  @Test
   void sourceRendezvousPreservesScheduleMissAndCheckpointEvidence() throws Exception {
     System.setProperty("capacity.evidence", directory.toString());
     System.setProperty("capacity.process", "worker-0");

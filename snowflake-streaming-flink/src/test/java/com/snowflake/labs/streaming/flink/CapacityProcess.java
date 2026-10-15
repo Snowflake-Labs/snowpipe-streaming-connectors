@@ -58,8 +58,8 @@ public final class CapacityProcess {
 
   static void syncSource() throws Exception {
     Path file = directory().resolve("source.json");
-    if (!Files.exists(file)) { return; }
-    var state = LiveReconciliationEvidence.read(file);
+    var state = availableSource(file);
+    if (state == null) { return; }
     CapacitySource.startNanos = state.path("startNanos").asLong();
     if (CapacitySource.startNanos != 0) { CapacitySource.started.complete(CapacitySource.startNanos); }
     CapacitySource.emitted = state.path("emitted").asLong();
@@ -79,6 +79,21 @@ public final class CapacityProcess {
       CapacitySource.completion(id).complete(null);
     });
     if (state.path("finished").asBoolean()) { CapacitySource.finished.complete(null); }
+  }
+
+  static org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.JsonNode availableSource(Path file)
+      throws java.io.IOException {
+    // One descriptor avoids a size/exists/read race with replacement on a container bind mount.
+    // A temporarily absent source update stays unavailable under the caller's original deadline.
+    try (var input = Files.newInputStream(file)) {
+      byte[] bytes = input.readNBytes(1048577);
+      if (bytes.length > 1048576) { throw new java.io.IOException("Source evidence exceeds 1 MiB"); }
+      var state = LiveReconciliationEvidence.JSON.readTree(bytes);
+      if (state == null || !state.isObject()) { throw new java.io.IOException("Invalid source evidence"); }
+      return state;
+    } catch (java.nio.file.NoSuchFileException missing) {
+      return null;
+    }
   }
 
   static void await(java.util.concurrent.CompletableFuture<?> future, java.util.concurrent.CompletableFuture<?> terminal,
