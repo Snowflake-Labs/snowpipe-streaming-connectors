@@ -73,6 +73,8 @@ def validate(args):
                        "minimumSpacingNanos": interval // 2,
                        "onMiss": "STOP_OFFERING_KEEP_FULL_TRUTH"},
             "shape": args.shape, "profile": args.profile, "skew": args.skew,
+            "partitionDistribution": ("ROUND_ROBIN_ALL_PARTITIONS" if args.skew == "uniform" else
+                                      "EIGHT_OF_TEN_TO_P0_TAIL_ROUND_ROBIN_P1_TO_P_LAST_SINGLE_PARTITION_P0"),
             "burstSchedule": "each second: rate events in first half at 2x; second half idle",
             "stallAtEvent": args.stall_at, "stallMillis": args.stall_millis,
             "checkpointSeconds": list(range(args.checkpoint, args.warmup + args.duration, args.checkpoint)),

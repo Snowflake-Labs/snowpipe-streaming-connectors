@@ -35,7 +35,7 @@ Do not run concurrent builds in this checkout. `--host` is an unconstrained diag
 | `--backend`, `--workers`, `--slots` | `mini` (default) or `isolated`; 1..4 TaskManagers, 1..16 slots each; total slots must cover writers |
 | `--cpus`, `--memory-mib`, `--heap-mib` | 1..8 container CPU quota; 1024..8192 MiB container memory/swap; heap 512 MiB through memory minus 512 MiB |
 | `--mode` | `ELASTIC_AT_LEAST_ONCE`, `STATEFUL_AT_LEAST_ONCE`, `EXACTLY_ONCE`, `ELASTIC_NONE`, `STATEFUL_NONE` |
-| `--skew` | `uniform` round-robin partitions, or `hot`: first eight of every ten events go to partition zero, remainder round-robin |
+| `--skew` | `uniform` round-robin all partitions, or `hot`: first eight of every ten events go to `p0`; tail events continuously rotate through `p1..p(N-1)`, never resetting at the next block. For N=1 all events go to `p0`; partial blocks use the same prefix |
 | `--profile` | `steady`, or `burst`: each second's events offered at 2x rate in its first half, idle second half; total truth unchanged |
 | `--checkpoint`, `--seed` | Integer seconds, at most 60 checkpoint boundaries; nonnegative 32-bit seed |
 | `--repeats`, `--points` | 1..10 trials per point; 1..6 distinct explicit points; no adaptive search or automatic retry |

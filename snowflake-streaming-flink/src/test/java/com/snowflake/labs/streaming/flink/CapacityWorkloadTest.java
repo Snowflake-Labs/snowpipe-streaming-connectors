@@ -122,7 +122,7 @@ class CapacityWorkloadTest {
     assertThat(config.scheduled(9)).isEqualTo(450_000_000);
     assertThat(config.scheduled(10)).isEqualTo(1_000_000_000);
     assertThat(new CapacityPacer(config).due(700_000_000)).isEqualTo(10);
-    assertThat(config.truth().stream().filter(event -> event.partition.equals("p0")).count()).isEqualTo(9);
+    assertThat(config.truth().stream().filter(event -> event.partition.equals("p0")).count()).isEqualTo(8);
     Map<String, Object> row = config.row(9, "capacity-test");
     assertThat(config.shapeMatches(row, "capacity-test")).isTrue();
     row.put("VALUE_0", -1L);

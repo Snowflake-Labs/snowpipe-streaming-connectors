@@ -75,7 +75,10 @@ final class CapacityConfig implements Serializable {
   }
 
   String partition(long index) {
-    return "p" + (skew.equals("hot") && index % 10 < 8 ? 0 : index % partitions);
+    if (!skew.equals("hot")) { return "p" + index % partitions; }
+    if (partitions == 1 || index % 10 < 8) { return "p0"; }
+    long tailIndex = index / 10 * 2 + index % 10 - 8;
+    return "p" + (1 + tailIndex % (partitions - 1));
   }
 
   String payload(long index) {
@@ -96,11 +99,24 @@ final class CapacityConfig implements Serializable {
   List<DeliveryVerifier.Expected> truth() {
     List<DeliveryVerifier.Expected> result = new ArrayList<>();
     // Independent of row serialization and observed counters; includes every planned event.
+    int blockPosition = 0;
+    int tailPartition = 1;
+    int uniformPartition = 0;
     for (long index = 0; index < events(); index++) {
       String prefix = "seed=" + seed + ";event=" + index + ";";
-      String partition = "p" + (skew.equals("hot") && index % 10 < 8 ? 0 : index % partitions);
+      int assigned = uniformPartition;
+      if (skew.equals("hot")) {
+        assigned = 0;
+        if (partitions > 1 && blockPosition >= 8) {
+          assigned = tailPartition;
+          if (++tailPartition == partitions) { tailPartition = 1; }
+        }
+      }
+      String partition = "p" + assigned;
       result.add(new DeliveryVerifier.Expected("event-" + index, partition, index,
           prefix + "x".repeat(payloadBytes - prefix.length())));
+      if (++blockPosition == 10) { blockPosition = 0; }
+      if (++uniformPartition == partitions) { uniformPartition = 0; }
     }
     return result;
   }
