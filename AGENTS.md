@@ -33,6 +33,11 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION mvn clean verify
 - Disable real-account tests explicitly with both gates unset as above. Running `SnowflakeSinkIT`
   or `SnowflakeSinkLiveValidationIT` requires separate approval, even when credentials are available.
   See the README for their environment gates. Never commit credentials, keys or `profile.json`.
+- `scripts/reconciliation_it.py` is the separately approved, bounded real-service path. It creates
+  one unique table and performs external verification queries; never infer permission to run it from
+  local-test approval. `RECON_LIVE_APPROVED` gates only `SnowflakeSinkReconciliationIT`; unset it as
+  well as the two existing live gates for a credential-free verification run. `.integration-runs/`
+  contains ignored local synthetic evidence, not committed credentials or production payloads.
 
 ## Design rules
 

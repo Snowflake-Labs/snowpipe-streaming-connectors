@@ -71,13 +71,24 @@ final class DeliveryVerifier {
     final List<Map<String, Object>> materialized;
     final List<Map<String, Object>> rejected;
     final boolean quiescent;
+    final boolean live;
 
     Observation(List<Map<String, Object>> initial, List<Map<String, Object>> materialized,
         List<Map<String, Object>> rejected, boolean quiescent) {
+      this(initial, materialized, rejected, quiescent, false);
+    }
+
+    private Observation(List<Map<String, Object>> initial, List<Map<String, Object>> materialized,
+        List<Map<String, Object>> rejected, boolean quiescent, boolean live) {
       this.initial = copy(initial);
       this.materialized = copy(materialized);
       this.rejected = copy(rejected);
       this.quiescent = quiescent;
+      this.live = live;
+    }
+
+    static Observation liveSnapshots(List<Map<String, Object>> initial, List<Map<String, Object>> materialized) {
+      return new Observation(initial, materialized, null, false, true);
     }
 
     private static List<Map<String, Object>> copy(List<Map<String, Object>> rows) {
@@ -96,10 +107,16 @@ final class DeliveryVerifier {
   static final class Result {
     final Verdict verdict;
     final Map<String, Object> summary;
+    final List<String> limitations;
 
-    Result(Verdict verdict, Map<String, Object> summary) {
+    Result(Verdict verdict, Map<String, Object> summary, boolean live) {
       this.verdict = verdict;
       this.summary = Collections.unmodifiableMap(summary);
+      this.limitations = live ? List.of(
+          "two bounded live table snapshots, not complete rejection history or service quiescence",
+          "single writer and local Flink restart; no process loss, savepoint restore or rescale",
+          "no retry, performance, failure-timing or exactly-once qualification",
+          "late means first observed after the initial sample; missing does not prove permanent loss") : LIMITATIONS;
     }
 
     void write(Path path, String scenario, Map<String, Object> lifecycle,
@@ -129,7 +146,7 @@ final class DeliveryVerifier {
       report.put("delivery", summary);
       report.put("lifecycle", lifecycle);
       report.put("timeoutsMillis", timeouts);
-      report.put("limitations", LIMITATIONS);
+      report.put("limitations", limitations);
       byte[] json = new ObjectMapper().writerWithDefaultPrettyPrinter().writeValueAsBytes(report);
       if (json.length > 16_384) {
         throw new IOException("Verdict exceeds 16 KiB bound");
@@ -246,8 +263,9 @@ final class DeliveryVerifier {
     summary.put("exactAssumptions", mode == Mode.EXACTLY_ONCE && exactAssumptionsSatisfied
         ? EXACT_ASSUMPTIONS : List.of());
     summary.put("rejectionEvidence", observation.rejected == null ? "UNKNOWN" : "EXACT_FAKE_ROWS");
+    summary.put("observationEvidence", observation.live ? "LIVE_TABLE_SNAPSHOTS" : "FAKE_ROWS");
     summary.put("partitions", partitions);
-    return new Result(verdict, summary);
+    return new Result(verdict, summary, observation.live);
   }
 
   private static List<Map<String, Object>> orEmpty(List<Map<String, Object>> rows) {

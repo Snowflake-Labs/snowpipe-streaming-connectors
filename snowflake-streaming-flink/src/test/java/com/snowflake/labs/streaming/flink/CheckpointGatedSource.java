@@ -36,6 +36,7 @@ final class CheckpointGatedSource extends NumberSequenceSource {
   static final Map<Long, CompletableFuture<Void>> COMPLETIONS = new ConcurrentHashMap<>();
   static final Set<Long> COMPLETED_BEFORE_RESTORE = ConcurrentHashMap.newKeySet();
   private final boolean failAtSuffix;
+  private final boolean requireInjectedFailureForRestart;
 
   static void reset() {
     atCheckpoint = new CompletableFuture<>();
@@ -58,8 +59,13 @@ final class CheckpointGatedSource extends NumberSequenceSource {
   }
 
   CheckpointGatedSource(boolean failAtSuffix) {
+    this(failAtSuffix, false);
+  }
+
+  CheckpointGatedSource(boolean failAtSuffix, boolean requireInjectedFailureForRestart) {
     super(0, RECORDS - 1);
     this.failAtSuffix = failAtSuffix;
+    this.requireInjectedFailureForRestart = requireInjectedFailureForRestart;
   }
 
   static CompletableFuture<Void> completion(long checkpointId) {
@@ -68,7 +74,11 @@ final class CheckpointGatedSource extends NumberSequenceSource {
 
   @Override
   public SourceReader<Long, NumberSequenceSplit> createReader(SourceReaderContext context) {
-    return new GatedReader(context, ATTEMPTS.getAndIncrement(), failAtSuffix);
+    int attempt = ATTEMPTS.getAndIncrement();
+    if (requireInjectedFailureForRestart && attempt > 0 && FAILURES.get() != 1) {
+      throw new IllegalStateException("Unexpected failure: abort rather than replay live ingestion");
+    }
+    return new GatedReader(context, attempt, failAtSuffix);
   }
 
   private static final class GatedReader

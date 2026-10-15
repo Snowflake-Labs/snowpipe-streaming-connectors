@@ -611,6 +611,12 @@ acknowledgement timeouts, and live job cancellation. It writes each scenario's `
 `SNOWFLAKE_LIVE_ROWS` and `SNOWFLAKE_LIVE_ACK_TIMEOUT` (an ISO-8601 duration). Run it on its own with
 `mvn clean verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=SnowflakeSinkLiveValidationIT`.
 
+For a smaller automated real-service check, use the [reconciliation IT runner](scripts/README.md).
+It accepts an external standard Snowflake JWT connection or protected CI environment inputs, captures
+setup/cleanup DDL, and runs only 120 normal events plus one 120-event completed-checkpoint restart.
+Independent destination queries run outside the sink. Snapshot matches do not assert complete
+rejection visibility or service quiescence; full qualification remains explicitly inconclusive.
+
 ## Contributing
 
 Issues and pull requests are welcome. Run
