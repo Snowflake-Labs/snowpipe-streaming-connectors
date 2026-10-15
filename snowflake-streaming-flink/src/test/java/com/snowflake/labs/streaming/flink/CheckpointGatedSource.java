@@ -33,6 +33,9 @@ final class CheckpointGatedSource extends NumberSequenceSource {
   static final AtomicLong RESTORED_NEXT = new AtomicLong(-1);
   static final Map<Long, Long> SNAPSHOTS = new ConcurrentHashMap<>();
   static final Set<Long> SEEN = ConcurrentHashMap.newKeySet();
+  static final Map<Long, CompletableFuture<Void>> COMPLETIONS = new ConcurrentHashMap<>();
+  static final Set<Long> COMPLETED_BEFORE_RESTORE = ConcurrentHashMap.newKeySet();
+  private final boolean failAtSuffix;
 
   static void reset() {
     atCheckpoint = new CompletableFuture<>();
@@ -46,25 +49,38 @@ final class CheckpointGatedSource extends NumberSequenceSource {
     RESTORED_NEXT.set(-1);
     SNAPSHOTS.clear();
     SEEN.clear();
+    COMPLETIONS.clear();
+    COMPLETED_BEFORE_RESTORE.clear();
   }
 
   CheckpointGatedSource() {
+    this(true);
+  }
+
+  CheckpointGatedSource(boolean failAtSuffix) {
     super(0, RECORDS - 1);
+    this.failAtSuffix = failAtSuffix;
+  }
+
+  static CompletableFuture<Void> completion(long checkpointId) {
+    return COMPLETIONS.computeIfAbsent(checkpointId, ignored -> new CompletableFuture<>());
   }
 
   @Override
   public SourceReader<Long, NumberSequenceSplit> createReader(SourceReaderContext context) {
-    return new GatedReader(context, ATTEMPTS.getAndIncrement());
+    return new GatedReader(context, ATTEMPTS.getAndIncrement(), failAtSuffix);
   }
 
   private static final class GatedReader
       extends IteratorSourceReader<Long, NumberSequenceIterator, NumberSequenceSplit> {
     private final int attempt;
+    private final boolean failAtSuffix;
     private long next;
 
-    GatedReader(SourceReaderContext context, int attempt) {
+    GatedReader(SourceReaderContext context, int attempt, boolean failAtSuffix) {
       super(context);
       this.attempt = attempt;
+      this.failAtSuffix = failAtSuffix;
     }
 
     @Override
@@ -94,7 +110,7 @@ final class CheckpointGatedSource extends NumberSequenceSource {
       if (gate != null && !gate.isDone()) {
         return InputStatus.NOTHING_AVAILABLE;
       }
-      if (attempt == 0 && next == FAILURE_NEXT) {
+      if (failAtSuffix && attempt == 0 && next == FAILURE_NEXT) {
         FAILURES.incrementAndGet();
         throw new IllegalStateException("injected failure after completed checkpoint");
       }
@@ -119,12 +135,18 @@ final class CheckpointGatedSource extends NumberSequenceSource {
     @Override
     public void notifyCheckpointComplete(long checkpointId) {
       completedCheckpoint.complete(checkpointId);
+      completion(checkpointId).complete(null);
     }
 
     @Override
     public void addSplits(List<NumberSequenceSplit> splits) {
       if (attempt > 0 && splits.size() == 1) {
         RESTORED_NEXT.set(splits.get(0).from());
+        COMPLETIONS.forEach((id, completed) -> {
+          if (completed.isDone()) {
+            COMPLETED_BEFORE_RESTORE.add(id);
+          }
+        });
       }
       super.addSplits(splits);
     }

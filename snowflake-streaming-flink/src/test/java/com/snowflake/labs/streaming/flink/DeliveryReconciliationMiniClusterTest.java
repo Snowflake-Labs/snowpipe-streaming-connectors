@@ -9,7 +9,11 @@ import static com.snowflake.labs.streaming.flink.DeliveryVerifier.Verdict.FAIL;
 import static com.snowflake.labs.streaming.flink.DeliveryVerifier.Verdict.OBSERVED_ONLY;
 import static com.snowflake.labs.streaming.flink.DeliveryVerifier.Verdict.PASS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.snowflake.labs.streaming.core.testing.FakeChannel;
+import com.snowflake.labs.streaming.core.testing.FakeElasticChannel;
+import com.snowflake.labs.streaming.core.testing.FakeIngestClient;
 import com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory;
 import com.snowflake.labs.streaming.core.testing.FakeSnowflake;
 import com.snowflake.labs.streaming.core.testing.TestKeys;
@@ -17,9 +21,13 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.client.program.ClusterClient;
@@ -44,6 +52,7 @@ class DeliveryReconciliationMiniClusterTest {
   private static final long WAIT_SECONDS = 30;
   private static final long ACK_MILLIS = 5_000;
   private static final long COMMIT_MILLIS = 5_000;
+  private static final long BLOCKED_CHECK_MILLIS = 200;
 
   @RegisterExtension
   static final MiniClusterExtension MINI_CLUSTER = new MiniClusterExtension(
@@ -71,14 +80,19 @@ class DeliveryReconciliationMiniClusterTest {
   }
 
   private static SnowflakeSink<Long> sink(DeliveryVerifier.Mode mode, String appId) {
+    return sink(mode, appId, ACK_MILLIS, COMMIT_MILLIS);
+  }
+
+  private static SnowflakeSink<Long> sink(DeliveryVerifier.Mode mode, String appId,
+      long ackMillis, long commitMillis) {
     SnowflakeSinkBuilder<Long> builder = SnowflakeSink.<Long>builder()
         .url("https://acct.snowflakecomputing.com").user("u").privateKey(TestKeys.pkcs8Pem())
         .database("DB").schema("PUBLIC").table("EVENTS")
         .serializationSchema((index, context) -> Map.of(
             "EVENT_ID", "event-" + index, "SOURCE_PARTITION", "p" + (index % 3),
             "SOURCE_OFFSET", index / 3, "PAYLOAD", "synthetic-value-" + index))
-        .snowflakeAckTimeout(Duration.ofMillis(ACK_MILLIS))
-        .snowflakeCommitTimeout(Duration.ofMillis(COMMIT_MILLIS))
+        .snowflakeAckTimeout(Duration.ofMillis(ackMillis))
+        .snowflakeCommitTimeout(Duration.ofMillis(commitMillis))
         .ingestClientFactory(FakeIngestClientFactory.INSTANCE);
     switch (mode) {
       case EXACTLY_ONCE:
@@ -210,6 +224,213 @@ class DeliveryReconciliationMiniClusterTest {
     assertThat(result.summary).containsEntry("knownRejectedEvents", 12).containsEntry("missingUnexplained", 0);
   }
 
+  @ParameterizedTest
+  @EnumSource(DeliveryVerifier.Mode.class)
+  void pendingCheckpointReleaseDoesNotRequireMaterialization(DeliveryVerifier.Mode mode,
+      @InjectClusterClient ClusterClient<?> cluster) throws Exception {
+    pendingCheckpoint(mode, cluster, false);
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = DeliveryVerifier.Mode.class,
+      names = {"ELASTIC_AT_LEAST_ONCE", "STATEFUL_AT_LEAST_ONCE", "EXACTLY_ONCE"})
+  void failedPendingCheckpointRestoresPriorCompletedCheckpoint(DeliveryVerifier.Mode mode,
+      @InjectClusterClient ClusterClient<?> cluster) throws Exception {
+    pendingCheckpoint(mode, cluster, true);
+  }
+
+  private static void pendingCheckpoint(DeliveryVerifier.Mode mode, ClusterClient<?> cluster,
+      boolean fail) throws Exception {
+    List<DeliveryVerifier.Expected> truth = DeliveryVerifier.sourceTruth(CheckpointGatedSource.RECORDS);
+    FakeIngestClientFactory.autoCommitAppends = true;
+    StreamExecutionEnvironment env = environment(fail);
+    env.fromSource(new CheckpointGatedSource(false), WatermarkStrategy.noWatermarks(), "pending-source", Types.LONG)
+        .sinkTo(sink(mode, "pending", 60_000, 60_000));
+    JobClient job = env.executeAsync("in-flight checkpoint " + mode + " fail=" + fail);
+    try {
+      CheckpointGatedSource.atCheckpoint.get(WAIT_SECONDS, TimeUnit.SECONDS);
+      long first = cluster.triggerCheckpoint(job.getJobID(), CheckpointType.FULL)
+          .get(WAIT_SECONDS, TimeUnit.SECONDS);
+      CheckpointGatedSource.completion(first).get(WAIT_SECONDS, TimeUnit.SECONDS);
+      assertThat(CheckpointGatedSource.SNAPSHOTS.get(first)).isEqualTo(60L);
+      assertThat(materialized()).hasSize(60);
+      assertThat(FakeIngestClientFactory.created()).hasSize(1);
+      FakeIngestClient client = FakeIngestClientFactory.created().get(0);
+      boolean elastic = mode == ELASTIC_AT_LEAST_ONCE || mode == ELASTIC_NONE;
+      List<FakeChannel> channels = new ArrayList<>();
+      if (!elastic) {
+        if (mode == EXACTLY_ONCE) {
+          for (int partition = 0; partition < 3; partition++) {
+            channels.add(client.channel("pending_p" + partition));
+          }
+        } else {
+          channels.add(client.channel("pending_0"));
+        }
+      }
+      FakeElasticChannel elasticChannel = client.getElasticChannel();
+      CompletableFuture<Void> elasticDrain = elasticChannel.observeNextFlush();
+      List<CompletableFuture<CompletableFuture<Void>>> namedDrains = new ArrayList<>();
+      channels.forEach(channel -> namedDrains.add(channel.controlCommitWait()));
+      FakeSnowflake.channels().values().forEach(FakeSnowflake.ChannelState::holdMaterialization);
+      if (elastic) {
+        elasticChannel.holdAcks = true;
+      } else {
+        client.holdCommits = true;
+      }
+      CheckpointGatedSource.continueAfterCheckpoint.complete(null);
+      CheckpointGatedSource.atFailure.get(WAIT_SECONDS, TimeUnit.SECONDS);
+      List<CompletableFuture<Void>> acknowledgements = new ArrayList<>();
+      if (elastic) {
+        assertThat(elasticChannel.appendedCount()).isEqualTo(90);
+        for (int index = 60; index < 90; index++) {
+          acknowledgements.add(elasticChannel.ack(index));
+        }
+        acknowledgements.forEach(future -> assertThat(future).isNotDone().isNotCancelled());
+      } else {
+        assertThat(channels.stream().mapToInt(FakeChannel::bufferedRowCount).sum()).isEqualTo(30);
+      }
+      assertThat(materialized()).hasSize(60);
+      CompletableFuture<Long> second = cluster.triggerCheckpoint(job.getJobID(), CheckpointType.FULL);
+      CompletableFuture<Void> firstCommitWait = null;
+      if (!none(mode)) {
+        if (elastic) {
+          elasticDrain.get(WAIT_SECONDS, TimeUnit.SECONDS);
+        } else {
+          firstCommitWait = namedDrains.get(0).get(WAIT_SECONDS, TimeUnit.SECONDS);
+          assertThat(firstCommitWait).isNotDone().isNotCancelled();
+        }
+        assertPending(second);
+        assertThat(CheckpointGatedSource.COMPLETIONS.keySet()).containsExactly(first);
+      } else {
+        // NONE is the control: no drain and no acknowledgement/commit wait at checkpoint.
+        long secondId = second.get(WAIT_SECONDS, TimeUnit.SECONDS);
+        CheckpointGatedSource.completion(secondId).get(WAIT_SECONDS, TimeUnit.SECONDS);
+        assertThat(elasticDrain).isNotDone();
+        namedDrains.forEach(signal -> assertThat(signal).isNotDone());
+        acknowledgements.forEach(future -> assertThat(future).isNotDone().isNotCancelled());
+        if (!elastic) {
+          assertThat(channels.stream().mapToInt(FakeChannel::bufferedRowCount).sum()).isEqualTo(30);
+        }
+      }
+
+      Map<String, Object> evidence = new LinkedHashMap<>();
+      evidence.put("layer", "minicluster");
+      evidence.put("completedCheckpointBeforeSuffix", first);
+      evidence.put("completedCheckpointNextSourceIndex", 60);
+      evidence.put("heldSuffixFromInclusive", 60);
+      evidence.put("heldSuffixToInclusive", 89);
+      evidence.put("drainEntered", !none(mode));
+      evidence.put("pendingCheckpointBlocked", !none(mode));
+      evidence.put("sinkParallelism", 1);
+      if (fail) {
+        if (elastic) {
+          // Make some work durable without making the checkpoint complete; replay may duplicate it.
+          for (int index = 61; index < 89; index++) {
+            elasticChannel.acknowledge(index);
+          }
+          assertPending(second);
+          elasticChannel.fail(60, new IllegalStateException("injected pending acknowledgement failure"));
+        } else {
+          int failedChannel = 0;
+          if (mode == EXACTLY_ONCE) {
+            // One partition committed, another remains pending: replay must skip only committed work.
+            channels.get(0).releaseCommit();
+            assertThat(firstCommitWait).isCompleted().isNotCancelled();
+            firstCommitWait = namedDrains.get(1).get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertThat(firstCommitWait).isNotDone().isNotCancelled();
+            assertPending(second);
+            failedChannel = 1;
+          }
+          // Fail the SDK wait with remaining rows buffered; Flink must replay from checkpoint A.
+          channels.get(failedChannel).failControlledCommit(new IllegalStateException("injected pending commit failure"));
+          evidence.put("suffixRowsCommittedBeforeFailure", mode == EXACTLY_ONCE ? 10 : 0);
+        }
+        assertThatThrownBy(() -> second.get(WAIT_SECONDS, TimeUnit.SECONDS))
+            .isInstanceOf(ExecutionException.class);
+        job.getJobExecutionResult().get(WAIT_SECONDS, TimeUnit.SECONDS);
+        assertThat(client.isClosed()).isTrue();
+        assertThat(CheckpointGatedSource.ATTEMPTS.get()).isEqualTo(2);
+        assertThat(CheckpointGatedSource.RESTORED_NEXT.get()).isEqualTo(60);
+        assertThat(CheckpointGatedSource.REPLAYED.get()).isEqualTo(30);
+        assertThat(CheckpointGatedSource.COMPLETED_BEFORE_RESTORE).containsExactly(first);
+        assertThat(second).isNotCancelled();
+        if (elastic) {
+          acknowledgements.forEach(future -> assertThat(future).isNotCancelled());
+          assertThat(elasticChannel.ack(89)).isNotDone().isNotCancelled();
+          // SDK-owned work can still finish after the failed writer has closed.
+          elasticChannel.acknowledge(89);
+          assertThat(elasticChannel.ack(89)).isCompleted().isNotCancelled();
+          evidence.put("sdkAcknowledgementCompletedAfterWriterClose", true);
+        } else {
+          assertThat(firstCommitWait).isCompletedExceptionally().isNotCancelled();
+        }
+        evidence.put("nextCheckpointFailed", true);
+        evidence.put("attempts", CheckpointGatedSource.ATTEMPTS.get());
+        evidence.put("restoredNextSourceIndex", CheckpointGatedSource.RESTORED_NEXT.get());
+        evidence.put("replayedSourceEvents", CheckpointGatedSource.REPLAYED.get());
+        evidence.put("completedCheckpointIdsBeforeRestore", new ArrayList<>(CheckpointGatedSource.COMPLETED_BEFORE_RESTORE));
+        evidence.put("completedCheckpointIdsAtJobEnd", new ArrayList<>(CheckpointGatedSource.COMPLETIONS.keySet()));
+      } else {
+        if (elastic) {
+          // Complete later acknowledgements first. The oldest must still hold the checkpoint.
+          for (int index = 61; index < 90; index++) {
+            elasticChannel.acknowledge(index);
+          }
+          if (!none(mode)) {
+            assertPending(second);
+          }
+          assertThat(elasticChannel.ack(60)).isNotDone().isNotCancelled();
+          elasticChannel.release();
+        } else {
+          for (int index = 0; index < channels.size(); index++) {
+            if (!none(mode)) {
+              CompletableFuture<Void> wait = namedDrains.get(index).get(WAIT_SECONDS, TimeUnit.SECONDS);
+              assertThat(wait).isNotDone().isNotCancelled();
+              assertPending(second);
+            }
+            channels.get(index).releaseCommit();
+            if (!none(mode)) {
+              assertThat(channels.get(index).pendingCommitWait()).isCompleted().isNotCancelled();
+            }
+          }
+          client.holdCommits = false;
+        }
+        long secondId = second.get(WAIT_SECONDS, TimeUnit.SECONDS);
+        CheckpointGatedSource.completion(secondId).get(WAIT_SECONDS, TimeUnit.SECONDS);
+        assertThat(secondId).isGreaterThan(first);
+        assertThat(CheckpointGatedSource.SNAPSHOTS.get(secondId)).isEqualTo(90L);
+        assertThat(materialized()).as("checkpoint completed without suffix materialization").hasSize(60);
+        evidence.put("nextCompletedCheckpointId", secondId);
+        evidence.put("nextCheckpointSourceIndex", 90);
+        evidence.put("materializedRowsAtNextCheckpointCompletion", 60);
+        CheckpointGatedSource.injectFailure.complete(null); // Continue, not fail, in this source mode.
+        job.getJobExecutionResult().get(WAIT_SECONDS, TimeUnit.SECONDS);
+        assertThat(CheckpointGatedSource.ATTEMPTS.get()).isEqualTo(1);
+        assertThat(CheckpointGatedSource.REPLAYED.get()).isZero();
+        acknowledgements.forEach(future -> assertThat(future).isCompleted().isNotCancelled());
+      }
+      evidence.put("sdkFuturesNotCancelled", true);
+      List<Map<String, Object>> initial = materialized();
+      FakeSnowflake.channels().values().forEach(FakeSnowflake.ChannelState::materializePending);
+      DeliveryVerifier.Result result = DeliveryVerifier.verify(truth,
+          new DeliveryVerifier.Observation(initial, materialized(), rejected(), true), mode, true, true);
+      String scenario = "pending-checkpoint-" + (fail ? "failure-" : "release-") + name(mode);
+      result.write(Path.of("target", "reconciliation-verdicts", scenario + ".json"), scenario, evidence,
+          Map.of("lifecycleWait", 30_000L, "ack", 60_000L, "commit", 60_000L,
+              "blockedCheckpointObservation", BLOCKED_CHECK_MILLIS, "materialization", 0L));
+      assertThat(result.verdict).isEqualTo(none(mode) ? OBSERVED_ONLY : PASS);
+      assertThat(result.summary.get("duplicateRows")).isEqualTo(fail && elastic ? 29L : 0L);
+    } finally {
+      cancel(job);
+    }
+  }
+
+  private static void assertPending(CompletableFuture<Long> checkpoint) {
+    assertThatThrownBy(() -> checkpoint.get(BLOCKED_CHECK_MILLIS, TimeUnit.MILLISECONDS))
+        .isInstanceOf(TimeoutException.class);
+    assertThat(checkpoint).isNotDone().isNotCancelled();
+  }
+
   private static void execute(StreamExecutionEnvironment env) throws Exception {
     JobClient job = env.executeAsync("delivery reconciliation");
     try {
@@ -222,6 +443,9 @@ class DeliveryReconciliationMiniClusterTest {
   private static void cancel(JobClient job) throws Exception {
     if (!job.getJobStatus().get(WAIT_SECONDS, TimeUnit.SECONDS).isGloballyTerminalState()) {
       job.cancel().get(WAIT_SECONDS, TimeUnit.SECONDS);
+      // Cancellation acceptance is not task termination. Wait before resetting JVM-wide fake state.
+      job.getJobExecutionResult().handle((result, error) -> null).get(WAIT_SECONDS, TimeUnit.SECONDS);
+      assertThat(job.getJobStatus().get(WAIT_SECONDS, TimeUnit.SECONDS).isGloballyTerminalState()).isTrue();
     }
   }
 

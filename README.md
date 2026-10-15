@@ -568,12 +568,28 @@ and rows materialized between observation samples. The fake transitions are sync
 no wall-clock materialization wait or destination polling. Unknown evidence remains unknown; missing
 rows at the final sample are not proof of permanent loss.
 
+In-flight checkpoint scenarios complete a checkpoint at source index 60, hold SDK work for the next
+30 events, then explicitly trigger another checkpoint. Nonblocking fake-SDK signals establish drain
+entry before a bounded 200 ms negative completion check. Guaranteed modes remain blocked until every
+required acknowledgement or named-channel commit completes, including out-of-order acknowledgements
+and sequential source-partition drains. The checkpoint then completes with only the original 60 rows
+materialized: table visibility is not a checkpoint requirement. `NONE` controls complete the checkpoint
+without draining held work and retain observation-only verdicts.
+
+Separate SDK-failure cases verify the pending checkpoint fails, only the earlier checkpoint was
+complete at restore, and the source restores at index 60 and replays 30 events. The verifier checks
+identities and payloads after replay, including allowed elastic duplicates and source-aligned recovery
+with one partition already committed. An elastic acknowledgement remains pending through writer close
+and can still complete under fake-SDK ownership; the connector never cancels it. Later checkpoints
+after recovery are recorded separately. These cases use one writer and test-controlled SDK transitions,
+not task-manager process loss, concurrent-writer failure or native transport behavior.
+
 Compact JSON verdicts (at most 16 KiB each) are written to
 `snowflake-streaming-flink/target/reconciliation-verdicts/`. They include scenario, build versions,
 source ranges, result counts, lifecycle evidence, deadlines and limitations, without row payloads or
 credentials. Intentional negative cases produce `FAIL` or `INCONCLUSIVE` reports while their JUnit
-tests pass by asserting those outcomes. `mvn clean` removes prior reports. This is a test-only first
-increment: live-table verification, the broader failure-timing matrix and actual savepoint
+tests pass by asserting those outcomes. `mvn clean` removes prior reports. This remains test-only
+coverage: live-table verification, the broader failure-timing matrix and actual savepoint
 restore/rescale remain unverified.
 
 The default command explicitly disables real-account tests. Running them requires separate approval,
