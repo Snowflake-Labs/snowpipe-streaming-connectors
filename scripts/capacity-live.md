@@ -4,6 +4,12 @@ This is an opt-in, test-classpath extension of the merged isolated harness. It d
 `AT_LEAST_ONCE`, one writer per worker and one fixed, fresh table/default pipe per trial. It does not
 change production runtime code or establish a service scaling envelope from offline tests.
 
+The paced source runs in a separate task from the sink, in the same default slot-sharing group.
+This prevents the sink's synchronous durable-ACK checkpoint wait from occupying the source mailbox.
+It adds no worker, slot, heap allowance or application queue: records cross Flink's existing bounded
+network buffers. Backpressure can still reach the source; a schedule miss remains invalid and its
+cause unknown without independent evidence. The manifest and saved workload declare this topology.
+
 ## Approval and execution
 
 Local implementation/testing does not authorize Snowflake work. Review the exact generated JSON
@@ -117,7 +123,7 @@ visibility throughput is invented. Fake counters/row exports are excluded from l
    calculated by dropping failures. These are descriptive variations, not confidence intervals.
 4. Compare two workers twice at twice that offered rate with the same per-worker resources, subject
    to the existing repeat, evidence and budget gates. A schedule miss alone does not skip this
-   comparison: the source/sink chain can miss its schedule because the sink backpressures it.
+   comparison: the source can miss its schedule because the sink backpressures it.
    If the approved ramp ceiling passes, report the limit as unlocated rather than inventing one.
 5. Moderate-load 1,024-byte burst/hot-skew check, then one 2s pause/resume of worker zero after source
    startup plus 20s. The pause is a deliberate negative reliability check: it should preserve full
@@ -130,19 +136,17 @@ comparison verifies the complete emitted prefix with no corruption/foreign IDs. 
 still fail reconciliation and the trial never becomes a passing capacity point. Record the load-miss
 cause as unknown; `scheduleMiss` alone proves neither an independent source bottleneck nor a connector
 limit. Stop infrastructure expansion when independent evidence establishes a source, host or network
-limit, not merely because the chained source missed its schedule.
+limit, not merely because the source missed its schedule.
 
 The initial campaign excludes four workers: the inspected Docker allocation is only about 7.75 GiB,
 less than the 10 GiB container limits plus headroom needed. The runner independently checks current
 Docker memory before execution. Do not resize Docker, provision cloud compute or seek 1 GB/s+ results.
 
-## Cost, failure and cleanup ownership
+## Failure and cleanup ownership
 
-Proposed budget is USD 25, but **no dollar cap is enforced by this harness**. Before live approval,
-the operator must review account-specific pricing/warehouse settings and accept bounded source/time
-exposure. SDK retries, server-side late arrivals, retained storage and warehouse idle time can exceed
-payload-derived estimates. If an enforceable billing ceiling is required, this package is not ready
-until the operator provides an existing suitable budget/control; this runner does not provision one.
+No dollar cap is enforced. Cost is not a qualification or stop gate for the current investigation;
+correctness, resource/time bounds and explicit live approval remain mandatory. SDK retries, retained
+storage and warehouse idle time can outlive local execution. This runner provisions no billing controls.
 
 Signals terminate owned process groups; parent cleanup covers a stalled/killed query child, unpauses
 owned paused workers, then stops/removes exact labeled containers and empty networks. Original and
@@ -159,12 +163,23 @@ python3 scripts/capacity_local_check.py --image sha256:<verified-image-id>
 python3 scripts/capacity_local_check.py --workers 2 --image sha256:<verified-image-id>
 python3 scripts/capacity_local_check.py --fault --image sha256:<verified-image-id>
 python3 scripts/capacity_local_check.py --interrupt --image sha256:<verified-image-id>
+python3 scripts/capacity_checkpoint_probe.py --image sha256:<verified-image-id>
 ```
 
 The separate credential probe uses a synthetic sentinel, fake factory and internal-only networks.
 It tests actual task-manager credential consumption, absence from persisted evidence, real worker
 memory sampling and cleanup; it cannot validate Snowflake authentication/network/native service
 performance. Normal production JARs exclude all of these test classes.
+
+The checkpoint probe runs chained then separate-task comparisons with asynchronous 1s/2s append
+ACK latency and matching minimum 1s/2s ACK gates after flush entry. It retains source collection,
+append submission, flush entry, ACK completion and checkpoint timestamps. It holds materialization
+until job termination, then independently checks all 350 identities/positions/payloads. An 8s drain
+case must stay invalid when scheduled checkpoints are missed, even if all rows eventually arrive.
+The existing core fake-clock tests cover T-1, T and T+1 from append submission (T itself times out),
+never-ACK waits and terminal failure after late completion without cancelling SDK futures. A paced
+MiniCluster never-ACK case uses an 8s test-only timeout; normal probes and live runs retain 600s.
+See [checkpoint experiment evidence](capacity-checkpoint-evidence.md) for the controlled results.
 
 Untested service scope: actual throughput/ACK latency, server rejection history, sustained memory over
 long durations, native retries under outage, process-loss/checkpoint replay, savepoint restore/rescale,

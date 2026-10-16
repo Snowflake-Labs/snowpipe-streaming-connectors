@@ -39,6 +39,7 @@ public final class CapacityProcess {
       state.put("snapshots", CapacitySource.CHECKPOINT_TIMES);
       state.put("completed", CapacitySource.CHECKPOINT_COMPLETED_TIMES);
       state.put("samples", CapacityMetrics.samples());
+      if (!CapacitySource.EMISSIONS.isEmpty()) { state.put("emissions", CapacitySource.EMISSIONS); }
       atomic("source.json", state);
       if (List.of("measurement-start", "offering-end").contains(phase)) {
         atomic("request-" + phase + ".json", Map.of("requestedNanos", System.nanoTime(),
@@ -289,6 +290,7 @@ public final class CapacityProcess {
       }
       List<Map<String, Object>> rows = new ArrayList<>();
       List<Map<String, Object>> rejected = new ArrayList<>();
+      CapacityAckProbe.finish(output);
       FakeSnowflake.channels().values().forEach(channel -> {
         rows.addAll(channel.committedRows()); rejected.addAll(channel.rejectedRows());
       });

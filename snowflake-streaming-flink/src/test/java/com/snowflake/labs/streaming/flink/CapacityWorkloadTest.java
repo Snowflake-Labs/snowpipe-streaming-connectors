@@ -183,6 +183,7 @@ class CapacityWorkloadTest {
   void realMiniClusterReportsCheckpointsAndSubmissionWithoutClaimingServiceCapacity() throws Exception {
     Map<String, Object> report = CapacityWorkload.run(new CapacityConfig(5, 64, 1, 3, 1, 1), directory, "capacity-test");
     assertThat(report).containsEntry("evidence", "FAKE_SDK_ONLY").containsEntry("emittedEvents", 20L)
+        .containsEntry("sourceSinkTaskBoundary", "SEPARATE_TASKS_SAME_SLOT_GROUP")
         .containsEntry("snapshotReconciliation", "MATCH").containsEntry("workloadValidity", "VALID_LOCAL_LOAD");
     @SuppressWarnings("unchecked")
     Map<String, Object> flow = (Map<String, Object>) report.get("measurement");

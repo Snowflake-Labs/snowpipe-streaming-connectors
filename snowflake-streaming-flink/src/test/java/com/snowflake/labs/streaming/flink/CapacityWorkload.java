@@ -19,7 +19,7 @@ import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 
-/** Standalone, test-classpath-only local workload. There is deliberately no real SDK factory path. */
+/** Test-classpath workload; the standalone CLI is fake-only, live execution is separately gated. */
 public final class CapacityWorkload {
   private CapacityWorkload() {}
 
@@ -51,6 +51,11 @@ public final class CapacityWorkload {
 
   static Map<String, Object> run(CapacityConfig config, Path directory, String runId,
       SnowflakeSinkBuilder<Long> testBuilder) throws Exception {
+    return run(config, directory, runId, testBuilder, true, false);
+  }
+
+  static Map<String, Object> run(CapacityConfig config, Path directory, String runId,
+      SnowflakeSinkBuilder<Long> testBuilder, boolean separateTasks, boolean trace) throws Exception {
     if (!runId.matches("capacity-[a-zA-Z0-9-]{1,64}")) {
       throw new IllegalArgumentException("Invalid local run identity");
     }
@@ -70,11 +75,12 @@ public final class CapacityWorkload {
     CapacityMetrics.expectWriters(config.writers);
     Map<String, Object> report = new LinkedHashMap<>();
     report.put("runId", runId);
-    report.put("evidence", live ? "REAL_SDK_EXTERNAL_RECONCILIATION_REQUIRED" : "FAKE_SDK_ONLY");
+    report.put("evidence", live && testBuilder == null ? "REAL_SDK_EXTERNAL_RECONCILIATION_REQUIRED" : "FAKE_SDK_ONLY");
     report.put("topology", Map.of("taskManagers", config.workers, "slotsPerTaskManager", config.slots,
         "sinkParallelism", config.writers, "sourceParallelism", 1, "sourcePartitions", config.partitions,
         "isolation", CapacityProcess.coordinator() ? "ISOLATED_TASKMANAGER_JVMS" : "SHARED_JVM_MINICLUSTER_NOT_PROCESS_SCALE_OUT"));
     report.put("mode", config.mode);
+    report.put("sourceSinkTaskBoundary", separateTasks ? "SEPARATE_TASKS_SAME_SLOT_GROUP" : "CHAINING_ALLOWED");
     report.put("shape", config.shape);
     report.put("profile", config.profile);
     report.put("skew", config.skew);
@@ -147,8 +153,15 @@ public final class CapacityWorkload {
         }
       }
       SnowflakeSink<Long> sink = builder.build(runId);
-      org.apache.flink.streaming.api.datastream.DataStream<Long> source = env.fromSource(
-          new CapacitySource(config), WatermarkStrategy.noWatermarks(), "paced-source", Types.LONG).setParallelism(1);
+      org.apache.flink.streaming.api.datastream.DataStreamSource<Long> paced = env.fromSource(
+          new CapacitySource(config, trace), WatermarkStrategy.noWatermarks(), "paced-source", Types.LONG)
+          .setParallelism(1);
+      if (separateTasks) {
+        // A synchronous durable checkpoint drain must not occupy the pacing mailbox.
+        // Tasks still share the existing worker/slot group and bounded network memory.
+        paced.disableChaining();
+      }
+      org.apache.flink.streaming.api.datastream.DataStream<Long> source = paced;
       if (config.writers > 1) {
         source = source.partitionCustom((partition, count) -> partition % count,
             index -> Integer.parseInt(config.partition(index).substring(1)));
@@ -204,6 +217,7 @@ public final class CapacityWorkload {
       result.toJobExecutionResult(CapacityWorkload.class.getClassLoader());
       report.put("finishedAt", java.time.Instant.now().toString());
       CapacityMetrics.capture("terminal", System.nanoTime() - start, config.events(), CapacitySource.emitted);
+      CapacityAckProbe.finish(directory);
       List<Map<String, Object>> rows = new ArrayList<>();
       List<Map<String, Object>> rejected = new ArrayList<>();
       FakeSnowflake.channels().values().forEach(channel -> {
@@ -271,6 +285,10 @@ public final class CapacityWorkload {
         report.put("workloadValidity", "INCOMPLETE");
       }
       try {
+        CapacityAckProbe.finish(directory);
+        if (trace && !CapacityProcess.coordinator()) {
+          report.put("sourceEmissions", CapacitySource.EMISSIONS);
+        }
         report.put("emittedEvents", CapacitySource.emitted);
         report.put("maxEmissionLatenessNanos", CapacitySource.maxEmissionLatenessNanos);
         report.put("collectNanos", CapacitySource.collectNanos);

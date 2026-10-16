@@ -61,6 +61,7 @@ def make_plan(config, work, image):
             "resources": {"workerCpu": 2, "workerMemoryMiB": 2048, "heapMiB": 1024,
                           "coordinatorCpu": 1, "coordinatorMemoryMiB": 2048},
             "sdkOverrides": {}, "mode": "ELASTIC_AT_LEAST_ONCE", "restarts": 0,
+            "sourceSinkTaskBoundary": "SEPARATE_TASKS_SAME_SLOT_GROUP",
             "fault": None, "retainedTable": True, "createdAt": shared.utc()}
 
 
@@ -85,6 +86,8 @@ def validate_plan(plan):
         raise ValueError("Unapproved resource/deadline changes")
     if plan["sdkOverrides"] or plan["mode"] != "ELASTIC_AT_LEAST_ONCE" or plan["restarts"] != 0:
         raise ValueError("Unsupported SDK/mode controls")
+    if plan.get("sourceSinkTaskBoundary") != "SEPARATE_TASKS_SAME_SLOT_GROUP":
+        raise ValueError("Explicit separate-task topology required")
     if plan.get("fault") not in (None, "PAUSE_WORKER_0_AT_20S_FOR_2S"):
         raise ValueError("Unsupported fault")
     if plan.get("fault") and plan["workload"]["duration"] < 30:
@@ -328,6 +331,7 @@ def verify_run(directory):
             for checkpoint, second in zip(checkpoints, planned_checkpoints))):
         raise ValueError("Required checkpoint evidence incomplete")
     if (workload.get("evidence") != "REAL_SDK_EXTERNAL_RECONCILIATION_REQUIRED"
+            or workload.get("sourceSinkTaskBoundary") != plan["sourceSinkTaskBoundary"]
             or workload.get("workloadValidity") != "VALID_LOCAL_LOAD"
             or workload.get("emittedEvents") != events or workload.get("scheduleMiss")
             or workload.get("measurementValidity") != "COMPLETE_BOUNDARY_METRICS"

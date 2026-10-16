@@ -29,7 +29,9 @@ final class CapacitySource extends NumberSequenceSource {
   static final java.util.Map<Long, Long> CHECKPOINT_TIMES = new java.util.concurrent.ConcurrentHashMap<>();
   static final java.util.Map<Long, Long> CHECKPOINT_COMPLETED_TIMES = new java.util.concurrent.ConcurrentHashMap<>();
   static final java.util.Map<Long, CompletableFuture<Void>> COMPLETIONS = new java.util.concurrent.ConcurrentHashMap<>();
+  static final java.util.List<java.util.Map<String, Long>> EMISSIONS = new java.util.concurrent.CopyOnWriteArrayList<>();
   private final CapacityConfig config;
+  private final boolean trace;
 
   static void reset() {
     started = new CompletableFuture<>();
@@ -46,11 +48,18 @@ final class CapacitySource extends NumberSequenceSource {
     CHECKPOINT_TIMES.clear();
     CHECKPOINT_COMPLETED_TIMES.clear();
     COMPLETIONS.clear();
+    EMISSIONS.clear();
   }
 
   CapacitySource(CapacityConfig config) {
+    this(config, false);
+  }
+
+  CapacitySource(CapacityConfig config, boolean trace) {
     super(0, config.events() - 1);
     this.config = config;
+    this.trace = trace;
+    if (trace && config.events() != 350) { throw new IllegalArgumentException("Probe requires 350-event truth"); }
   }
 
   static CompletableFuture<Void> completion(long id) {
@@ -63,12 +72,13 @@ final class CapacitySource extends NumberSequenceSource {
 
   @Override
   public SourceReader<Long, NumberSequenceSplit> createReader(SourceReaderContext context) {
-    return new Reader(context, config);
+    return new Reader(context, config, trace);
   }
 
   private static final class Reader extends IteratorSourceReader<Long, NumberSequenceIterator, NumberSequenceSplit> {
     private final CapacityConfig config;
     private final CapacityPacer pacer;
+    private final boolean trace;
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(runnable -> {
       Thread thread = new Thread(runnable, "capacity-source-pacing");
       thread.setDaemon(true);
@@ -81,10 +91,11 @@ final class CapacitySource extends NumberSequenceSource {
     private boolean stalled;
     private long stallUntil;
 
-    Reader(SourceReaderContext context, CapacityConfig config) {
+    Reader(SourceReaderContext context, CapacityConfig config, boolean trace) {
       super(context);
       this.config = config;
       this.pacer = new CapacityPacer(config);
+      this.trace = trace;
     }
 
     @Override
@@ -146,6 +157,10 @@ final class CapacitySource extends NumberSequenceSource {
       InputStatus status = super.pollNext(output);
       if (nextIndex > emitted) {
         lastCollectCompletedElapsedNanos = System.nanoTime() - startNanos;
+        if (trace) {
+          EMISSIONS.add(java.util.Map.of("index", nextIndex - 1, "collectEnteredNanos", now,
+              "collectReturnedNanos", startNanos + lastCollectCompletedElapsedNanos));
+        }
         collectNanos += lastCollectCompletedElapsedNanos - elapsed;
         if (lastCollectCompletedElapsedNanos >= config.durationNanos()) { scheduleMiss = true; }
         maxEmissionLatenessNanos = Math.max(maxEmissionLatenessNanos,

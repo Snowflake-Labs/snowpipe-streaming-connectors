@@ -38,6 +38,7 @@ class LiveTests(unittest.TestCase):
 
     def test_target_and_limits_cannot_change_silently(self):
         for mutate in (lambda p: p["target"].update(table="EXISTING"),
+                       lambda p: p.update(sourceSinkTaskBoundary="CHAINING_ALLOWED"),
                        lambda p: p.update(sdkOverrides={"tuning": "yes"}),
                        lambda p: p.update(limits={}), lambda p: p.update(mode="EXACTLY_ONCE")):
             plan = self.plan()
@@ -105,6 +106,7 @@ class LiveTests(unittest.TestCase):
             evidence.write_json(root / "cleanup.json", {"localComplete": True})
             evidence.write_json(root / "source.json", {"startNanos": 1})
             workload = {"evidence": "REAL_SDK_EXTERNAL_RECONCILIATION_REQUIRED", "workloadValidity": "VALID_LOCAL_LOAD",
+                        "sourceSinkTaskBoundary": "SEPARATE_TASKS_SAME_SLOT_GROUP",
                         "emittedEvents": 350, "scheduleMiss": False, "measurementValidity": "COMPLETE_BOUNDARY_METRICS",
                         "jobStatus": "FINISHED", "sourceMeasurement": {"sourceFlowBalanceValid": True},
                         "lastCollectCompletedElapsedNanos": 34900000000, "finishedAt": "2026-10-16T00:00:00+00:00",

@@ -59,11 +59,12 @@ class ElasticDeadlineTest {
     }
   }
 
-  @Test
-  void lateCompletionCannotEraseDeadlineBeforeAnyTimerOrFlushRuns() throws Exception {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(longs = {100, 101})
+  void lateCompletionCannotEraseDeadlineBeforeAnyTimerOrFlushRuns(long completedAt) throws Exception {
     try (ElasticWriter writer = open()) {
       append(writer);
-      clock.set(100);
+      clock.set(completedAt);
       fake().acknowledge(0);
       assertThat(writer.outstanding()).isZero();
       assertThatThrownBy(writer::timeUntilAckDeadlineNanos).hasMessageContaining("acknowledgement timed out");
