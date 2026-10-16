@@ -1,0 +1,82 @@
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+import capacity_evidence as evidence
+
+
+WORK = dict(rate=10, payload_bytes=256, warmup=5, duration=30, checkpoint=5, seed=1,
+            partitions=1, workers=1, profile="steady", skew="uniform")
+
+
+class Cursor:
+    def __init__(self, rows):
+        self.rows = iter(rows)
+
+    def fetchmany(self, count):
+        import itertools
+        return list(itertools.islice(self.rows, count))
+
+
+def rows(work=WORK):
+    for index in range(evidence.validate_workload(work)):
+        prefix = f"seed={work['seed']};event={index};"
+        yield ["capacity-test", f"event-{index}", "p0", index, prefix + "x" * (work['payload_bytes'] - len(prefix))]
+
+
+class EvidenceTests(unittest.TestCase):
+    def test_independent_literal_distribution_and_bounds(self):
+        work = WORK | {"warmup": 0, "duration": 10, "partitions": 10, "skew": "hot"}
+        truth = list(evidence.expected(work))
+        self.assertEqual([sum(row[1] == f"p{part}" for row in truth) for part in range(10)],
+                         [80, 3, 3, 2, 2, 2, 2, 2, 2, 2])
+        for bad in ({"rate": True}, {"workers": 3}, {"duration": 301}, {"rate": 20000, "duration": 300}):
+            with self.assertRaises(ValueError):
+                evidence.validate_workload(WORK | bad)
+
+    def test_full_large_reconciliation_duplicates_late_and_corruption(self):
+        work = WORK | {"rate": 100, "warmup": 0, "duration": 30}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evidence.prepare_truth(root / "truth.db", work)
+            original = list(rows(work))
+            evidence.export_snapshot(Cursor(original[:-1]), root / "initial", {}, 3000)
+            evidence.export_snapshot(Cursor(original + original[:1]), root / "final", {}, 3000)
+            report = evidence.verify(root / "truth.db", work, "capacity-test",
+                                     [root / "initial", root / "final"], root / "seen.db")
+            self.assertEqual(report["snapshotReconciliation"], "MATCH")
+            self.assertEqual(report["lateEvents"], 1)
+            self.assertEqual(report["samples"][1]["duplicates"], 1)
+            original[0][4] = "wrong"
+            evidence.export_snapshot(Cursor(original), root / "corrupt", {}, 3000)
+            report = evidence.verify(root / "truth.db", work, "capacity-test",
+                                     [root / "corrupt", root / "final"], root / "seen2.db")
+            self.assertEqual(report["snapshotReconciliation"], "FAIL")
+
+    def test_overflow_partial_and_tampered_truth_fail_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaises(ValueError):
+                evidence.export_snapshot(Cursor(list(rows()) * 4), root / "overflow", {}, 350)
+            self.assertFalse((root / "overflow/snapshot.json").exists())
+            evidence.prepare_truth(root / "truth.db", WORK)
+            with sqlite3.connect(root / "truth.db") as db:
+                db.execute("UPDATE expected SET digest='wrong' WHERE offset=0")
+            with self.assertRaises(ValueError):
+                evidence.verify(root / "truth.db", WORK, "capacity-test", [], root / "seen.db")
+
+    def test_missing_reordered_and_hash_changed_parts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evidence.export_snapshot(Cursor(rows()), root / "sample", {}, 350)
+            self.assertEqual(len(list(evidence.snapshot_rows(root / "sample", 350))), 350)
+            part = root / "sample/part-00000.json"
+            part.write_text("[]")
+            with self.assertRaises(ValueError):
+                list(evidence.snapshot_rows(root / "sample", 350))
+
+
+if __name__ == "__main__":
+    unittest.main()
