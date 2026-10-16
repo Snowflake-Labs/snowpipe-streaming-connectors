@@ -5,6 +5,10 @@ They do **not** establish Snowflake capacity, query visibility or an isolated-wo
 There is no live action, credential loading, account provisioning, SQL or automatic table cleanup.
 The existing separately approved real-service reconciliation IT remains unchanged.
 
+The opt-in [real-SDK capacity runner](capacity-live.md) reuses this harness's isolated job control,
+pacing and worker lifecycle. It is a separate command and authorization boundary; `plan|local` here
+remain fake-only. The historical evidence in `capacity-evidence.md` is unchanged.
+
 ## Run
 
 Prerequisites: Python 3.11+, Maven 3.9+, JDK 21.0.6 and Docker. Build outside measurement:

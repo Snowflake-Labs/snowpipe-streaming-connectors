@@ -3,6 +3,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 
 import capacity_evidence as evidence
 
@@ -62,8 +63,9 @@ class EvidenceTests(unittest.TestCase):
                 evidence.export_snapshot(Cursor(list(rows()) * 4), root / "overflow", {}, 350)
             self.assertFalse((root / "overflow/snapshot.json").exists())
             evidence.prepare_truth(root / "truth.db", WORK)
-            with sqlite3.connect(root / "truth.db") as db:
+            with closing(sqlite3.connect(root / "truth.db")) as db:
                 db.execute("UPDATE expected SET digest='wrong' WHERE offset=0")
+                db.commit()
             with self.assertRaises(ValueError):
                 evidence.verify(root / "truth.db", WORK, "capacity-test", [], root / "seen.db")
 

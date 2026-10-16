@@ -7,7 +7,7 @@ import sqlite3
 from contextlib import closing
 
 MAX_EVENTS = 2_000_000
-MAX_BYTES = 512 * 1024 * 1024
+MAX_BYTES = 2 * 1024 * 1024 * 1024
 PAGE_ROWS = 128
 ARTIFACT_BYTES = 1024 * 1024
 
@@ -59,6 +59,7 @@ def write_json(path, value):
         raise ValueError("Artifact exceeds 1 MiB")
     with Path(path).open("xb") as stream:
         stream.write(data)
+    Path(path).chmod(0o600)
 
 
 def read_json(path):
@@ -120,6 +121,7 @@ def export_snapshot(cursor, folder, metadata, event_count):
         name = f"part-{len(parts):05d}.json"
         with (folder / name).open("xb") as stream:
             stream.write(data)
+        (folder / name).chmod(0o600)
         parts.append({"name": name, "sha256": hashlib.sha256(data).hexdigest(), "rows": len(batch)})
     # The index is chunked too; at most 3*MAX_EVENTS/PAGE_ROWS pages, never one huge JSON artifact.
     index_parts = []

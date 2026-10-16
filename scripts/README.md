@@ -4,6 +4,10 @@ For bounded offline load, worker scale-out and writer/channel-density experiment
 [Local capacity harness](capacity.md). It supports MiniCluster and isolated TaskManager containers;
 neither backend executes live ingestion or account operations.
 
+For the separately gated real-SDK capacity runner and conditional local campaign, see
+[Real-SDK capacity trials](capacity-live.md). Its complete paged snapshots do not change this IT's
+512-row bound or enable its live gates.
+
 Run two small, synthetic Flink jobs against one newly created table: normal completion and one
 completed-checkpoint restart. Default elastic `AT_LEAST_ONCE` only. This is not the broad live suite.
 
