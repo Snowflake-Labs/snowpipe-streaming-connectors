@@ -94,7 +94,7 @@ rejection history and remote quiescence are unknown. This does not close sustain
 | Load | 1..20,000 events/s; 32..4,096 payload bytes; 0..60s warm-up; 1..300s measurement |
 | Truth/export | <=2,000,000 events, additionally bounded by estimated three-copy export <=2 GiB |
 | Topology | 1, 2 or 4 workers; one writer/slot each; 1..16 source partitions, at least one per worker |
-| Source | One reader; unchanged absolute schedule, one-interval lateness, half-interval spacing; no catch-up extension |
+| Source | One reader; absolute schedule, half-interval catch-up spacing; fixed-window screen, no window extension |
 | Checkpoints | <=60 planned boundaries, 120s waits, no catch-up/overlap; missed boundaries invalidate load |
 | SDK | 1.8.1; no overrides; default per-append ACK deadline remains 600s |
 | Resources | Worker 2 CPU/2 GiB/1 GiB heap; coordinator 1 CPU/2 GiB/1 GiB heap |
@@ -115,6 +115,13 @@ Submission is not ACK or visibility. Existing checkpoint/end-of-input behavior w
 but no per-row ACK time series, native client/channel count, outstanding SDK count, server backlog or
 visibility throughput is invented. Fake counters/row exports are excluded from live evidence.
 
+The manifest pins [FIXED_WINDOW_THROUGHPUT_V1](capacity-screen.md): >=95% measurement-cohort
+attainment in every aligned 10s window, no ten consecutive one-second samples with backlog above
+one second of offered demand, and every planned event collected before the full offering boundary.
+Per-event lateness is reported without terminating the source. `loadScreen` contains fixed-duration
+measured emission rate; asynchronous `measurement.submittedRowsPerSecond` remains diagnostic only
+and may include drain. Planned, emitted, post-window and externally reconciled counts are separate.
+
 ## Conditional first campaign
 
 1. Smoke: 350 events at 10/s, 5s warm-up +30s measurement. Failure stops everything.
@@ -122,19 +129,20 @@ visibility throughput is invented. Fake counters/row exports are excluded from l
 3. Repeat the highest supported point twice at 10+120s. Failed trials remain recorded; no means
    calculated by dropping failures. These are descriptive variations, not confidence intervals.
 4. Compare two workers twice at twice that offered rate with the same per-worker resources, subject
-   to the existing repeat, evidence and budget gates. A schedule miss alone does not skip this
+   to the existing repeat, evidence and budget gates. A load shortfall alone does not skip this
    comparison: the source can miss its schedule because the sink backpressures it.
    If the approved ramp ceiling passes, report the limit as unlocated rather than inventing one.
 5. Moderate-load 1,024-byte burst/hot-skew check, then one 2s pause/resume of worker zero after source
-   startup plus 20s. The pause is a deliberate negative reliability check: it should preserve full
-   truth and report LOAD_MISS, unpause and clean up. It is **not** checkpoint replay, process restart,
-   recovery qualification or permission to forgive missing rows. Saved snapshots remain independent.
+   startup plus 20s. The pause is screened like any other trial: bounded recovery may pass; missed
+   windows, persistent backlog, incomplete truth or missed checkpoints fail. Always unpause and clean
+   up. It is **not** checkpoint replay, process restart or recovery qualification. Saved snapshots
+   remain independent. There is no special waiver for a pause-caused shortfall.
 
 Any corruption/unexpected row, unknown cleanup, job failure, missing evidence or smoke failure stops
 the campaign. A drained ramp load miss may select lower-rate repeats only after bounded snapshot
 comparison verifies the complete emitted prefix with no corruption/foreign IDs. Missing expected rows
 still fail reconciliation and the trial never becomes a passing capacity point. Record the load-miss
-cause as unknown; `scheduleMiss` alone proves neither an independent source bottleneck nor a connector
+cause as unknown; a load-screen failure alone proves neither an independent source bottleneck nor a connector
 limit. Stop infrastructure expansion when independent evidence establishes a source, host or network
 limit, not merely because the source missed its schedule.
 
@@ -174,7 +182,9 @@ performance. Normal production JARs exclude all of these test classes.
 The checkpoint probe runs chained then separate-task comparisons with asynchronous 1s/2s append
 ACK latency and matching minimum 1s/2s ACK gates after flush entry. It retains source collection,
 append submission, flush entry, ACK completion and checkpoint timestamps. It holds materialization
-until job termination, then independently checks all 350 identities/positions/payloads. An 8s drain
+until job termination, then independently checks all 350 identities/positions/payloads. Both task
+layouts may pass after bounded catch-up under the throughput contract; the trace still demonstrates
+mailbox blocking in the chained layout. An 8s drain
 case must stay invalid when scheduled checkpoints are missed, even if all rows eventually arrive.
 The existing core fake-clock tests cover T-1, T and T+1 from append submission (T itself times out),
 never-ACK waits and terminal failure after late completion without cancelling SDK futures. A paced

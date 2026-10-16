@@ -53,7 +53,7 @@ class CapacityProcessTest {
   }
 
   @Test
-  void sourceRendezvousPreservesScheduleMissAndCheckpointEvidence() throws Exception {
+  void sourceRendezvousPreservesLoadScreenAndCheckpointEvidence() throws Exception {
     System.setProperty("capacity.evidence", directory.toString());
     System.setProperty("capacity.process", "worker-0");
     try {
@@ -61,7 +61,7 @@ class CapacityProcessTest {
       CapacityMetrics.reset();
       CapacitySource.startNanos = 123;
       CapacitySource.emitted = 7;
-      CapacitySource.scheduleMiss = true;
+      CapacitySource.loadScreen = Map.of("passed", false);
       CapacitySource.CHECKPOINT_OFFSETS.put(1L, 7L);
       CapacitySource.CHECKPOINT_COMPLETED_TIMES.put(1L, 999L);
       CapacitySource.finished.complete(null);
@@ -69,7 +69,7 @@ class CapacityProcessTest {
       CapacitySource.reset();
       CapacityProcess.syncSource();
       assertThat(CapacitySource.emitted).isEqualTo(7);
-      assertThat(CapacitySource.scheduleMiss).isTrue();
+      assertThat(CapacitySource.loadScreen).containsEntry("passed", false);
       assertThat(CapacitySource.finished).isCompleted();
       assertThat(CapacitySource.completion(1)).isCompleted();
       assertThat(CapacitySource.CHECKPOINT_OFFSETS).containsEntry(1L, 7L);

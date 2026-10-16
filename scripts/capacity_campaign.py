@@ -36,11 +36,11 @@ def campaign(config, image):
         moderate = min(100, rate)
         candidates += [("shape-burst-skew", base | {"rate": moderate, "payload_bytes": 1024,
                                                     "profile": "burst", "skew": "hot", "duration": 60}),
-                       ("pause-resume-negative", base | {"rate": moderate, "duration": 60})]
+                       ("pause-resume-screen", base | {"rate": moderate, "duration": 60})]
         trials = []
         for label, work in candidates:
             trial = live.make_plan(config, work, image)
-            if label == "pause-resume-negative":
+            if label == "pause-resume-screen":
                 trial["fault"] = "PAUSE_WORKER_0_AT_20S_FOR_2S"
             live.validate_plan(trial)
             trials.append({"label": label, "plan": trial})
@@ -49,8 +49,8 @@ def campaign(config, image):
             "imageId": image, "identity": {name: config[name] for name in shared.SAFE_FIELDS},
             "campaignId": "campaign-" + __import__("uuid").uuid4().hex,
             "maxTrials": MAX_TRIALS, "maxSeconds": MAX_SECONDS, "maxPayloadBytes": MAX_PAYLOAD_BYTES,
-            "budgetUSD": 25, "billingCapEnforced": False,
-            "billingCondition": "Operator accepts source/time bounds, reviews actual account rates before approval; no dollar enforcement",
+            "budgetUSD": None, "billingCapEnforced": False,
+            "billingCondition": "Cost is not a stopping gate; correctness, resources, time and cleanup are",
             "initial": [{"label": label, "plan": live.make_plan(config, work, image)} for label, work in specs],
             "branches": branches, "fourWorkers": "EXCLUDED_LOCAL_DOCKER_MEMORY_HEADROOM_INSUFFICIENT"}
 
@@ -121,6 +121,7 @@ def execute(args):
             acceptable = review_result(directory, spec["workload"]["duration"])
             record["state"] = "MATCH_WITH_HEADROOM" if acceptable else "STOP_RESOURCE_OR_CHECKPOINT_LIMIT"
             record["submittedRowsPerSecond"] = evidence.read_json(directory / "workload.json")["measurement"]["submittedRowsPerSecond"]
+            record["measuredEmittedRowsPerSecond"] = evidence.read_json(directory / "workload.json")["loadScreen"]["measuredEmittedRowsPerSecond"]
             return acceptable
         except Exception as error:
             record["failureType"] = type(error).__name__
@@ -129,19 +130,9 @@ def execute(args):
             # the full-truth trial remains invalid and its bottleneck cause is not established.
             directory = live.ROOT / ".integration-runs" / spec["runId"]
             workload_path = directory / "workload.json"
-            if item["label"] == "pause-resume-negative":
-                snapshot_path = directory / "snapshot-verdict.json"
-                if (workload_path.exists() and evidence.read_json(workload_path).get("scheduleMiss")
-                        and evidence.read_json(directory / "cleanup.json")["localComplete"]
-                        and evidence.read_json(directory / "supervisor-cleanup.json")["complete"]
-                        and (directory / "fault-end.json").exists() and snapshot_path.exists()):
-                    comparison = evidence.read_json(snapshot_path)
-                    if all(sample["unexpected"] == sample["corrupt"] == 0 for sample in comparison["samples"]):
-                        record["state"] = "EXPECTED_LOAD_MISS_NOT_RECOVERY_QUALIFICATION"
-                        record["reconciliation"] = comparison
-                        return False
             if item["label"] == "ramp" and workload_path.exists():
                 workload = evidence.read_json(workload_path)
+                load = live.screen.verify(spec["workload"], workload["loadScreen"])
                 snapshot_path = directory / "snapshot-verdict.json"
                 if (workload.get("workloadValidity") == "LOAD_MISS" and workload.get("jobStatus") == "FINISHED"
                         and evidence.read_json(directory / "cleanup.json")["localComplete"]
@@ -152,7 +143,7 @@ def execute(args):
                     if (all(sample["unexpected"] == sample["corrupt"] == 0 for sample in comparison["samples"])
                             and comparison["samples"][-1]["matched"] == emitted
                             and all(row[3] < emitted for row in evidence.snapshot_rows(directory / "final", count))):
-                        record["state"] = "LOAD_MISS_CAUSE_UNKNOWN" if workload.get("scheduleMiss") else "CHECKPOINT_SCHEDULE_LIMIT"
+                        record["state"] = "LOAD_MISS_CAUSE_UNKNOWN" if not load["passed"] else "CHECKPOINT_SCHEDULE_LIMIT"
                         record["workloadValidity"] = "LOAD_MISS"
                         record["loadMissCause"] = "UNKNOWN"
                         record["reconciliation"] = comparison
@@ -188,7 +179,10 @@ def execute(args):
         report["repeatedSubmissionRate"] = {"mean": statistics.mean(values) if complete else None,
                                             "sampleStddev": statistics.stdev(values) if complete else None,
                                             "range": [min(values), max(values)] if complete else None,
-                                            "scope": "DESCRIPTIVE_NOT_ACK_RATE_OR_CONFIDENCE_INTERVAL"}
+                                             "scope": "DESCRIPTIVE_NOT_ACK_RATE_OR_CONFIDENCE_INTERVAL"}
+        emissions = [item.get("measuredEmittedRowsPerSecond") for item in repeats]
+        report["repeatedMeasuredEmissionRate"] = {"mean": statistics.mean(emissions) if complete else None,
+                                                   "scope": "FIXED_MEASUREMENT_WINDOW_NOT_ACK_OR_VISIBILITY"}
         shared.write_json(report_dir / "report.json", report)
 
 

@@ -40,9 +40,37 @@ class CampaignTests(unittest.TestCase):
                     patch.object(live, "run", side_effect=RuntimeError("smoke failed")) as run:
                 with self.assertRaises(RuntimeError):
                     campaign.execute(args)
-                self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_count, 1)
 
-    def test_schedule_miss_remains_invalid_without_skipping_two_worker_comparison(self):
+    def test_pause_failure_has_no_special_correctness_or_screen_waiver(self):
+        plan = self.plan()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "approval.json"
+            evidence.write_json(path, plan)
+            args = argparse.Namespace(manifest=path, approved_sha256=evidence.file_digest(path), execute=True,
+                                      connection="test", config_file=None)
+
+            def run_trial(child_args):
+                spec = evidence.read_json(child_args.manifest)
+                if spec["fault"]:
+                    raise ValueError("Pause shortfall is not exempt")
+                folder = root / ".integration-runs" / spec["runId"]
+                folder.mkdir()
+                evidence.write_json(folder / "workload.json",
+                                    {"measurement": {"submittedRowsPerSecond": spec["workload"]["rate"]},
+                                     "loadScreen": {"measuredEmittedRowsPerSecond": spec["workload"]["rate"]}})
+
+            with patch.object(live, "revision", return_value="revision"), patch.object(live, "sources", return_value={}), \
+                    patch.object(live, "require_clean"), patch.object(live, "ROOT", root), \
+                    patch.object(live, "run", side_effect=run_trial), patch.object(campaign, "review_result", return_value=True):
+                with self.assertRaisesRegex(ValueError, "not exempt"):
+                    campaign.execute(args)
+            report = evidence.read_json(root / ".integration-runs" / plan["campaignId"] / "report.json")
+            self.assertEqual(report["trials"][-1]["label"], "pause-resume-screen")
+            self.assertEqual(report["trials"][-1]["state"], "FAILED_STOP")
+
+    def test_screen_shortfall_remains_invalid_without_skipping_two_worker_comparison(self):
         plan = self.plan()
         failed = plan["initial"][2]  # 500/s misses after a successful 100/s point.
         failed_spec = failed["plan"]
@@ -64,7 +92,8 @@ class CampaignTests(unittest.TestCase):
                 folder.mkdir()
                 if spec["runId"] == failed_spec["runId"]:
                     evidence.write_json(folder / "workload.json", {"workloadValidity": "LOAD_MISS",
-                                        "scheduleMiss": True, "jobStatus": "FINISHED", "emittedEvents": 2})
+                                        "loadScreen": live.screen.evaluate(spec["workload"], [2] + [0] * 64, 2, 0, 0, 0),
+                                        "jobStatus": "FINISHED", "emittedEvents": 2})
                     evidence.write_json(folder / "cleanup.json", {"localComplete": True})
                     evidence.write_json(folder / "supervisor-cleanup.json", {"complete": True})
                     evidence.write_json(folder / "snapshot-verdict.json", comparison)
@@ -73,7 +102,8 @@ class CampaignTests(unittest.TestCase):
                                                       for index in range(2)]), folder / "final", {}, expected)
                     raise ValueError("Full-truth load and reconciliation failed")
                 evidence.write_json(folder / "workload.json",
-                                    {"measurement": {"submittedRowsPerSecond": spec["workload"]["rate"]}})
+                                    {"measurement": {"submittedRowsPerSecond": spec["workload"]["rate"]},
+                                     "loadScreen": {"measuredEmittedRowsPerSecond": spec["workload"]["rate"]}})
 
             with patch.object(live, "revision", return_value="revision"), patch.object(live, "sources", return_value={}), \
                     patch.object(live, "require_clean"), patch.object(live, "ROOT", root), \

@@ -148,7 +148,7 @@ class CapacityTests(unittest.TestCase):
     def test_burst_manifest_records_actual_schedule(self):
         manifest = capacity.validate(self.arguments("--profile", "burst"))
         self.assertIn("2*rate", manifest["pacing"]["schedule"])
-        self.assertEqual(manifest["pacing"]["maximumLatenessNanos"], 50_000_000)
+        self.assertEqual(manifest["pacing"]["loadScreenPolicy"]["minimumAttainmentPercent"], 95)
         self.assertEqual(manifest["pacing"]["minimumSpacingNanos"], 25_000_000)
 
     def test_isolated_scale_out_keeps_per_worker_quotas_fixed(self):

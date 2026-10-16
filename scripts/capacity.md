@@ -88,18 +88,20 @@ the experiment. MiniCluster remains available for ordinary load and density diag
 ## Absolute pacing and overload
 
 Steady event `i` is due at `start + floor(i * 1e9 / rate)`, independent of previous scheduling delay.
-Burst scheduling uses the explicit half-second profile above. Maximum lateness is one active-profile
-interval. Actual emissions have a minimum half-interval spacing, so catch-up is bounded at 2x the
+Burst scheduling uses the explicit half-second profile above. Lateness is diagnostic, not a fatal
+per-event SLA. Actual collections have a minimum half-interval spacing from the previous completion, so catch-up is bounded at 2x the
 active profile rate. No sleeping in the Flink mailbox, skipped identities or uncontrolled catch-up.
 
-A missed deadline stops offering, keeps full truth and records `LOAD_MISS`. Offering never extends
-beyond the original boundary; collection completing after the boundary invalidates the run too.
-This is generator undersupply, **not** proof of a connector limit. Buffered sink work drains under
+Offering stops at the original boundary, not on a transient scheduling delay. Collection completing
+at or after that boundary is recorded as post-window work and never counted as measured throughput.
+The fixed [throughput screening contract](capacity-screen.md) evaluates 10s window attainment and
+persistent backlog; failed attainment or incomplete in-window truth records `LOAD_MISS`.
+This is load undersupply, **not** proof of a connector limit. Buffered sink work drains under
 a separate deadline. Driver checkpoint requests use an absolute schedule without catch-up/overlap.
 Flink's own final checkpoint may appear as an extra observation, not planned demand.
 
 The optional source stall measures time until the first post-stall emission within 10% of an interval
-of its absolute schedule. Excessive stalls fail rather than recovering by changing truth. This is
+of its absolute schedule. Stalls may recover using bounded catch-up; shortfalls remain visible. This is
 **source schedule recovery**, not process restart recovery; the latter remains unavailable here.
 
 ## Evidence and measurement semantics

@@ -22,7 +22,8 @@ final class CapacitySource extends NumberSequenceSource {
   static volatile long maxEmissionLatenessNanos;
   static volatile long collectNanos;
   static volatile long lastCollectCompletedElapsedNanos;
-  static volatile boolean scheduleMiss;
+  static volatile CapacityLoadScreen screen;
+  static volatile java.util.Map<String, Object> loadScreen;
   static volatile Long stallStartedElapsedNanos;
   static volatile Long recoveryNanos;
   static final java.util.Map<Long, Long> CHECKPOINT_OFFSETS = new java.util.concurrent.ConcurrentHashMap<>();
@@ -41,7 +42,8 @@ final class CapacitySource extends NumberSequenceSource {
     maxEmissionLatenessNanos = 0;
     collectNanos = 0;
     lastCollectCompletedElapsedNanos = 0;
-    scheduleMiss = false;
+    screen = null;
+    loadScreen = java.util.Map.of();
     stallStartedElapsedNanos = null;
     recoveryNanos = null;
     CHECKPOINT_OFFSETS.clear();
@@ -70,6 +72,10 @@ final class CapacitySource extends NumberSequenceSource {
     return new CapacityPacer(config).due(elapsed);
   }
 
+  static java.util.Map<String, Object> loadEvidence() {
+    return screen == null ? loadScreen : screen.report();
+  }
+
   @Override
   public SourceReader<Long, NumberSequenceSplit> createReader(SourceReaderContext context) {
     return new Reader(context, config, trace);
@@ -96,6 +102,7 @@ final class CapacitySource extends NumberSequenceSource {
       this.config = config;
       this.pacer = new CapacityPacer(config);
       this.trace = trace;
+      screen = new CapacityLoadScreen(config);
     }
 
     @Override
@@ -120,14 +127,12 @@ final class CapacitySource extends NumberSequenceSource {
       if (startNanos == 0) { return super.pollNext(output); }
       long now = System.nanoTime();
       long elapsed = now - startNanos;
-      if (now < stallUntil) { return InputStatus.NOTHING_AVAILABLE; }
       if (!measured && elapsed >= config.warmupSeconds * 1_000_000_000L) {
         measured = true;
         CapacityMetrics.capture("measurement-start", elapsed, due(config, elapsed), emitted);
         CapacityProcess.publishSource("measurement-start");
       }
-      if (pacer.missed(elapsed, emitted)) { scheduleMiss = true; }
-      if (pacer.ended(elapsed) || scheduleMiss) {
+      if (pacer.ended(elapsed)) {
         if (!ended) {
           ended = true;
           CapacityMetrics.capture("offering-end", elapsed, due(config, elapsed), emitted);
@@ -136,6 +141,7 @@ final class CapacitySource extends NumberSequenceSource {
         }
         return InputStatus.END_OF_INPUT;
       }
+      if (now < stallUntil) { return InputStatus.NOTHING_AVAILABLE; }
       long delay = pacer.delay(elapsed, emitted);
       if (delay > 0) {
         long deadline = now + delay;
@@ -151,9 +157,12 @@ final class CapacitySource extends NumberSequenceSource {
         stallUntil = now + TimeUnit.MILLISECONDS.toNanos(config.stallMillis);
         ready = new CompletableFuture<>();
         CompletableFuture<Void> signal = ready;
-        timer.schedule(() -> signal.complete(null), config.stallMillis, TimeUnit.MILLISECONDS);
+        timer.schedule(() -> signal.complete(null), Math.min(TimeUnit.MILLISECONDS.toNanos(config.stallMillis),
+            config.durationNanos() - elapsed), TimeUnit.NANOSECONDS);
         return InputStatus.NOTHING_AVAILABLE;
       }
+      // Boundary evidence publication can itself take time; never start a late collection.
+      if (pacer.ended(System.nanoTime() - startNanos)) { return pollNext(output); }
       InputStatus status = super.pollNext(output);
       if (nextIndex > emitted) {
         lastCollectCompletedElapsedNanos = System.nanoTime() - startNanos;
@@ -162,14 +171,14 @@ final class CapacitySource extends NumberSequenceSource {
               "collectReturnedNanos", startNanos + lastCollectCompletedElapsedNanos));
         }
         collectNanos += lastCollectCompletedElapsedNanos - elapsed;
-        if (lastCollectCompletedElapsedNanos >= config.durationNanos()) { scheduleMiss = true; }
+        screen.collected(nextIndex - 1, lastCollectCompletedElapsedNanos);
         maxEmissionLatenessNanos = Math.max(maxEmissionLatenessNanos,
             elapsed - pacer.scheduled(emitted));
         emitted = nextIndex;
         if (stalled && recoveryNanos == null && elapsed - pacer.scheduled(emitted - 1) <= config.intervalNanos() / 10) {
           recoveryNanos = elapsed - stallStartedElapsedNanos;
         }
-        pacer.emittedAt(elapsed);
+        pacer.emittedAt(lastCollectCompletedElapsedNanos);
       }
       return status == InputStatus.END_OF_INPUT ? InputStatus.MORE_AVAILABLE : status;
     }

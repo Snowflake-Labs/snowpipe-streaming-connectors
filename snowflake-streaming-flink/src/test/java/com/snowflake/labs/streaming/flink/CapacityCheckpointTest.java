@@ -25,12 +25,9 @@ class CapacityCheckpointTest {
           CapacityAckProbe.builder(config, "capacity-ack-" + separate, delayMillis, delayMillis, false),
           separate, true);
       assertThat(report).containsEntry("plannedEvents", 350).containsEntry("offeringWindowNanos", 35_000_000_000L)
-          .containsEntry("workloadValidity", separate ? "VALID_LOCAL_LOAD" : "LOAD_MISS")
-          .containsEntry("snapshotReconciliation", separate ? "MATCH" : "FAIL");
-      assertThat(((Number) report.get("emittedEvents")).intValue()).satisfies(count -> {
-        if (separate) { assertThat(count).isEqualTo(350); }
-        else { assertThat(count).isBetween(45, 60); }
-      });
+          .containsEntry("workloadValidity", "VALID_LOCAL_LOAD")
+          .containsEntry("snapshotReconciliation", "MATCH");
+      assertThat(((Number) report.get("emittedEvents")).intValue()).isEqualTo(350);
       var trace = LiveReconciliationEvidence.read(output.resolve("ack-probe.json"));
       assertThat(trace.path("pending").asInt()).isZero();
       assertThat(trace.path("cancelledFutures").asInt()).isZero();

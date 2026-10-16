@@ -35,7 +35,6 @@ class CapacityWorkloadTest {
     for (int emitted = 0; emitted < 350; emitted++) {
       long elapsed = pacer.scheduled(emitted) + 2_000_000;
       assertThat(pacer.delay(elapsed, emitted)).isZero();
-      assertThat(pacer.missed(elapsed, emitted)).isFalse();
       pacer.emittedAt(elapsed);
       assertThat(pacer.delay(elapsed, emitted + 1)).isEqualTo(98_000_000);
     }
@@ -47,11 +46,9 @@ class CapacityWorkloadTest {
     CapacityConfig config = new CapacityConfig(10, 32, 5, 30, 5, 1);
     CapacityPacer pacer = new CapacityPacer(config);
     pacer.emittedAt(0);
-    assertThat(pacer.missed(200_000_000, 1)).isFalse();
     pacer.emittedAt(200_000_000);
     assertThat(pacer.delay(200_000_000, 2)).isEqualTo(50_000_000);
-    assertThat(pacer.missed(200_000_001, 1)).isTrue();
-    assertThat(pacer.missed(2_000_000_000L, 1)).isTrue();
+    assertThat(pacer.delay(2_000_000_000L, 1)).isZero();
     assertThat(config.truth()).hasSize(350);
     assertThat(pacer.ended(35_000_000_000L)).isTrue();
     assertThat(pacer.delay(35_000_000_000L, 2)).isZero();
@@ -146,19 +143,21 @@ class CapacityWorkloadTest {
   @Test
   @Timeout(60)
   void excessiveSourceStallRetainsTruthAndFailsIndependentComparison() throws Exception {
-    Map<String, Object> report = CapacityWorkload.run(topology(DeliveryVerifier.Mode.ELASTIC_AT_LEAST_ONCE, 7, 600),
+    Map<String, Object> report = CapacityWorkload.run(topology(DeliveryVerifier.Mode.ELASTIC_AT_LEAST_ONCE, 7, 5000),
         directory, "capacity-stall");
     assertThat(report).containsEntry("plannedEvents", 20).containsEntry("workloadValidity", "LOAD_MISS")
-        .containsEntry("snapshotReconciliation", "FAIL").containsEntry("scheduleMiss", true);
+        .containsEntry("snapshotReconciliation", "FAIL");
+    assertThat(((Map<?, ?>) report.get("loadScreen")).get("passed")).isEqualTo(false);
   }
 
   @Test
   @Timeout(60)
   void recoverableAvailabilityStallDoesNotExtendWindow() throws Exception {
-    Map<String, Object> report = CapacityWorkload.run(topology(DeliveryVerifier.Mode.ELASTIC_AT_LEAST_ONCE, 7, 100),
+    Map<String, Object> report = CapacityWorkload.run(topology(DeliveryVerifier.Mode.ELASTIC_AT_LEAST_ONCE, 7, 600),
         directory, "capacity-recover");
     assertThat(report).containsEntry("workloadValidity", "VALID_LOCAL_LOAD").containsEntry("snapshotReconciliation", "MATCH");
-    assertThat((Long) report.get("sourceScheduleRecoveryNanos")).isNotNull().isLessThan(1_000_000_000L);
+    assertThat((Long) report.get("sourceScheduleRecoveryNanos")).isNotNull().isLessThan(2_000_000_000L);
+    assertThat(((Number) ((Map<?, ?>) report.get("loadScreen")).get("lateBeyondIntervalEvents")).longValue()).isPositive();
     assertThat((Long) report.get("lastCollectCompletedElapsedNanos")).isLessThan(4_000_000_000L);
   }
 

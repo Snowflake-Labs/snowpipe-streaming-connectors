@@ -19,10 +19,6 @@ final class CapacityPacer {
 
   long scheduled(long index) { return config.scheduled(index); }
 
-  boolean missed(long elapsed, long index) {
-    return index < config.events() && elapsed - scheduled(index) > config.intervalNanos();
-  }
-
   boolean ended(long elapsed) { return elapsed >= config.durationNanos(); }
 
   long delay(long elapsed, long emitted) {

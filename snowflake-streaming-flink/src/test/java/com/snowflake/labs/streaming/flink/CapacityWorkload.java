@@ -252,7 +252,7 @@ public final class CapacityWorkload {
           || reconciliation.verdict == DeliveryVerifier.Verdict.OBSERVED_ONLY) ? "MATCH" : "FAIL");
       }
       report.put("unemittedPlannedEvents", config.events() - CapacitySource.emitted);
-      report.put("workloadValidity", !CapacitySource.scheduleMiss && CapacitySource.emitted == config.events()
+      report.put("workloadValidity", Boolean.TRUE.equals(CapacitySource.loadEvidence().get("passed"))
           && checkpoints.stream().allMatch(checkpoint -> "COMPLETED".equals(checkpoint.get("status")))
           ? "VALID_LOCAL_LOAD" : "LOAD_MISS");
       Map<String, Object> measurement = measurement(measuredSamples);
@@ -293,7 +293,7 @@ public final class CapacityWorkload {
         report.put("maxEmissionLatenessNanos", CapacitySource.maxEmissionLatenessNanos);
         report.put("collectNanos", CapacitySource.collectNanos);
         report.put("lastCollectCompletedElapsedNanos", CapacitySource.lastCollectCompletedElapsedNanos);
-        report.put("scheduleMiss", CapacitySource.scheduleMiss);
+        report.put("loadScreen", CapacitySource.loadEvidence());
         report.put("offeringWindowNanos", config.durationNanos());
         report.put("stallStartedElapsedNanos", CapacitySource.stallStartedElapsedNanos);
         report.put("sourceScheduleRecoveryNanos", CapacitySource.recoveryNanos);
@@ -339,6 +339,7 @@ public final class CapacityWorkload {
         .findFirst().orElse(null);
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("scope", "SAMPLED_WINDOW_FLOW_NOT_PLANNED_PHASE_DEMAND");
+    result.put("rateQualification", "DIAGNOSTIC_OBSERVATION_WINDOW_MAY_INCLUDE_DRAIN_USE_LOAD_SCREEN_FOR_FIXED_WINDOW_RATE");
     result.put("startSampleElapsedNanos", first == null ? null : first.get("elapsedNanos"));
     result.put("endSampleElapsedNanos", last == null ? null : last.get("elapsedNanos"));
     result.put("completeBoundaries", first != null && last != null);

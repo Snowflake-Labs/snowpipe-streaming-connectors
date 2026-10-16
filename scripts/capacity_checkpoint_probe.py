@@ -48,13 +48,16 @@ def summarize(directory, plan):
     assert len(rows) == index["rows"] == workload["emittedEvents"]
     separate = plan["ackProbe"]["separateTasks"]
     long_drain = plan["ackProbe"]["drainMillis"] == 8000
-    assert workload["workloadValidity"] == ("VALID_LOCAL_LOAD" if separate and not long_drain else "LOAD_MISS")
-    if separate and not long_drain:
-        assert len(seen) == 350 and during >= plan["ackProbe"]["drainMillis"] // 100 - 1
+    load = live.screen.verify(plan["workload"], workload["loadScreen"])
+    assert workload["workloadValidity"] == ("LOAD_MISS" if long_drain else "VALID_LOCAL_LOAD")
+    if not long_drain:
+        assert len(seen) == 350 and load["passed"]
         assert workload["lastCollectCompletedElapsedNanos"] < 35_000_000_000
         assert len(workload["checkpoints"]) == 6
+    if separate:
+        assert during >= plan["ackProbe"]["drainMillis"] // 100 - 1
     if not separate:
-        assert during == 0 and 45 <= len(seen) <= 60 and workload["scheduleMiss"] is True
+        assert during == 0 and load["lateBeyondIntervalEvents"] > 0
     if long_drain:
         assert any(point["status"] == "MISSED_SCHEDULE_NO_CATCHUP" for point in workload["checkpoints"])
     result = {"runId": plan["runId"], "probe": plan["ackProbe"], "emitted": len(seen),

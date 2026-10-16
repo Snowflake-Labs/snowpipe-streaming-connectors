@@ -29,7 +29,7 @@ public final class CapacityProcess {
       state.put("startNanos", CapacitySource.startNanos);
       state.put("emitted", CapacitySource.emitted);
       state.put("finished", CapacitySource.finished.isDone());
-      state.put("scheduleMiss", CapacitySource.scheduleMiss);
+      state.put("loadScreen", CapacitySource.loadEvidence());
       state.put("lastCollect", CapacitySource.lastCollectCompletedElapsedNanos);
       state.put("maxLateness", CapacitySource.maxEmissionLatenessNanos);
       state.put("collectNanos", CapacitySource.collectNanos);
@@ -64,7 +64,8 @@ public final class CapacityProcess {
     CapacitySource.startNanos = state.path("startNanos").asLong();
     if (CapacitySource.startNanos != 0) { CapacitySource.started.complete(CapacitySource.startNanos); }
     CapacitySource.emitted = state.path("emitted").asLong();
-    CapacitySource.scheduleMiss = state.path("scheduleMiss").asBoolean();
+    CapacitySource.loadScreen = LiveReconciliationEvidence.JSON.convertValue(state.path("loadScreen"),
+        new org.apache.flink.shaded.jackson2.com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
     CapacitySource.lastCollectCompletedElapsedNanos = state.path("lastCollect").asLong();
     CapacitySource.maxEmissionLatenessNanos = state.path("maxLateness").asLong();
     CapacitySource.collectNanos = state.path("collectNanos").asLong();

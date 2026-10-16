@@ -16,6 +16,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import reconciliation_it as shared
+import capacity_screen as screen
 
 ROOT = shared.ROOT
 MODULE = ROOT / "snowflake-streaming-flink"
@@ -72,9 +73,9 @@ def validate(args):
                                    "scope": "SCHEDULED_TIME_HALF_OPEN_PHASES_NOT_SAMPLED_FLOW"},
             "pacing": {"schedule": ("start + floor(index * 1e9 / rate)" if args.profile == "steady" else
                                    "start + floor(index/rate)*1e9 + floor((index%rate)*1e9/(2*rate))"),
-                       "maximumLatenessNanos": interval,
                        "minimumSpacingNanos": interval // 2,
-                       "onMiss": "STOP_OFFERING_KEEP_FULL_TRUTH"},
+                       "onLateness": "RECORD_CONTINUE_BOUNDED_CATCHUP",
+                       "loadScreenPolicy": screen.POLICY},
             "shape": args.shape, "profile": args.profile, "skew": args.skew,
             "partitionDistribution": ("ROUND_ROBIN_ALL_PARTITIONS" if args.skew == "uniform" else
                                       "EIGHT_OF_TEN_TO_P0_TAIL_ROUND_ROBIN_P1_TO_P_LAST_SINGLE_PARTITION_P0"),
@@ -190,7 +191,7 @@ def local(args, run_id=None):
                      "gitSha": subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip(),
                      "dirty": bool(subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain"], text=True)),
                      "sourceDigests": shared.source_fingerprints()})
-    for path in (Path(__file__), ROOT / "scripts/capacity.Dockerfile",
+    for path in (Path(__file__), Path(screen.__file__), ROOT / "scripts/capacity.Dockerfile",
                  MODULE / "src/test/resources/META-INF/services/org.apache.flink.metrics.reporter.MetricReporterFactory"):
         manifest["sourceDigests"][str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
     shared.write_json(directory / "manifest.json", manifest)
@@ -299,6 +300,7 @@ def local(args, run_id=None):
                 raise RuntimeError("Workload container did not exit successfully")
             status["resources"] = peak_rss(directory / "rss.txt")
         workload = read_json(directory / "workload.json")
+        load = screen.verify(dict(rate=args.rate, warmup=args.warmup, duration=args.duration), workload["loadScreen"])
         status["workloadValidity"] = workload["workloadValidity"]
         status["snapshotReconciliation"] = workload["snapshotReconciliation"]
         if workload["versions"] != {key: value for key, value in manifest["versions"].items() if key != "jdk"}:
@@ -313,12 +315,13 @@ def local(args, run_id=None):
             raise ValueError("Independent reconciliation does not qualify this local trial")
         if not args.host and not workload["jdk"].startswith("21.0.6+"):
             raise ValueError("Workload JDK does not match pinned version")
-        if workload["workloadValidity"] != "VALID_LOCAL_LOAD" or workload["snapshotReconciliation"] != "MATCH":
+        if not load["passed"] or workload["workloadValidity"] != "VALID_LOCAL_LOAD" or workload["snapshotReconciliation"] != "MATCH":
             raise RuntimeError("Load missed its schedule or independent fake reconciliation failed")
         if workload["measurementValidity"] != "COMPLETE_BOUNDARY_METRICS":
             raise RuntimeError("Required boundary measurement evidence is incomplete")
         status["state"] = "LOCAL_HARNESS_PASS_NOT_SERVICE_CAPACITY"
         status["submittedRowsPerSecond"] = workload["measurement"]["submittedRowsPerSecond"]
+        status["measuredEmittedRowsPerSecond"] = load["measuredEmittedRowsPerSecond"]
     except BaseException as error:
         primary = error
         status["failureType"] = type(error).__name__

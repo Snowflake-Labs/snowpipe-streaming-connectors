@@ -52,12 +52,13 @@ def main():
         assert not args.interrupt, "Expected interrupt was not observed"
         workload = evidence.read_json(folder / "workload.json")
         if args.fault:
-            assert workload["plannedEvents"] == args.rate * 35 and workload["workloadValidity"] == "LOAD_MISS"
-            assert workload["scheduleMiss"] and workload["emittedEvents"] < args.rate * 35
+            assert workload["plannedEvents"] == args.rate * 35
             assert (folder / "fault-end.json").exists()
-        else:
-            assert workload["emittedEvents"] == args.rate * 35 and workload["workloadValidity"] == "VALID_LOCAL_LOAD"
-            assert workload["lastCollectCompletedElapsedNanos"] < 35_000_000_000
+        load = live.screen.verify(work, workload["loadScreen"])
+        assert workload["emittedEvents"] == args.rate * 35 and workload["workloadValidity"] == "VALID_LOCAL_LOAD"
+        assert load["passed"] and workload["lastCollectCompletedElapsedNanos"] < 35_000_000_000
+        if args.fault:
+            assert load["lateBeyondIntervalEvents"] > 0
         assert evidence.read_json(folder / "cleanup.json")["localComplete"]
         import base64
         for path in folder.rglob("*"):

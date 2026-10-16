@@ -20,6 +20,7 @@ import uuid
 
 import capacity as local
 import capacity_evidence as evidence
+import capacity_screen as screen
 import reconciliation_it as shared
 
 ROOT = shared.ROOT
@@ -62,6 +63,7 @@ def make_plan(config, work, image):
                           "coordinatorCpu": 1, "coordinatorMemoryMiB": 2048},
             "sdkOverrides": {}, "mode": "ELASTIC_AT_LEAST_ONCE", "restarts": 0,
             "sourceSinkTaskBoundary": "SEPARATE_TASKS_SAME_SLOT_GROUP",
+            "loadScreenPolicy": screen.POLICY,
             "fault": None, "retainedTable": True, "createdAt": shared.utc()}
 
 
@@ -88,6 +90,8 @@ def validate_plan(plan):
         raise ValueError("Unsupported SDK/mode controls")
     if plan.get("sourceSinkTaskBoundary") != "SEPARATE_TASKS_SAME_SLOT_GROUP":
         raise ValueError("Explicit separate-task topology required")
+    if plan.get("loadScreenPolicy") != screen.POLICY:
+        raise ValueError("Exact throughput screening policy required")
     if plan.get("fault") not in (None, "PAUSE_WORKER_0_AT_20S_FOR_2S"):
         raise ValueError("Unsupported fault")
     if plan.get("fault") and plan["workload"]["duration"] < 30:
@@ -323,6 +327,10 @@ def verify_run(directory):
     plan = evidence.read_json(directory / "plan.json")
     events = validate_plan(plan)
     workload = evidence.read_json(directory / "workload.json")
+    load = screen.verify(plan["workload"], workload["loadScreen"])
+    source = evidence.read_json(directory / "source.json")
+    if source.get("loadScreen") != load:
+        raise ValueError("Source/workload load evidence mismatch")
     planned_checkpoints = list(range(plan["workload"]["checkpoint"], plan["workload"]["warmup"] + plan["workload"]["duration"],
                                      plan["workload"]["checkpoint"]))
     checkpoints = workload.get("checkpoints", [])
@@ -333,7 +341,8 @@ def verify_run(directory):
     if (workload.get("evidence") != "REAL_SDK_EXTERNAL_RECONCILIATION_REQUIRED"
             or workload.get("sourceSinkTaskBoundary") != plan["sourceSinkTaskBoundary"]
             or workload.get("workloadValidity") != "VALID_LOCAL_LOAD"
-            or workload.get("emittedEvents") != events or workload.get("scheduleMiss")
+            or workload.get("emittedEvents") != events or not load["passed"]
+            or workload.get("emittedEvents") != load["emittedEvents"]
             or workload.get("measurementValidity") != "COMPLETE_BOUNDARY_METRICS"
             or workload.get("jobStatus") != "FINISHED"
             or workload.get("sourceMeasurement", {}).get("sourceFlowBalanceValid") is not True
@@ -345,7 +354,7 @@ def verify_run(directory):
     container_ids = set()
     total_submitted = 0
     resource_reports = []
-    start_nanos = evidence.read_json(directory / "source.json")["startNanos"]
+    start_nanos = source["startNanos"]
     for worker in range(plan["workload"]["workers"]):
         folder = directory / f"worker-{worker}"
         process = evidence.read_json(folder / "process.json")
@@ -409,6 +418,7 @@ def verify_run(directory):
         if parse(evidence.read_json(directory / (label + "-finished.json"))["finishedAt"]) < parse(sample["startedAt"]):
             raise ValueError("Snapshot timestamps invalid")
     verdict = reconcile(directory, plan)
+    verdict["loadScreen"] = load
     verdict["resources"] = resource_reports
     verdict["measurementAvailability"] = {"ackRate": None, "ackLatency": None, "nativeClientCount": None,
                                            "nativeChannelCount": None, "sdkOutstandingRows": None,
