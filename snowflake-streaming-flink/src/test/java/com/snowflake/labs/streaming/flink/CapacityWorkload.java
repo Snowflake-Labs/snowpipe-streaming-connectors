@@ -46,11 +46,17 @@ public final class CapacityWorkload {
   }
 
   static Map<String, Object> run(CapacityConfig config, Path directory, String runId) throws Exception {
+    return run(config, directory, runId, null);
+  }
+
+  static Map<String, Object> run(CapacityConfig config, Path directory, String runId,
+      SnowflakeSinkBuilder<Long> testBuilder) throws Exception {
     if (!runId.matches("capacity-[a-zA-Z0-9-]{1,64}")) {
       throw new IllegalArgumentException("Invalid local run identity");
     }
     Files.createDirectories(directory);
-    List<DeliveryVerifier.Expected> truth = config.truth();
+    boolean live = CapacityLive.enabled();
+    List<DeliveryVerifier.Expected> truth = live ? List.of() : config.truth();
     List<Map<String, Object>> expected = new ArrayList<>();
     for (Map<String, Object> event : LiveReconciliationEvidence.manifest(truth)) {
       Map<String, Object> annotated = new LinkedHashMap<>(event);
@@ -58,14 +64,13 @@ public final class CapacityWorkload {
           ? "warmup" : "measurement");
       expected.add(annotated);
     }
-    writeRows(directory, "expected", expected);
-    FakeIngestClientFactory.reset();
+    if (!live) { writeRows(directory, "expected", expected); FakeIngestClientFactory.reset(); }
     CapacitySource.reset();
     CapacityMetrics.reset();
     CapacityMetrics.expectWriters(config.writers);
     Map<String, Object> report = new LinkedHashMap<>();
     report.put("runId", runId);
-    report.put("evidence", "FAKE_SDK_ONLY");
+    report.put("evidence", live ? "REAL_SDK_EXTERNAL_RECONCILIATION_REQUIRED" : "FAKE_SDK_ONLY");
     report.put("topology", Map.of("taskManagers", config.workers, "slotsPerTaskManager", config.slots,
         "sinkParallelism", config.writers, "sourceParallelism", 1, "sourcePartitions", config.partitions,
         "isolation", CapacityProcess.coordinator() ? "ISOLATED_TASKMANAGER_JVMS" : "SHARED_JVM_MINICLUSTER_NOT_PROCESS_SCALE_OUT"));
@@ -78,10 +83,10 @@ public final class CapacityWorkload {
     report.put("offeredRateRowsPerSecond", config.rate);
     report.put("payloadUtf8Bytes", config.payloadBytes);
     long serializedRowBytes = 0;
-    for (long index = 0; index < config.events(); index++) {
+    for (long index = 0; !live && index < config.events(); index++) {
       serializedRowBytes += LiveReconciliationEvidence.JSON.writeValueAsBytes(config.row(index, runId)).length;
     }
-    report.put("plannedCompactJsonRowBytesTotal", serializedRowBytes);
+    report.put("plannedCompactJsonRowBytesTotal", live ? null : serializedRowBytes);
     report.put("rowByteScope", "COMPACT_JSON_ESTIMATE_NOT_SDK_WIRE_BYTES");
     report.put("plannedWarmupSeconds", config.warmupSeconds);
     report.put("plannedMeasurementSeconds", config.measurementSeconds);
@@ -127,11 +132,12 @@ public final class CapacityWorkload {
       env.getCheckpointConfig().setCheckpointTimeout(120_000);
       env.getCheckpointConfig().setMaxConcurrentCheckpoints(1);
       env.getCheckpointConfig().setMinPauseBetweenCheckpoints(0);
-      SnowflakeSinkBuilder<Long> builder = SnowflakeSink.<Long>builder()
+      SnowflakeSinkBuilder<Long> builder = live ? CapacityLive.builder(config, runId) : SnowflakeSink.<Long>builder()
           .url("https://acct.snowflakecomputing.com").user("u").privateKey(TestKeys.pkcs8Pem())
           .database("DB").schema("PUBLIC").table("EVENTS")
           .serializationSchema((index, context) -> config.row(index, runId))
           .ingestClientFactory(FakeIngestClientFactory.INSTANCE);
+      if (testBuilder != null) { builder = testBuilder; }
       if (config.mode == DeliveryVerifier.Mode.EXACTLY_ONCE) {
         builder.exactlyOnce(index -> SourcePosition.of(config.partition(index), index));
       } else {
@@ -196,6 +202,7 @@ public final class CapacityWorkload {
       }
       org.apache.flink.runtime.jobmaster.JobResult result = (org.apache.flink.runtime.jobmaster.JobResult) terminal.get(120, TimeUnit.SECONDS);
       result.toJobExecutionResult(CapacityWorkload.class.getClassLoader());
+      report.put("finishedAt", java.time.Instant.now().toString());
       CapacityMetrics.capture("terminal", System.nanoTime() - start, config.events(), CapacitySource.emitted);
       List<Map<String, Object>> rows = new ArrayList<>();
       List<Map<String, Object>> rejected = new ArrayList<>();
@@ -206,13 +213,16 @@ public final class CapacityWorkload {
       List<Map<String, Object>> measuredSamples = CapacityMetrics.samples();
       if (CapacityProcess.coordinator()) {
         CapacityProcess.export(config.workers);
-        rows.addAll(CapacityProcess.rows("rows", config.workers));
-        rejected.addAll(CapacityProcess.rows("rejected", config.workers));
+        if (!live) {
+          rows.addAll(CapacityProcess.rows("rows", config.workers));
+          rejected.addAll(CapacityProcess.rows("rejected", config.workers));
+        }
         measuredSamples = CapacityProcess.boundarySamples(config.workers, config.writers);
         report.put("isolatedWorkerBoundaries", measuredSamples);
         report.put("sourceMeasurement", measurement(CapacityProcess.sourceSamples()));
         report.put("workerEvidence", "worker-N/{process,measurement-start,offering-end,terminal-metrics,committed-tokens}.json");
       }
+      if (!live) {
       writeRows(directory, "fake-rows", rows);
       DeliveryVerifier.Result reconciliation = DeliveryVerifier.verify(truth,
           new DeliveryVerifier.Observation(rows, rows, rejected, true),
@@ -226,6 +236,7 @@ public final class CapacityWorkload {
       report.put("fakeCommittedTokensAtDrain", CapacityProcess.coordinator() ? null : tokens);
       report.put("snapshotReconciliation", shapeMatches && (reconciliation.verdict == DeliveryVerifier.Verdict.PASS
           || reconciliation.verdict == DeliveryVerifier.Verdict.OBSERVED_ONLY) ? "MATCH" : "FAIL");
+      }
       report.put("unemittedPlannedEvents", config.events() - CapacitySource.emitted);
       report.put("workloadValidity", !CapacitySource.scheduleMiss && CapacitySource.emitted == config.events()
           && checkpoints.stream().allMatch(checkpoint -> "COMPLETED".equals(checkpoint.get("status")))
@@ -238,7 +249,7 @@ public final class CapacityWorkload {
     } catch (Exception error) {
       primary = error;
       report.put("failureType", error.getClass().getName());
-      report.put("failure", error.toString());
+      if (!live) { report.put("failure", error.toString()); }
       throw error;
     } finally {
       Exception finalFailure = null;
@@ -269,7 +280,7 @@ public final class CapacityWorkload {
         report.put("stallStartedElapsedNanos", CapacitySource.stallStartedElapsedNanos);
         report.put("sourceScheduleRecoveryNanos", CapacitySource.recoveryNanos);
         report.put("recoveryScope", "FIRST_POST_STALL_EMISSION_WITHIN_10_PERCENT_INTERVAL_NOT_PROCESS_RECOVERY");
-        if (!Files.exists(directory.resolve("reconciliation.json"))) {
+        if (!live && !Files.exists(directory.resolve("reconciliation.json"))) {
           DeliveryVerifier.verify(truth, new DeliveryVerifier.Observation(null, null, null, false),
               config.mode, false, false).write(directory.resolve("reconciliation.json"), "capacity-incomplete",
                   Map.of("runId", runId), Map.of());

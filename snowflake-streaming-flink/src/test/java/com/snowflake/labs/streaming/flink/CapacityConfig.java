@@ -33,10 +33,18 @@ final class CapacityConfig implements Serializable {
   CapacityConfig(int rate, int payloadBytes, int warmupSeconds, int measurementSeconds,
       int checkpointSeconds, int seed, int partitions, int writers, int workers, int slots,
       String shape, String profile, String skew, DeliveryVerifier.Mode mode, int stallAt, int stallMillis) {
-    if (rate < 1 || rate > 10000 || payloadBytes < 32 || payloadBytes > 1024
+    this(rate, payloadBytes, warmupSeconds, measurementSeconds, checkpointSeconds, seed, partitions,
+        writers, workers, slots, shape, profile, skew, mode, stallAt, stallMillis, false);
+  }
+
+  CapacityConfig(int rate, int payloadBytes, int warmupSeconds, int measurementSeconds,
+      int checkpointSeconds, int seed, int partitions, int writers, int workers, int slots,
+      String shape, String profile, String skew, DeliveryVerifier.Mode mode, int stallAt, int stallMillis,
+      boolean scale) {
+    if (rate < 1 || rate > (scale ? 20000 : 10000) || payloadBytes < 32 || payloadBytes > (scale ? 4096 : 1024)
         || warmupSeconds < 0 || measurementSeconds < 1 || checkpointSeconds < 1
-        || warmupSeconds > 60 || measurementSeconds > 120 || checkpointSeconds > 180 || seed < 0
-        || (long) rate * (warmupSeconds + measurementSeconds) > 10000
+        || warmupSeconds > 60 || measurementSeconds > (scale ? 300 : 120) || checkpointSeconds > 180 || seed < 0
+        || (long) rate * (warmupSeconds + measurementSeconds) > (scale ? 2000000 : 10000)
         || (warmupSeconds + measurementSeconds) / checkpointSeconds > 60
         || partitions < 1 || partitions > 16 || writers < 1 || writers > 16
         || workers < 1 || workers > 4 || slots < 1 || slots > 16 || workers * slots < writers

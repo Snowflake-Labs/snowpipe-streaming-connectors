@@ -38,7 +38,7 @@ public final class CapacityMetrics implements MetricReporter {
 
   private static boolean selected(String name) {
     return List.of("numRecordsSend", "numRecordsSendErrors", "numIngestLifecycleFailures",
-        "accumulateBackPressuredTimeMs").contains(name);
+        "numIngestCleanupErrors", "numIngestStatusReadErrors", "accumulateBackPressuredTimeMs").contains(name);
   }
 
   private static Object value(Metric metric) {
@@ -78,6 +78,10 @@ public final class CapacityMetrics implements MetricReporter {
   public void close() {}
 
   static synchronized Map<String, Object> capture(String phase, long elapsedNanos, long due, long emitted) {
+    return capture(phase, elapsedNanos, due, emitted, true);
+  }
+
+  static synchronized Map<String, Object> capture(String phase, long elapsedNanos, long due, long emitted, boolean retain) {
     if (SAMPLES.size() >= 128) {
       throw new IllegalStateException("Measurement event bound exceeded");
     }
@@ -97,6 +101,7 @@ public final class CapacityMetrics implements MetricReporter {
     sample.put("submitted", submitted.size() == expectedWriters && submitted.stream().allMatch(Number.class::isInstance)
         ? submitted.stream().mapToLong(count -> ((Number) count).longValue()).sum() : null);
     sample.put("submittedScope", "ALL_WRITERS_SINGLE_ATTEMPT_APPEND_RETURNED");
+    if (!CapacityLive.enabled()) {
     sample.put("fakeDurableRows", com.snowflake.labs.streaming.core.testing.FakeSnowflake.channels().values()
         .stream().mapToLong(channel -> channel.durableRows().size()).sum());
     sample.put("fakeMaterializedRows", com.snowflake.labs.streaming.core.testing.FakeSnowflake.totalCommittedRows());
@@ -119,6 +124,7 @@ public final class CapacityMetrics implements MetricReporter {
     sample.put("fakeUsedElasticChannels", elasticChannels);
     sample.put("fakeNamedChannelOpenCalls", namedOpens);
     sample.put("fakeMetricScope", "TEST_OBJECTS_NOT_NATIVE_SDK_OR_SERVICE");
+    }
     MemoryUsage heap = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
     sample.put("heapUsedBytes", heap.getUsed());
     sample.put("heapCommittedBytes", heap.getCommitted());
@@ -136,7 +142,7 @@ public final class CapacityMetrics implements MetricReporter {
     long cpu = os instanceof com.sun.management.OperatingSystemMXBean
         ? ((com.sun.management.OperatingSystemMXBean) os).getProcessCpuTime() : -1;
     sample.put("processCpuNanos", cpu < 0 ? null : cpu);
-    SAMPLES.add(sample);
+    if (retain) { SAMPLES.add(sample); }
     return sample;
   }
 
