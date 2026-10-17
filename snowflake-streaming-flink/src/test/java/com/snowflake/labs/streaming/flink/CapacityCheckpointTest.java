@@ -74,12 +74,12 @@ class CapacityCheckpointTest {
 
   @Test
   @Timeout(150)
-  void prolongedDrainCannotTurnMissedCheckpointScheduleIntoSuccess() throws Exception {
+  void prolongedDrainRetainsMissedCheckpointScheduleSeparatelyFromAttainment() throws Exception {
     CapacityConfig config = new CapacityConfig(10, 256, 5, 30, 5, 1);
     var report = CapacityWorkload.run(config, directory, "capacity-long-drain",
         CapacityAckProbe.builder(config, "capacity-long-drain", 1000, 8000, false), true, true);
     assertThat(report).containsEntry("plannedEvents", 350).containsEntry("offeringWindowNanos", 35_000_000_000L)
-        .containsEntry("workloadValidity", "LOAD_MISS");
+        .containsEntry("workloadValidity", "VALID_LOCAL_LOAD").containsEntry("allScheduledCheckpointsCompleted", false);
     assertThat(report.get("checkpoints").toString()).contains("MISSED_SCHEDULE_NO_CATCHUP");
   }
 

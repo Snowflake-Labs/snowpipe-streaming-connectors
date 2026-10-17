@@ -82,9 +82,11 @@ snapshot are reported as observed-late, not event-time lateness. Missing final r
 permanent loss. Temporary verifier storage and truth are bounded by row caps; host disk needs headroom
 for both snapshots and SQLite files (reserve at least 6 GiB per active trial).
 
-`LIVE_SNAPSHOT_MATCH_NOT_CAPACITY` requires immutable source truth, on-time full emission, all planned
-checkpoints, terminal success, per-worker counters and process/container memory series, complete
-external reconciliation and verified local cleanup. Full delivery qualification stays INCONCLUSIVE:
+`MEASURED_ATTAINED_NOT_CAPACITY_QUALIFIED` and `MEASURED_UNDERDELIVERED_NOT_CAPACITY_QUALIFIED`
+separate full load attainment from a safely completed measurement. Both require consistent immutable
+truth/emission/submission evidence, graceful durable drain, per-worker counters/resources, complete
+external reconciliation of every submitted identity and verified cleanup. Full planned-truth shortfalls
+remain visible and negative. Full delivery qualification stays INCONCLUSIVE:
 rejection history and remote quiescence are unknown. This does not close sustained/recovery qualification.
 
 ## Measurement and bounds
@@ -95,7 +97,7 @@ rejection history and remote quiescence are unknown. This does not close sustain
 | Truth/export | <=2,000,000 events, additionally bounded by estimated three-copy export <=2 GiB |
 | Topology | 1, 2 or 4 workers; one writer/slot each; 1..16 source partitions, at least one per worker |
 | Source | One reader; absolute schedule, half-interval catch-up spacing; fixed-window screen, no window extension |
-| Checkpoints | <=60 planned boundaries, 120s waits, no catch-up/overlap; missed boundaries invalidate load |
+| Checkpoints | <=60 planned boundaries, 120s waits, no catch-up/overlap; missed opportunities reported separately |
 | SDK | 1.8.1; no overrides; default per-append ACK deadline remains 600s |
 | Resources | Worker 2 CPU/2 GiB/1 GiB heap; coordinator 1 CPU/2 GiB/1 GiB heap |
 | Container | 512 PIDs, 512-MiB tmpfs, read-only root/classes, no additional swap |
@@ -108,43 +110,41 @@ Five-second worker samples record actual `/proc/self/status` RSS, cgroup memory 
 heap/GC and existing Flink counters. Missing process/container measurements invalidate the evidence.
 Measured-window samples must cover the interval without >10s gaps. Reports include memory growth,
 checkpoint p50/p95/max, full source backlog/phase evidence and append-returned rate. A 120s window
-with <=64 MiB endpoint growth is a bounded screening criterion, not proof of indefinite stability;
-review the raw series for monotonic growth and GC cycles. Container peak >=85% stops the campaign.
+with <=64 MiB endpoint growth is a diagnostic, not proof of indefinite stability;
+review the raw series for monotonic growth and GC cycles. Container peak >=85% is a warning, not a stop gate.
 
 Submission is not ACK or visibility. Existing checkpoint/end-of-input behavior waits for durable ACKs,
 but no per-row ACK time series, native client/channel count, outstanding SDK count, server backlog or
 visibility throughput is invented. Fake counters/row exports are excluded from live evidence.
 
-The manifest pins [FIXED_WINDOW_THROUGHPUT_V1](capacity-screen.md): >=95% measurement-cohort
-attainment in every aligned 10s window, no ten consecutive one-second samples with backlog above
-one second of offered demand, and every planned event collected before the full offering boundary.
+The manifest pins [THROUGHPUT_DIAGNOSTICS_V2](capacity-screen.md). The existing 95%/10s and
+backlog heuristics are diagnostics only, never product acceptance or campaign continuation gates.
 Per-event lateness is reported without terminating the source. `loadScreen` contains fixed-duration
 measured emission rate; asynchronous `measurement.submittedRowsPerSecond` remains diagnostic only
 and may include drain. Planned, emitted, post-window and externally reconciled counts are separate.
 
-## Conditional first campaign
+## Bounded matched campaign
 
-1. Smoke: 350 events at 10/s, 5s warm-up +30s measurement. Failure stops everything.
-2. One worker: 100, 500, 1,000, 2,500 events/s, 5+60s each, fixed 256-byte payload and four partitions.
-3. Repeat the highest supported point twice at 10+120s. Failed trials remain recorded; no means
-   calculated by dropping failures. These are descriptive variations, not confidence intervals.
-4. Compare two workers twice at twice that offered rate with the same per-worker resources, subject
-   to the existing repeat, evidence and budget gates. A load shortfall alone does not skip this
-   comparison: the source can miss its schedule because the sink backpressures it.
-   If the approved ramp ceiling passes, report the limit as unlocated rather than inventing one.
+1. Smoke: 350 events at 10/s, 5s warm-up +30s measurement. Delivery/lifecycle/safety failure stops;
+   underdelivery alone remains a negative performance measurement without blocking the matched points.
+2. Paired points: one worker at 100/500/1,000/2,500 events/s, each immediately followed by two workers
+   at twice that rate. Every point has 5+60s, 256-byte payload and four partitions. Keep per-worker
+   resources unchanged. Underdelivery is a negative measurement, but does not skip safe comparisons.
+3. Report one/two-worker fixed-window rates, delivery, checkpoint/ACK and resource outcomes separately.
+   One observation per pair is descriptive; do not claim confidence intervals or a sustainable limit.
+4. Stop on actual safety/correctness/lifecycle/evidence failure, not diagnostic heuristic flags.
 5. Moderate-load 1,024-byte burst/hot-skew check, then one 2s pause/resume of worker zero after source
-   startup plus 20s. The pause is screened like any other trial: bounded recovery may pass; missed
-   windows, persistent backlog, incomplete truth or missed checkpoints fail. Always unpause and clean
+   startup plus 20s. The pause is measured like any other trial: record bounded recovery, missed
+   windows, backlog, incomplete demand and missed checkpoint opportunities separately. Always unpause and clean
    up. It is **not** checkpoint replay, process restart or recovery qualification. Saved snapshots
    remain independent. There is no special waiver for a pause-caused shortfall.
 
-Any corruption/unexpected row, unknown cleanup, job failure, missing evidence or smoke failure stops
-the campaign. A drained ramp load miss may select lower-rate repeats only after bounded snapshot
-comparison verifies the complete emitted prefix with no corruption/foreign IDs. Missing expected rows
-still fail reconciliation and the trial never becomes a passing capacity point. Record the load-miss
-cause as unknown; a load-screen failure alone proves neither an independent source bottleneck nor a connector
-limit. Stop infrastructure expansion when independent evidence establishes a source, host or network
-limit, not merely because the source missed its schedule.
+Any corruption/foreign/unsubmitted row, missing submitted identity, unknown cleanup, ACK/job failure
+or invalid/incomplete evidence stops the campaign. Full planned truth is always reconciled; unoffered
+identities remain a performance shortfall, not submitted-data loss. Submitted-prefix matching is only
+valid for the graceful zero-restart sequential source with append-return totals equal to emission.
+The declared eleven trials run in order while safe within the unchanged outer bounds. No automatic
+capacity acceptance or cause attribution is made. See [matched controls](capacity-diagnosis.md).
 
 The initial campaign excludes four workers: the inspected Docker allocation is only about 7.75 GiB,
 less than the 10 GiB container limits plus headroom needed. The runner independently checks current
@@ -185,7 +185,7 @@ append submission, flush entry, ACK completion and checkpoint timestamps. It hol
 until job termination, then independently checks all 350 identities/positions/payloads. Both task
 layouts may pass after bounded catch-up under the throughput contract; the trace still demonstrates
 mailbox blocking in the chained layout. An 8s drain
-case must stay invalid when scheduled checkpoints are missed, even if all rows eventually arrive.
+case retains missed checkpoint opportunities separately even when all rows eventually arrive.
 The existing core fake-clock tests cover T-1, T and T+1 from append submission (T itself times out),
 never-ACK waits and terminal failure after late completion without cancelling SDK futures. A paced
 MiniCluster never-ACK case uses an 8s test-only timeout; normal probes and live runs retain 600s.

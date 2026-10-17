@@ -1,9 +1,9 @@
-"""Independent recomputation of the fixed throughput screen from bounded completion buckets."""
+"""Independent throughput diagnostics from bounded completion buckets, not acceptance criteria."""
 
-POLICY = {"id": "FIXED_WINDOW_THROUGHPUT_V1", "windowSeconds": 10,
+POLICY = {"id": "THROUGHPUT_DIAGNOSTICS_V2", "windowSeconds": 10,
           "minimumAttainmentPercent": 95, "backlogDemandSeconds": 1,
           "persistentBacklogSamples": 10, "sampleSeconds": 1,
-          "requireAllPlannedBeforeEnd": True, "boundary": "HALF_OPEN_COMPLETION_TIME",
+          "heuristicsAreAcceptanceGates": False, "boundary": "HALF_OPEN_COMPLETION_TIME",
           "measurementCohort": "EXCLUDE_WARMUP_IDENTITIES"}
 
 
@@ -42,7 +42,8 @@ def evaluate(work, counts, emitted, post_window, late_events, max_lateness):
                 measuredEmittedRowsPerSecond=measured / duration, lateBeyondIntervalEvents=late_events,
                 maxCompletionLatenessNanos=max_lateness, longestExcessBacklogSamples=longest,
                 windowAttainmentPassed=attained, persistentBacklogPassed=longest < 10,
-                passed=sum(counts) == planned and post_window == 0 and attained and longest < 10)
+                fullDemandCollectedInWindow=sum(counts) == planned and post_window == 0,
+                loadAttainment="ATTAINED" if sum(counts) == planned and post_window == 0 else "UNDERDELIVERED")
 
 
 def verify(work, report):

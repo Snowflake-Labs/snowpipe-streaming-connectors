@@ -5,7 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Fixed-window throughput screen. At most 360 completion buckets, not a per-event jitter SLA. */
+/** Throughput diagnostics. At most 360 completion buckets; heuristics never decide acceptance. */
 final class CapacityLoadScreen {
   private final CapacityConfig config;
   private final long[] collected;
@@ -22,10 +22,10 @@ final class CapacityLoadScreen {
   }
 
   static Map<String, Object> policy() {
-    return Map.of("id", "FIXED_WINDOW_THROUGHPUT_V1", "windowSeconds", 10,
+    return Map.of("id", "THROUGHPUT_DIAGNOSTICS_V2", "windowSeconds", 10,
         "minimumAttainmentPercent", 95, "backlogDemandSeconds", 1,
         "persistentBacklogSamples", 10, "sampleSeconds", 1,
-        "requireAllPlannedBeforeEnd", true, "boundary", "HALF_OPEN_COMPLETION_TIME",
+        "heuristicsAreAcceptanceGates", false, "boundary", "HALF_OPEN_COMPLETION_TIME",
         "measurementCohort", "EXCLUDE_WARMUP_IDENTITIES");
   }
 
@@ -94,7 +94,8 @@ final class CapacityLoadScreen {
     result.put("longestExcessBacklogSamples", longest);
     result.put("windowAttainmentPassed", attained);
     result.put("persistentBacklogPassed", longest < 10);
-    result.put("passed", inWindow == config.events() && postWindow == 0 && attained && longest < 10);
+    result.put("fullDemandCollectedInWindow", inWindow == config.events() && postWindow == 0);
+    result.put("loadAttainment", inWindow == config.events() && postWindow == 0 ? "ATTAINED" : "UNDERDELIVERED");
     return result;
   }
 }

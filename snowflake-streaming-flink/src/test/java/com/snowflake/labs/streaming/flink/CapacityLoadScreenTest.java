@@ -19,7 +19,7 @@ class CapacityLoadScreenTest {
       if (index == 2125) { assertThat(pacer.delay(now, index + 1)).isEqualTo(5_000_000); }
     }
     assertThat(now).isLessThan(config.durationNanos());
-    assertThat(screen.report()).containsEntry("passed", true).containsEntry("inWindowEmittedEvents", 6500L);
+    assertThat(screen.report()).containsEntry("loadAttainment", "ATTAINED").containsEntry("inWindowEmittedEvents", 6500L);
     assertThat((Long) screen.report().get("lateBeyondIntervalEvents")).isPositive();
   }
 
@@ -29,7 +29,7 @@ class CapacityLoadScreenTest {
     CapacityLoadScreen screen = new CapacityLoadScreen(config);
     for (int index = 0; index < 3250; index++) { screen.collected(index, index * 20_000_000L); }
     assertThat(screen.report()).containsEntry("plannedEvents", 6500).containsEntry("emittedEvents", 3250L)
-        .containsEntry("passed", false).containsEntry("windowAttainmentPassed", false)
+        .containsEntry("loadAttainment", "UNDERDELIVERED").containsEntry("windowAttainmentPassed", false)
         .containsEntry("persistentBacklogPassed", false);
   }
 
@@ -42,7 +42,7 @@ class CapacityLoadScreenTest {
     screen.collected(29, config.durationNanos());
     assertThat(screen.report()).containsEntry("emittedEvents", 30L).containsEntry("inWindowEmittedEvents", 29L)
         .containsEntry("postWindowEmittedEvents", 1L).containsEntry("measuredEmittedEvents", 19L)
-        .containsEntry("measuredEmittedRowsPerSecond", 9.5).containsEntry("passed", false);
+        .containsEntry("measuredEmittedRowsPerSecond", 9.5).containsEntry("loadAttainment", "UNDERDELIVERED");
   }
 
   @Test
@@ -54,7 +54,7 @@ class CapacityLoadScreenTest {
         screen.collected(index, index >= 100 - missing && index < 100
             ? 10_000_000_000L : config.scheduled(index));
       }
-      assertThat(screen.report()).containsEntry("passed", missing == 5)
+      assertThat(screen.report()).containsEntry("windowAttainmentPassed", missing == 5).containsEntry("loadAttainment", "ATTAINED")
           .containsEntry("inWindowEmittedEvents", 200L);
     }
   }
@@ -65,7 +65,7 @@ class CapacityLoadScreenTest {
         "flat", "burst", "uniform", DeliveryVerifier.Mode.ELASTIC_AT_LEAST_ONCE, -1, 0);
     CapacityLoadScreen burst = new CapacityLoadScreen(config);
     for (int index = 0; index < 200; index++) { burst.collected(index, config.scheduled(index)); }
-    assertThat(burst.report()).containsEntry("passed", true);
+    assertThat(burst.report()).containsEntry("loadAttainment", "ATTAINED");
     for (int seconds : new int[] {10, 11}) {
       CapacityConfig shortConfig = new CapacityConfig(10, 32, 0, seconds, 5, 1);
       Map<String, Object> empty = new CapacityLoadScreen(shortConfig).report();

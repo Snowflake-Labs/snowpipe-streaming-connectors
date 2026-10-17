@@ -147,7 +147,7 @@ class CapacityWorkloadTest {
         directory, "capacity-stall");
     assertThat(report).containsEntry("plannedEvents", 20).containsEntry("workloadValidity", "LOAD_MISS")
         .containsEntry("snapshotReconciliation", "FAIL");
-    assertThat(((Map<?, ?>) report.get("loadScreen")).get("passed")).isEqualTo(false);
+    assertThat(((Map<?, ?>) report.get("loadScreen")).get("loadAttainment")).isEqualTo("UNDERDELIVERED");
   }
 
   @Test

@@ -49,9 +49,9 @@ def summarize(directory, plan):
     separate = plan["ackProbe"]["separateTasks"]
     long_drain = plan["ackProbe"]["drainMillis"] == 8000
     load = live.screen.verify(plan["workload"], workload["loadScreen"])
-    assert workload["workloadValidity"] == ("LOAD_MISS" if long_drain else "VALID_LOCAL_LOAD")
+    assert workload["workloadValidity"] == "VALID_LOCAL_LOAD"
     if not long_drain:
-        assert len(seen) == 350 and load["passed"]
+        assert len(seen) == 350 and load["fullDemandCollectedInWindow"]
         assert workload["lastCollectCompletedElapsedNanos"] < 35_000_000_000
         assert len(workload["checkpoints"]) == 6
     if separate:

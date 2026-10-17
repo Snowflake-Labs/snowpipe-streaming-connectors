@@ -315,7 +315,7 @@ def local(args, run_id=None):
             raise ValueError("Independent reconciliation does not qualify this local trial")
         if not args.host and not workload["jdk"].startswith("21.0.6+"):
             raise ValueError("Workload JDK does not match pinned version")
-        if not load["passed"] or workload["workloadValidity"] != "VALID_LOCAL_LOAD" or workload["snapshotReconciliation"] != "MATCH":
+        if workload["workloadValidity"] != "VALID_LOCAL_LOAD" or workload["snapshotReconciliation"] != "MATCH":
             raise RuntimeError("Load missed its schedule or independent fake reconciliation failed")
         if workload["measurementValidity"] != "COMPLETE_BOUNDARY_METRICS":
             raise RuntimeError("Required boundary measurement evidence is incomplete")

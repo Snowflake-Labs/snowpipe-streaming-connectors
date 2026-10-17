@@ -32,7 +32,9 @@ class LiveExecutionTests(unittest.TestCase):
             snapshot = stack.enter_context(patch.object(live, "snapshot"))
             sleep = stack.enter_context(patch.object(live.time, "sleep"))
             stack.enter_context(patch.object(live, "reconcile", return_value={"snapshotReconciliation": "MATCH"}))
-            stack.enter_context(patch.object(live, "verify_run", return_value={"snapshotReconciliation": "MATCH"}))
+            stack.enter_context(patch.object(live, "verify_run", return_value={"snapshotReconciliation": "MATCH",
+                                "loadAttainment": "ATTAINED", "submittedDelivery": {"state": "MATCH"},
+                                "continuation": {"safe": True}}))
             args = Namespace(connection="test", config_file=None)
             if actual_identity:
                 with self.assertRaises(ValueError):

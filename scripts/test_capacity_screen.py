@@ -11,7 +11,9 @@ class ScreenTests(unittest.TestCase):
             counts[9] -= shortfall
             counts[10] += shortfall
             result = screen.evaluate(work, counts, 200, 0, 10, 600000000)
-            self.assertEqual(result["passed"], shortfall == 5)
+            self.assertEqual(result["windowAttainmentPassed"], shortfall == 5)
+            self.assertEqual(result["loadAttainment"], "ATTAINED")
+            self.assertNotIn("passed", result)
             self.assertEqual(result["inWindowEmittedEvents"], 200)
             self.assertEqual(screen.verify(work, result), result)
 
@@ -19,7 +21,7 @@ class ScreenTests(unittest.TestCase):
         result = screen.evaluate(dict(rate=10, warmup=1, duration=2), [0, 20, 9], 30, 1, 10, 1000000000)
         self.assertEqual(result["measurementCohortPerSecond"], [0, 10, 9])
         self.assertEqual(result["measuredEmittedRowsPerSecond"], 9.5)
-        self.assertFalse(result["passed"])
+        self.assertEqual(result["loadAttainment"], "UNDERDELIVERED")
 
     def test_persistent_backlog_is_ten_consecutive_excess_samples(self):
         for duration in (10, 11):
@@ -31,8 +33,8 @@ class ScreenTests(unittest.TestCase):
         work = dict(rate=100, warmup=5, duration=61)
         result = screen.evaluate(work, [100] * 66, 6600, 0, 0, 0)
         self.assertEqual(result["windows"][-1]["planned"], 100)
-        self.assertTrue(result["passed"])
-        for field in ("passed", "measuredEmittedEvents", "measurementCohortPerSecond", "policy"):
+        self.assertEqual(result["loadAttainment"], "ATTAINED")
+        for field in ("loadAttainment", "measuredEmittedEvents", "measurementCohortPerSecond", "policy"):
             broken = copy.deepcopy(result)
             broken[field] = None
             with self.assertRaises(ValueError):

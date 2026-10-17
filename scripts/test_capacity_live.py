@@ -96,7 +96,7 @@ class LiveTests(unittest.TestCase):
             self.assertEqual(params[1], 1051)
             self.assertTrue(evidence.read_json(Path(directory) / "initial/snapshot.json")["complete"])
 
-    def test_complete_saved_evidence_and_missing_memory_fail_closed(self):
+    def exercise_saved_evidence(self, underdelivery=False, lost=False, counter_error=False, checkpoint_miss=False, checkpoint_error=False, post_window=False):
         from test_capacity_evidence import rows, Cursor
         plan = self.plan()
         with tempfile.TemporaryDirectory() as directory:
@@ -105,16 +105,21 @@ class LiveTests(unittest.TestCase):
             evidence.prepare_truth(root / "truth.db", plan["workload"])
             evidence.write_json(root / "context.json", {})
             evidence.write_json(root / "cleanup.json", {"localComplete": True})
-            evidence.write_json(root / "source.json", {"startNanos": 1,
-                                "loadScreen": live.screen.evaluate(live.DEFAULT_WORK, [10] * 35, 350, 0, 0, 0)})
+            emitted = 175 if underdelivery else 350
+            load = live.screen.evaluate(live.DEFAULT_WORK, [5 if underdelivery else 10] * 35, emitted, 0, 0, 0)
+            if post_window:
+                load = live.screen.evaluate(live.DEFAULT_WORK, [10] * 34 + [9], 350, 1, 1, 100000000)
+            evidence.write_json(root / "source.json", {"startNanos": 1, "loadScreen": load})
             workload = {"evidence": "REAL_SDK_EXTERNAL_RECONCILIATION_REQUIRED", "workloadValidity": "VALID_LOCAL_LOAD",
                         "sourceSinkTaskBoundary": "SEPARATE_TASKS_SAME_SLOT_GROUP",
-                        "emittedEvents": 350, "measurementValidity": "COMPLETE_BOUNDARY_METRICS",
-                        "loadScreen": live.screen.evaluate(live.DEFAULT_WORK, [10] * 35, 350, 0, 0, 0),
+                        "emittedEvents": emitted, "measurementValidity": "COMPLETE_BOUNDARY_METRICS",
+                        "loadScreen": load,
                         "jobStatus": "FINISHED", "sourceMeasurement": {"sourceFlowBalanceValid": True},
                         "lastCollectCompletedElapsedNanos": 34900000000, "finishedAt": "2026-10-16T00:00:00+00:00",
                         "checkpoints": [{"status": "COMPLETED", "scheduledElapsedNanos": second * 10**9,
                                          "triggerToCompletionNanos": 10000000} for second in (5, 10, 15, 20, 25, 30)]}
+            if checkpoint_miss or checkpoint_error:
+                workload["checkpoints"][0]["status"] = "FAILED" if checkpoint_error else "MISSED_SCHEDULE_NO_CATCHUP"
             evidence.write_json(root / "workload.json", workload)
             worker = root / "worker-0"
             worker.mkdir()
@@ -122,21 +127,53 @@ class LiveTests(unittest.TestCase):
             evidence.write_json(worker / "process.json", identity)
             evidence.write_json(worker / "export-complete.json", identity | {"jdk": "21.0.6+test", "resourceSamples": 8})
             evidence.write_json(worker / "container.json", {"id": "container", "imageId": plan["imageId"]})
-            metrics = {"writer." + name: 0 for name in ("numRecordsSendErrors", "numIngestLifecycleFailures", "numIngestCleanupErrors")}
-            metrics["writer.numRecordsSend"] = 350
+            metrics = {"writer." + name: 0 for name in ("numRecordsSendErrors", "numIngestLifecycleFailures", "numIngestCleanupErrors", "numIngestStatusReadErrors")}
+            metrics["writer.numRecordsSend"] = emitted
+            if counter_error:
+                metrics["writer.numIngestLifecycleFailures"] = 1
             evidence.write_json(worker / "terminal-metrics.json", {"flinkMetrics": metrics})
             for index in range(8):
                 evidence.write_json(worker / f"resource-{index}.json", {"elapsedNanos": index * 5 * 10**9 + 1,
                                                                      "processRssBytes": 1000, "containerMemoryBytes": 2000})
             for label, minute in (("initial", "00"), ("final", "02")):
-                observed = [[plan["runId"], *row[1:]] for row in rows()]
+                observed = [[plan["runId"], *row[1:]] for row in list(rows())[:emitted - int(lost)]]
                 evidence.export_snapshot(Cursor(observed), root / label, {"runId": plan["runId"], "target": plan["target"],
                                           "context": {}, "queryId": label, "startedAt": f"2026-10-16T00:{minute}:01+00:00"}, 350)
                 evidence.write_json(root / (label + "-finished.json"), {"finishedAt": f"2026-10-16T00:{minute}:01+00:00"})
-            self.assertEqual(live.verify_run(root)["snapshotReconciliation"], "MATCH")
+            if checkpoint_error:
+                with self.assertRaisesRegex(ValueError, "checkpoint evidence"):
+                    live.verify_run(root)
+                return
+            result = live.verify_run(root)
+            self.assertEqual(result["snapshotReconciliation"], "FAIL" if underdelivery or lost else "MATCH")
+            self.assertEqual(result["submittedDelivery"]["state"], "FAIL" if lost else "MATCH")
+            self.assertEqual(result["loadAttainment"], "UNDERDELIVERED" if underdelivery or post_window else "ATTAINED")
+            if post_window:
+                self.assertEqual(result["loadScreen"]["measuredEmittedEvents"], 299)
+                self.assertEqual(result["loadScreen"]["measuredEmittedRowsPerSecond"], 299 / 30)
+            self.assertEqual(result["continuation"]["safe"], not (lost or counter_error))
+            self.assertIn("resources", result)
+            self.assertEqual(result["checkpointOutcome"]["missedScheduledOpportunities"], int(checkpoint_miss))
             (worker / "resource-1.json").unlink()
             with self.assertRaises(FileNotFoundError):
                 live.verify_run(root)
+
+    def test_complete_saved_evidence_and_missing_memory_fail_closed(self):
+        self.exercise_saved_evidence()
+
+    def test_underdelivery_is_measurable_when_submitted_delivery_is_complete(self):
+        self.exercise_saved_evidence(underdelivery=True)
+
+    def test_missing_submitted_records_and_lifecycle_errors_retain_measurements_but_stop(self):
+        self.exercise_saved_evidence(underdelivery=True, lost=True)
+        self.exercise_saved_evidence(counter_error=True)
+
+    def test_checkpoint_cadence_miss_is_diagnostic_but_failure_stops(self):
+        self.exercise_saved_evidence(checkpoint_miss=True)
+        self.exercise_saved_evidence(checkpoint_error=True)
+
+    def test_reconciled_postwindow_collection_does_not_inflate_measurement(self):
+        self.exercise_saved_evidence(post_window=True)
 
 
 if __name__ == "__main__":

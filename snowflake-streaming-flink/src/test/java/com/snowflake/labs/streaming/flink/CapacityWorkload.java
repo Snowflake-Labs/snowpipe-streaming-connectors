@@ -252,9 +252,10 @@ public final class CapacityWorkload {
           || reconciliation.verdict == DeliveryVerifier.Verdict.OBSERVED_ONLY) ? "MATCH" : "FAIL");
       }
       report.put("unemittedPlannedEvents", config.events() - CapacitySource.emitted);
-      report.put("workloadValidity", Boolean.TRUE.equals(CapacitySource.loadEvidence().get("passed"))
-          && checkpoints.stream().allMatch(checkpoint -> "COMPLETED".equals(checkpoint.get("status")))
+      report.put("workloadValidity", Boolean.TRUE.equals(CapacitySource.loadEvidence().get("fullDemandCollectedInWindow"))
           ? "VALID_LOCAL_LOAD" : "LOAD_MISS");
+      report.put("allScheduledCheckpointsCompleted",
+          checkpoints.stream().allMatch(checkpoint -> "COMPLETED".equals(checkpoint.get("status"))));
       Map<String, Object> measurement = measurement(measuredSamples);
       report.put("measurement", measurement);
       report.put("measurementValidity", Boolean.TRUE.equals(measurement.get("completeBoundaries"))

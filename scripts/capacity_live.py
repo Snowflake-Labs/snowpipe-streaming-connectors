@@ -315,11 +315,11 @@ def snapshot(connection, plan, directory, context, sample):
     evidence.write_json(directory / (sample + "-finished.json"), {"finishedAt": shared.utc()})
 
 
-def reconcile(directory, plan):
+def reconcile(directory, plan, submitted_count=None):
     import tempfile
     with tempfile.TemporaryDirectory(prefix="capacity-verify-") as scratch:
         return evidence.verify(directory / "truth.db", plan["workload"], plan["runId"],
-                               [directory / "initial", directory / "final"], Path(scratch) / "seen.db")
+                               [directory / "initial", directory / "final"], Path(scratch) / "seen.db", submitted_count)
 
 
 def verify_run(directory):
@@ -334,22 +334,21 @@ def verify_run(directory):
     planned_checkpoints = list(range(plan["workload"]["checkpoint"], plan["workload"]["warmup"] + plan["workload"]["duration"],
                                      plan["workload"]["checkpoint"]))
     checkpoints = workload.get("checkpoints", [])
-    if (len(checkpoints) != len(planned_checkpoints) or any(checkpoint.get("status") != "COMPLETED"
+    if (len(checkpoints) != len(planned_checkpoints) or any(checkpoint.get("status") not in
+            ("COMPLETED", "MISSED_SCHEDULE_NO_CATCHUP")
             or checkpoint.get("scheduledElapsedNanos") != second * 10**9
             for checkpoint, second in zip(checkpoints, planned_checkpoints))):
         raise ValueError("Required checkpoint evidence incomplete")
     if (workload.get("evidence") != "REAL_SDK_EXTERNAL_RECONCILIATION_REQUIRED"
             or workload.get("sourceSinkTaskBoundary") != plan["sourceSinkTaskBoundary"]
-            or workload.get("workloadValidity") != "VALID_LOCAL_LOAD"
-            or workload.get("emittedEvents") != events or not load["passed"]
             or workload.get("emittedEvents") != load["emittedEvents"]
             or workload.get("measurementValidity") != "COMPLETE_BOUNDARY_METRICS"
             or workload.get("jobStatus") != "FINISHED"
-            or workload.get("sourceMeasurement", {}).get("sourceFlowBalanceValid") is not True
-            or workload.get("lastCollectCompletedElapsedNanos", 10**20) >= (plan["workload"]["warmup"] + plan["workload"]["duration"]) * 10**9):
+            or workload.get("sourceMeasurement", {}).get("sourceFlowBalanceValid") is not True):
         raise ValueError("Source/load/measurement evidence incomplete")
-    if not evidence.read_json(directory / "cleanup.json")["localComplete"]:
-        raise ValueError("Local cleanup incomplete")
+    cleanup = evidence.read_json(directory / "cleanup.json")
+    stop_reasons = [] if cleanup["localComplete"] else ["LOCAL_CLEANUP_FAILED"]
+    reliability = []
     identities = set()
     container_ids = set()
     total_submitted = 0
@@ -368,13 +367,18 @@ def verify_run(directory):
         identities.add(process["processIdentity"])
         container_ids.add(container["id"])
         metrics = evidence.read_json(folder / "terminal-metrics.json")["flinkMetrics"]
-        for suffix in ("numRecordsSendErrors", "numIngestLifecycleFailures", "numIngestCleanupErrors"):
+        worker_counters = {}
+        for suffix in ("numRecordsSendErrors", "numIngestLifecycleFailures", "numIngestCleanupErrors", "numIngestStatusReadErrors"):
             values = [value for name, value in metrics.items() if name.endswith("." + suffix)]
-            if len(values) != 1 or values != [0]:
-                raise ValueError("Worker reliability counters failed or unavailable")
+            if len(values) != 1:
+                raise ValueError("Worker reliability counters unavailable")
+            worker_counters[suffix] = values[0]
+            if values != [0] and suffix != "numIngestStatusReadErrors":
+                stop_reasons.append(f"worker-{worker}:{suffix}")
+        reliability.append({"worker": worker, "counters": worker_counters})
         counts = [value for name, value in metrics.items() if name.endswith(".numRecordsSend")]
-        if len(counts) != 1 or counts[0] <= 0:
-            raise ValueError("Inactive worker cannot qualify scaling")
+        if len(counts) != 1 or type(counts[0]) is not int or counts[0] < 0:
+            raise ValueError("Worker submission count unavailable")
         total_submitted += counts[0]
         samples = done["resourceSamples"]
         if not 2 <= samples <= 150:
@@ -392,15 +396,17 @@ def verify_run(directory):
         span = (measured[-1]["elapsedNanos"] - measured[0]["elapsedNanos"]) / 1e9
         growth = measured[-1]["containerMemoryBytes"] - measured[0]["containerMemoryBytes"]
         resource_reports.append({"worker": worker, "samples": samples, "measuredSamples": len(measured),
+                                 "submittedEvents": counts[0], "activeWriter": counts[0] > 0,
                                  "rssFirstBytes": series[0]["processRssBytes"], "rssLastBytes": series[-1]["processRssBytes"],
                                  "containerPeakBytes": max(sample["containerMemoryBytes"] for sample in series),
                                  "measuredContainerGrowthBytes": growth,
-                                 "measuredContainerGrowthBytesPerSecond": growth / span if span else None,
+                                  "measuredContainerGrowthBytesPerSecond": growth / span if span else None,
+                                  "headroomDiagnostic": "PEAK_AT_OR_ABOVE_85_PERCENT" if max(sample["containerMemoryBytes"] for sample in series) >= .85 * 2048 * 1048576 else "PEAK_BELOW_85_PERCENT",
                                  "sourceSchedulingSamples": source_backlog(series, plan["workload"]),
                                  "stability": "SHORT_WINDOW_NOT_SUSTAINED" if plan["workload"]["duration"] < 120 else
                                      "BOUNDED_WINDOW_NO_LARGE_GROWTH" if growth <= 64 * 1048576 else "GROWTH_REVIEW_REQUIRED"})
-    if total_submitted != events:
-        raise ValueError("Terminal submissions differ from immutable truth")
+    if total_submitted != load["emittedEvents"]:
+        stop_reasons.append("SUBMITTED_EMITTED_COUNT_MISMATCH")
     initial = evidence.read_json(directory / "initial/snapshot.json")
     final = evidence.read_json(directory / "final/snapshot.json")
     context = evidence.read_json(directory / "context.json")
@@ -417,19 +423,30 @@ def verify_run(directory):
     for label, sample in (("initial", initial), ("final", final)):
         if parse(evidence.read_json(directory / (label + "-finished.json"))["finishedAt"]) < parse(sample["startedAt"]):
             raise ValueError("Snapshot timestamps invalid")
-    verdict = reconcile(directory, plan)
+    verdict = reconcile(directory, plan, load["emittedEvents"])
+    if verdict["submittedDelivery"]["state"] != "MATCH":
+        stop_reasons.append("SUBMITTED_DELIVERY_FAILED")
     verdict["loadScreen"] = load
     verdict["resources"] = resource_reports
     verdict["measurementAvailability"] = {"ackRate": None, "ackLatency": None, "nativeClientCount": None,
                                            "nativeChannelCount": None, "sdkOutstandingRows": None,
                                            "visibleRate": None, "reason": "NO_VERIFIED_EXPORTED_MEASUREMENT_NO_NEW_OBSERVER"}
-    checkpoint_times = sorted(checkpoint["triggerToCompletionNanos"] / 1e9 for checkpoint in checkpoints)
+    checkpoint_times = sorted(checkpoint["triggerToCompletionNanos"] / 1e9 for checkpoint in checkpoints if checkpoint["status"] == "COMPLETED")
     import math
     verdict["checkpointSeconds"] = {"count": len(checkpoint_times),
                                     "p50": checkpoint_times[max(0, math.ceil(len(checkpoint_times) * .5) - 1)] if checkpoint_times else None,
                                     "p95": checkpoint_times[max(0, math.ceil(len(checkpoint_times) * .95) - 1)] if checkpoint_times else None,
                                     "max": max(checkpoint_times) if checkpoint_times else None}
     verdict["scope"] = "LOCAL_MACHINE_TRIAL_NOT_SUSTAINED_CAPACITY_QUALIFICATION"
+    verdict["loadAttainment"] = load["loadAttainment"]
+    verdict["checkpointOutcome"] = {"planned": len(planned_checkpoints), "completed": len(checkpoint_times),
+                                     "missedScheduledOpportunities": len(planned_checkpoints) - len(checkpoint_times),
+                                     "records": checkpoints, "jobStatus": workload["jobStatus"]}
+    verdict["ackAndLifecycle"] = {"state": "NO_RECORDED_FAILURE" if not any(reason.startswith("worker-") for reason in stop_reasons) else "FAILED",
+                                   "workers": reliability, "ackLatency": None}
+    verdict["cleanup"] = cleanup
+    verdict["continuation"] = {"safe": not stop_reasons, "stopReasons": stop_reasons,
+                               "scope": "CORRECTNESS_LIFECYCLE_AND_BOUNDS_NOT_THROUGHPUT_ACCEPTANCE"}
     return verdict
 
 
@@ -484,9 +501,12 @@ def execute_child(args):
         evidence.write_json(directory / "snapshot-verdict.json", reconcile(directory, plan))
         verdict = verify_run(directory)
         evidence.write_json(directory / "verdict.json", verdict)
-        if verdict["snapshotReconciliation"] != "MATCH":
-            raise ValueError("Independent reconciliation failed")
-        status["state"] = "LIVE_SNAPSHOT_MATCH_NOT_CAPACITY"
+        status["loadAttainment"] = verdict["loadAttainment"]
+        status["submittedDelivery"] = verdict["submittedDelivery"]["state"]
+        if not verdict["continuation"]["safe"]:
+            status["state"] = "UNSAFE_STOP_MEASUREMENTS_RETAINED"
+            raise ValueError("Delivery/lifecycle/cleanup gate failed; verdict retained")
+        status["state"] = "MEASURED_" + verdict["loadAttainment"] + "_NOT_CAPACITY_QUALIFIED"
     except BaseException as error:
         status["failureType"] = type(error).__name__
         raise

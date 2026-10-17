@@ -165,9 +165,11 @@ def snapshot_rows(folder, events):
         raise ValueError("Incomplete export index")
 
 
-def verify(truth_path, work, run_id, snapshots, scratch):
+def verify(truth_path, work, run_id, snapshots, scratch, submitted_count=None):
     """Read all observations, including duplicates/foreign rows; no count-only shortcuts."""
     events = validate_workload(work)
+    if submitted_count is not None and (type(submitted_count) is not int or not 0 <= submitted_count <= events):
+        raise ValueError("Invalid submitted prefix count")
     with closing(sqlite3.connect(f"file:{Path(truth_path).resolve()}?mode=ro", uri=True)) as truth:
         saved = truth.execute("SELECT id,partition,offset,digest FROM expected ORDER BY offset")
         for row in expected(work):
@@ -179,8 +181,10 @@ def verify(truth_path, work, run_id, snapshots, scratch):
             seen.execute("PRAGMA cache_size=-4096")
             seen.execute("CREATE TABLE seen (sample INTEGER, id TEXT, PRIMARY KEY(sample,id))")
             reports = []
+            submitted_reports = []
             for sample, folder in enumerate(snapshots):
                 duplicates = mismatches = unexpected = observed = 0
+                unsubmitted = submitted_matched = 0
                 for row in snapshot_rows(folder, events):
                     observed += 1
                     if not isinstance(row, list) or len(row) != 5:
@@ -189,19 +193,33 @@ def verify(truth_path, work, run_id, snapshots, scratch):
                     if row[0] != run_id or source is None:
                         unexpected += 1
                         continue
+                    if submitted_count is not None and source[1] >= submitted_count:
+                        unsubmitted += 1
                     if (type(row[3]) is not int or not isinstance(row[4], str)
                             or tuple((row[2], row[3], hashlib.sha256(row[4].encode()).hexdigest())) != source):
                         mismatches += 1
                         continue
                     inserted = seen.execute("INSERT OR IGNORE INTO seen VALUES (?,?)", (sample, row[1])).rowcount
                     duplicates += 1 - inserted
+                    if submitted_count is not None and source[1] < submitted_count:
+                        submitted_matched += inserted
                 matched = seen.execute("SELECT COUNT(*) FROM seen WHERE sample=?", (sample,)).fetchone()[0]
                 reports.append({"observed": observed, "matched": matched, "missing": events - matched,
                                 "duplicates": duplicates, "unexpected": unexpected, "corrupt": mismatches})
+                if submitted_count is not None:
+                    submitted_reports.append({"matched": submitted_matched, "missing": submitted_count - submitted_matched,
+                                              "unsubmittedRows": unsubmitted, "corrupt": mismatches,
+                                              "unexpected": unexpected, "duplicates": duplicates})
             late = seen.execute("SELECT COUNT(*) FROM seen WHERE sample=1 AND id NOT IN "
                                 "(SELECT id FROM seen WHERE sample=0)").fetchone()[0]
     matches = len(reports) == 2 and reports[-1]["missing"] == 0 and all(
         item["unexpected"] == item["corrupt"] == 0 for item in reports)
-    return {"snapshotReconciliation": "MATCH" if matches else "FAIL", "expectedEvents": events,
+    result = {"snapshotReconciliation": "MATCH" if matches else "FAIL", "expectedEvents": events,
             "samples": reports, "lateEvents": late, "deliveryQualification": "INCONCLUSIVE",
             "rejectionEvidence": "UNKNOWN", "serviceQuiescence": "UNKNOWN"}
+    if submitted_count is not None:
+        submitted_ok = len(submitted_reports) == 2 and submitted_reports[-1]["missing"] == 0 and all(
+            item["unsubmittedRows"] == item["corrupt"] == item["unexpected"] == 0 for item in submitted_reports)
+        result["submittedDelivery"] = {"state": "MATCH" if submitted_ok else "FAIL", "submittedEvents": submitted_count,
+                                       "unofferedPlannedEvents": events - submitted_count, "samples": submitted_reports}
+    return result

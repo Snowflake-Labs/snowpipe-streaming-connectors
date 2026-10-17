@@ -56,7 +56,7 @@ def main():
             assert (folder / "fault-end.json").exists()
         load = live.screen.verify(work, workload["loadScreen"])
         assert workload["emittedEvents"] == args.rate * 35 and workload["workloadValidity"] == "VALID_LOCAL_LOAD"
-        assert load["passed"] and workload["lastCollectCompletedElapsedNanos"] < 35_000_000_000
+        assert load["fullDemandCollectedInWindow"] and workload["lastCollectCompletedElapsedNanos"] < 35_000_000_000
         if args.fault:
             assert load["lateBeyondIntervalEvents"] > 0
         assert evidence.read_json(folder / "cleanup.json")["localComplete"]

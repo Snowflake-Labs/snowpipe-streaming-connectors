@@ -94,8 +94,8 @@ active profile rate. No sleeping in the Flink mailbox, skipped identities or unc
 
 Offering stops at the original boundary, not on a transient scheduling delay. Collection completing
 at or after that boundary is recorded as post-window work and never counted as measured throughput.
-The fixed [throughput screening contract](capacity-screen.md) evaluates 10s window attainment and
-persistent backlog; failed attainment or incomplete in-window truth records `LOAD_MISS`.
+The [throughput diagnostics](capacity-screen.md) report 10s window attainment and persistent backlog
+without heuristic acceptance. Incomplete in-window truth records `LOAD_MISS` as a performance result.
 This is load undersupply, **not** proof of a connector limit. Buffered sink work drains under
 a separate deadline. Driver checkpoint requests use an absolute schedule without catch-up/overlap.
 Flink's own final checkpoint may appear as an extra observation, not planned demand.

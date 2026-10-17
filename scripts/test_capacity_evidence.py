@@ -69,6 +69,23 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 evidence.verify(root / "truth.db", WORK, "capacity-test", [], root / "seen.db")
 
+    def test_submitted_prefix_never_forgives_loss_corruption_or_unsubmitted_rows(self):
+        for defect in (None, "missing", "corrupt", "unsubmitted"):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                evidence.prepare_truth(root / "truth.db", WORK)
+                observed = list(rows())[:100]
+                if defect == "missing": observed.pop(0)
+                if defect == "corrupt": observed[0][4] = "wrong"
+                if defect == "unsubmitted": observed.append(list(rows())[100])
+                for label in ("initial", "final"):
+                    evidence.export_snapshot(Cursor(observed), root / label, {}, 350)
+                report = evidence.verify(root / "truth.db", WORK, "capacity-test",
+                                         [root / "initial", root / "final"], root / "seen.db", 100)
+                self.assertEqual(report["snapshotReconciliation"], "FAIL")
+                self.assertEqual(report["submittedDelivery"]["state"], "MATCH" if defect is None else "FAIL")
+                self.assertEqual(report["submittedDelivery"]["unofferedPlannedEvents"], 250)
+
     def test_missing_reordered_and_hash_changed_parts(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
