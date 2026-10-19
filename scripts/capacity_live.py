@@ -50,11 +50,11 @@ def require_clean():
         raise ValueError("Live execution requires a clean committed checkout")
 
 
-def make_plan(config, work, image):
+def make_plan(config, work, image, executor=None):
     evidence.validate_workload(work)
     run_id = "capacity-" + uuid.uuid4().hex
     safe = {name: config[name] for name in shared.SAFE_FIELDS}
-    return {"format": "CAPACITY_LIVE_V1", "runId": run_id, "codeCommit": revision(),
+    plan = {"format": "CAPACITY_LIVE_V1", "runId": run_id, "codeCommit": revision(),
             "sourceDigests": sources(), "imageId": image, "identity": safe,
             "target": {"database": safe["database"], "schema": safe["schema"],
                        "table": shared.identifier(run_id.replace("-", "_"))},
@@ -65,6 +65,9 @@ def make_plan(config, work, image):
             "sourceSinkTaskBoundary": "SEPARATE_TASKS_SAME_SLOT_GROUP",
             "loadScreenPolicy": screen.POLICY,
             "fault": None, "retainedTable": True, "createdAt": shared.utc()}
+    if executor is not None:
+        plan.update(executor=executor, schedule="BATCHED_10MS_V1", snapshotTiming="MONOTONIC_V1")
+    return plan
 
 
 def validate_plan(plan):
@@ -96,6 +99,14 @@ def validate_plan(plan):
         raise ValueError("Unsupported fault")
     if plan.get("fault") and plan["workload"]["duration"] < 30:
         raise ValueError("Fault needs a 30-second or longer offering interval")
+    if "executor" in plan:
+        work = plan["workload"]
+        if (plan["executor"] not in ("core", "flink") or plan.get("schedule") != "BATCHED_10MS_V1"
+                or plan.get("snapshotTiming") != "MONOTONIC_V1" or work["workers"] != 1
+                or work["rate"] < 100 or work["rate"] % 100 or work["profile"] != "steady" or plan["fault"]):
+            raise ValueError("Invalid core/Flink comparison controls")
+    elif "schedule" in plan or "snapshotTiming" in plan:
+        raise ValueError("Comparison controls require explicit executor")
     return evidence.validate_workload(plan["workload"])
 
 
@@ -198,7 +209,9 @@ def launch(plan, digest, directory, key, *, coordinator_class="CapacityLive", of
             if (info["Name"] != name or info["Internal"] != internal
                     or info.get("Labels", {}).get(local.LABEL) != run_id or info["Driver"] != "bridge"):
                 raise ValueError("Network ownership/type mismatch")
-        for alias in ["manager"] + [f"worker-{number}" for number in range(plan["workload"]["workers"])]:
+        core = plan.get("executor") == "core"
+        aliases = ([] if core else ["manager"]) + [f"worker-{number}" for number in range(plan["workload"]["workers"])]
+        for alias in aliases:
             name = run_id + "-" + alias
             names.append(name)
             (directory / alias).mkdir()
@@ -207,6 +220,10 @@ def launch(plan, digest, directory, key, *, coordinator_class="CapacityLive", of
                     "-Dcapacity.live.plan=/evidence/plan.json", "-Dcapacity.live.execute=" + run_id,
                     "-Dcapacity.live.digest=" + digest, "-cp", "/work/test-classes:/work/classes:/work/capacity/lib/*"]
             entry = [PACKAGE + coordinator_class] if alias == "manager" else [PACKAGE + "CapacityProcess", "1", "2048", "1024", "2"]
+            if core:
+                if offline_probe and coordinator_class != "CapacityCoreProbe":
+                    raise ValueError("Offline core launch requires fixed fake-only entry point")
+                entry = [PACKAGE + ("CapacityCoreProbe" if offline_probe else "CapacityCore")]
             with shared.defer_termination():
                 local.create_isolated_container(name, run_id, alias, plan["imageId"], network, directory,
                                                 1 if alias == "manager" else 2, 2048, java, entry,
@@ -223,8 +240,9 @@ def launch(plan, digest, directory, key, *, coordinator_class="CapacityLive", of
             evidence.write_json(directory / alias / "container.json", {"id": info["Id"], "name": name,
                                                                        "imageId": info["Image"]})
         # Manager waits for registration; credential receipt precedes each worker's TaskManager.
-        local.docker("start", names[0])
-        for name in names[1:]:
+        if not core:
+            local.docker("start", names[0])
+        for name in (names if core else names[1:]):
             with shared.defer_termination():
                 attached.append(attach_worker(name, packet(key, run_id, digest)))
         if plan.get("fault"):
@@ -304,15 +322,59 @@ def check_table(connection, plan):
 def snapshot(connection, plan, directory, context, sample):
     events = validate_plan(plan)
     started = shared.utc()
+    started_mono = time.monotonic_ns()
     with connection.cursor() as cursor:
         # One complete query, no expected-ID or RUN_ID filter. LIMIT's extra row detects overflow.
         cursor.execute("SELECT RUN_ID,EVENT_ID,SOURCE_PARTITION,SOURCE_OFFSET,PAYLOAD FROM IDENTIFIER(%s) LIMIT %s",
                        (target_name(plan), events * 3 + 1), timeout=30)
         metadata = {"queryId": cursor.sfqid, "context": context, "runId": plan["runId"],
                     "target": plan["target"], "startedAt": started}
+        if plan.get("snapshotTiming") == "MONOTONIC_V1":
+            metadata.update(startedMonotonicNanos=started_mono, clockProcess=os.getpid())
         evidence.export_snapshot(cursor, directory / sample, metadata, events)
     # Completion timestamps are separate immutable records; index is written only after complete export.
-    evidence.write_json(directory / (sample + "-finished.json"), {"finishedAt": shared.utc()})
+    finished = {"finishedAt": shared.utc()}
+    if plan.get("snapshotTiming") == "MONOTONIC_V1":
+        finished.update(finishedMonotonicNanos=time.monotonic_ns(), clockProcess=os.getpid())
+    evidence.write_json(directory / (sample + "-finished.json"), finished)
+
+
+def wait_snapshot_deadline(directory, seconds):
+    initial = evidence.read_json(directory / "initial-finished.json")
+    if initial["clockProcess"] != os.getpid():
+        raise ValueError("Snapshot clock process changed")
+    deadline = initial["finishedMonotonicNanos"] + seconds * 10**9
+    while True:
+        remaining = deadline - time.monotonic_ns()
+        if remaining <= 0:
+            return
+        time.sleep(remaining / 1e9)
+
+
+def verify_snapshot_timing(directory, plan, workload):
+    initial = evidence.read_json(directory / "initial/snapshot.json")
+    final = evidence.read_json(directory / "final/snapshot.json")
+    finishes = [evidence.read_json(directory / (label + "-finished.json")) for label in ("initial", "final")]
+    if plan.get("snapshotTiming") == "MONOTONIC_V1":
+        terminal = evidence.read_json(directory / "workload-finished.json")
+        records = [terminal, initial, final, *finishes]
+        if any(type(item.get("clockProcess")) is not int or item["clockProcess"] != terminal["clockProcess"] for item in records):
+            raise ValueError("Snapshot monotonic clock identity mismatch")
+        times = [terminal.get("finishedMonotonicNanos"), initial.get("startedMonotonicNanos"),
+                 finishes[0].get("finishedMonotonicNanos"), final.get("startedMonotonicNanos"),
+                 finishes[1].get("finishedMonotonicNanos")]
+        if any(type(value) is not int or value < 0 for value in times) or times != sorted(times):
+            raise ValueError("Snapshot monotonic ordering invalid")
+        if times[3] - times[2] < plan["limits"]["snapshotWaitSeconds"] * 10**9:
+            raise ValueError("Final snapshot too early")
+    else:
+        parse = datetime.fromisoformat
+        if parse(initial["startedAt"]) < parse(workload["finishedAt"]):
+            raise ValueError("Snapshot precedes terminal job")
+        if (parse(final["startedAt"]) - parse(finishes[0]["finishedAt"])).total_seconds() < 120:
+            raise ValueError("Final snapshot too early")
+        if any(parse(finish["finishedAt"]) < parse(sample["startedAt"]) for finish, sample in zip(finishes, (initial, final))):
+            raise ValueError("Snapshot timestamps invalid")
 
 
 def reconcile(directory, plan, submitted_count=None):
@@ -327,6 +389,8 @@ def verify_run(directory):
     plan = evidence.read_json(directory / "plan.json")
     events = validate_plan(plan)
     workload = evidence.read_json(directory / "workload.json")
+    if plan.get("executor") == "core":
+        return verify_core(directory, plan)
     load = screen.verify(plan["workload"], workload["loadScreen"])
     source = evidence.read_json(directory / "source.json")
     if source.get("loadScreen") != load:
@@ -402,7 +466,7 @@ def verify_run(directory):
                                  "measuredContainerGrowthBytes": growth,
                                   "measuredContainerGrowthBytesPerSecond": growth / span if span else None,
                                   "headroomDiagnostic": "PEAK_AT_OR_ABOVE_85_PERCENT" if max(sample["containerMemoryBytes"] for sample in series) >= .85 * 2048 * 1048576 else "PEAK_BELOW_85_PERCENT",
-                                 "sourceSchedulingSamples": source_backlog(series, plan["workload"]),
+                                  "sourceSchedulingSamples": source_backlog(series, plan["workload"], plan.get("schedule")),
                                  "stability": "SHORT_WINDOW_NOT_SUSTAINED" if plan["workload"]["duration"] < 120 else
                                      "BOUNDED_WINDOW_NO_LARGE_GROWTH" if growth <= 64 * 1048576 else "GROWTH_REVIEW_REQUIRED"})
     if total_submitted != load["emittedEvents"]:
@@ -415,14 +479,7 @@ def verify_run(directory):
             raise ValueError("Snapshot context/identity mismatch")
     if initial["queryId"] == final["queryId"] or not initial["queryId"] or not final["queryId"]:
         raise ValueError("Distinct query IDs required")
-    parse = datetime.fromisoformat
-    if parse(initial["startedAt"]) < parse(workload["finishedAt"]):
-        raise ValueError("Snapshot precedes terminal job")
-    if (parse(final["startedAt"]) - parse(evidence.read_json(directory / "initial-finished.json")["finishedAt"])).total_seconds() < 120:
-        raise ValueError("Final snapshot too early")
-    for label, sample in (("initial", initial), ("final", final)):
-        if parse(evidence.read_json(directory / (label + "-finished.json"))["finishedAt"]) < parse(sample["startedAt"]):
-            raise ValueError("Snapshot timestamps invalid")
+    verify_snapshot_timing(directory, plan, workload)
     verdict = reconcile(directory, plan, load["emittedEvents"])
     if verdict["submittedDelivery"]["state"] != "MATCH":
         stop_reasons.append("SUBMITTED_DELIVERY_FAILED")
@@ -447,10 +504,15 @@ def verify_run(directory):
     verdict["cleanup"] = cleanup
     verdict["continuation"] = {"safe": not stop_reasons, "stopReasons": stop_reasons,
                                "scope": "CORRECTNESS_LIFECYCLE_AND_BOUNDS_NOT_THROUGHPUT_ACCEPTANCE"}
+    if plan.get("executor") == "flink":
+        verdict["writer"] = verify_writer(directory / "worker-0/writer.json", plan, total_submitted)
+        if (verdict["writer"]["startNanos"] != start_nanos
+                or sum(item["kind"] == "periodic" for item in verdict["writer"]["drains"]) != len(checkpoint_times)):
+            raise ValueError("Flink writer clock/checkpoint drain mismatch")
     return verdict
 
 
-def source_backlog(series, work):
+def source_backlog(series, work, schedule=None):
     """Source scheduling demand, never server/SDK backlog. Samples belong to the source worker only."""
     samples = []
     for item in series:
@@ -462,10 +524,116 @@ def source_backlog(series, work):
         seconds, remainder = divmod(elapsed, 10**9)
         active_rate = work["rate"] * (2 if work["profile"] == "burst" else 1)
         in_second = min(work["rate"], remainder * active_rate // 10**9 + 1)
+        if schedule == "BATCHED_10MS_V1":
+            in_second = min(work["rate"], (remainder // 10000000 + 1) * (work["rate"] // 100))
         due = min(evidence.validate_workload(work), seconds * work["rate"] + in_second)
         samples.append({"elapsedNanos": elapsed, "due": due, "emitted": item["sourceEmitted"],
                         "schedulingBacklog": max(0, due - item["sourceEmitted"])})
     return samples
+
+
+def verify_writer(path, plan, submitted):
+    report = evidence.read_json(path)
+    work = plan["workload"]
+    buckets = report["returnedPerSecond"]
+    cohort = report["measurementCohortPerSecond"]
+    post = report["postWindowReturnedEvents"]
+    if (report.get("scope") != "PRODUCTION_WRITER_CALL_RETURN_NOT_ACK_OR_VISIBILITY"
+            or len(buckets) != work["warmup"] + work["duration"] or len(cohort) != len(buckets)
+            or any(type(value) is not int or value < 0 for value in [*buckets, *cohort, post])
+            or sum(buckets) + post != submitted or report["returnedEvents"] != submitted):
+        raise ValueError("Writer count/bucket mismatch")
+    cumulative = previous = 0
+    for count, measured in zip(buckets, cohort):
+        cumulative += count
+        current = max(0, cumulative - work["warmup"] * work["rate"])
+        if measured != current - previous:
+            raise ValueError("Writer cohort mismatch")
+        previous = current
+    measured = sum(cohort[work["warmup"]:])
+    if (report["measuredReturnedEvents"] != measured
+            or report["measuredReturnedRowsPerSecond"] != measured / work["duration"]):
+        raise ValueError("Writer measured rate mismatch")
+    drains = report["drains"]
+    if not 1 <= len(drains) <= 62 or drains[-1]["kind"] != "terminal":
+        raise ValueError("Terminal durable drain unavailable")
+    previous_end = 0
+    previous_count = 0
+    for drain in drains:
+        start, end = drain["enteredElapsedNanos"], drain["completedElapsedNanos"]
+        if (drain["kind"] not in ("periodic", "terminal") or drain["success"] is not True
+                or type(start) is not int or type(end) is not int or start < previous_end or end < start
+                or drain["durationNanos"] != end - start or end - start > 120 * 10**9
+                or type(drain["returnedThroughDrain"]) is not int
+                or not previous_count <= drain["returnedThroughDrain"] <= submitted):
+            raise ValueError("Durable drain evidence invalid")
+        previous_end = end
+        previous_count = drain["returnedThroughDrain"]
+    if drains[-1]["returnedThroughDrain"] != submitted:
+        raise ValueError("Terminal drain did not cover submitted records")
+    return report
+
+
+def verify_core(directory, plan):
+    work = plan["workload"]
+    workload = evidence.read_json(directory / "workload.json")
+    load = screen.verify(work, workload["loadScreen"])
+    count = load["emittedEvents"]
+    if workload["jobStatus"] != "FINISHED" or workload["emittedEvents"] != count:
+        raise ValueError("Core did not finish")
+    writer = verify_writer(directory / "worker-0/writer.json", plan, count)
+    if writer["startNanos"] != workload["startNanos"] or writer["returnedPerSecond"] != load["collectedPerSecond"]:
+        raise ValueError("Core writer/load clocks or counts differ")
+    schedule = workload["drainSchedule"]
+    scheduled = list(range(work["checkpoint"], work["warmup"] + work["duration"], work["checkpoint"]))
+    if (len(schedule) != len(scheduled) or any(item["scheduledElapsedNanos"] != second * 10**9
+            or item["status"] not in ("COMPLETED", "MISSED_SCHEDULE_NO_CATCHUP") for item, second in zip(schedule, scheduled))
+            or sum(item["status"] == "COMPLETED" for item in schedule) != sum(item["kind"] == "periodic" for item in writer["drains"])):
+        raise ValueError("Core periodic drain schedule invalid")
+    folder = directory / "worker-0"
+    process = evidence.read_json(folder / "process.json")
+    done = evidence.read_json(folder / "export-complete.json")
+    container = evidence.read_json(folder / "container.json")
+    if (any(process[field] != done[field] for field in ("pid", "processIdentity", "worker"))
+            or process["worker"] != "worker-0" or process["runtime"] != "STANDALONE_CORE"
+            or not done["jdk"].startswith("21.0.6+") or container["imageId"] != plan["imageId"]):
+        raise ValueError("Core worker identity mismatch")
+    metrics = evidence.read_json(folder / "core-metrics.json")
+    required = {"numRecordsSend", "numRecordsSendErrors", "numIngestLifecycleFailures", "numIngestStatusReadErrors", "numIngestCleanupErrors"}
+    if set(metrics) != required or any(type(value) is not int or value < 0 for value in metrics.values()):
+        raise ValueError("Core metrics unavailable")
+    stop = [name for name, value in metrics.items() if value and name not in ("numRecordsSend", "numIngestStatusReadErrors")]
+    if metrics["numRecordsSend"] != count:
+        stop.append("SUBMITTED_RETURNED_MISMATCH")
+    samples = done["resourceSamples"]
+    if type(samples) is not int or not 2 <= samples <= 150:
+        raise ValueError("Core resources unavailable")
+    series = [evidence.read_json(folder / f"resource-{index}.json") for index in range(samples)]
+    for item in series:
+        if any(type(item.get(field)) is not int or item[field] <= 0 for field in ("processRssBytes", "containerMemoryBytes")):
+            raise ValueError("Core memory unavailable")
+    measured = [item for item in series if work["warmup"] <= (item["elapsedNanos"] - workload["startNanos"]) / 1e9 <= work["warmup"] + work["duration"]]
+    if len(measured) < max(2, work["duration"] // 5 - 2) or any(
+            not 0 < right["elapsedNanos"] - left["elapsedNanos"] <= 10 * 10**9 for left, right in zip(measured, measured[1:])):
+        raise ValueError("Core resource observation gap")
+    context = evidence.read_json(directory / "context.json")
+    snapshots = [evidence.read_json(directory / label / "snapshot.json") for label in ("initial", "final")]
+    if any(item["context"] != context or item["runId"] != plan["runId"] or item["target"] != plan["target"] or not item["queryId"] for item in snapshots) or snapshots[0]["queryId"] == snapshots[1]["queryId"]:
+        raise ValueError("Core snapshot identity mismatch")
+    verify_snapshot_timing(directory, plan, workload)
+    verdict = reconcile(directory, plan, count)
+    if verdict["submittedDelivery"]["state"] != "MATCH":
+        stop.append("SUBMITTED_DELIVERY_FAILED")
+    cleanup = evidence.read_json(directory / "cleanup.json")
+    if not cleanup["localComplete"]:
+        stop.append("LOCAL_CLEANUP_FAILED")
+    verdict.update(loadScreen=load, loadAttainment=load["loadAttainment"], writer=writer,
+                   drainSchedule=schedule, ackAndLifecycle={"counters": metrics}, cleanup=cleanup,
+                   resources={"samples": series, "containerPeakBytes": max(item["containerMemoryBytes"] for item in series),
+                              "measuredContainerGrowthBytes": measured[-1]["containerMemoryBytes"] - measured[0]["containerMemoryBytes"]},
+                   continuation={"safe": not stop, "stopReasons": stop},
+                   scope="LOCAL_CORE_TRIAL_NOT_ACK_RATE_OR_SUSTAINED_CAPACITY")
+    return verdict
 
 
 def execute_child(args):
@@ -495,8 +663,14 @@ def execute_child(args):
             evidence.write_json(directory / "created.json", {"queryId": query_id, "target": target})
             check_table(connection, plan)
             launch(plan, digest, directory, key)
+            if plan.get("snapshotTiming") == "MONOTONIC_V1":
+                evidence.write_json(directory / "workload-finished.json", {
+                    "finishedMonotonicNanos": time.monotonic_ns(), "clockProcess": os.getpid()})
             snapshot(connection, plan, directory, context, "initial")
-            time.sleep(120)
+            if plan.get("snapshotTiming") == "MONOTONIC_V1":
+                wait_snapshot_deadline(directory, LIMITS["snapshotWaitSeconds"])
+            else:
+                time.sleep(120)
             snapshot(connection, plan, directory, context, "final")
         evidence.write_json(directory / "snapshot-verdict.json", reconcile(directory, plan))
         verdict = verify_run(directory)
@@ -527,7 +701,7 @@ def run(args):
     if info["Id"] != plan["imageId"]:
         raise ValueError("Image mismatch")
     docker_info = json.loads(local.docker("info", "--format", "{{json .}}"))
-    required_memory = (plan["workload"]["workers"] + 1) * 2048 * 1048576
+    required_memory = (plan["workload"]["workers"] + (plan.get("executor") != "core")) * 2048 * 1048576
     if required_memory + 1024 * 1048576 > docker_info["MemTotal"]:
         raise ValueError("Insufficient Docker memory headroom; do not expand infrastructure automatically")
     if shutil.disk_usage(ROOT).free < 6 * 1024**3:
@@ -554,7 +728,7 @@ def run(args):
         # Child SIGKILL/native-call stalls cannot bypass owner-checked parent container cleanup.
         with shared.protect_cleanup():
             cleanup_failures = []
-            aliases = ["manager"] + [f"worker-{number}" for number in range(plan["workload"]["workers"])]
+            aliases = ([] if plan.get("executor") == "core" else ["manager"]) + [f"worker-{number}" for number in range(plan["workload"]["workers"])]
             with ThreadPoolExecutor(max_workers=5) as pool:
                 futures = [pool.submit(local.stop_container, plan["runId"] + "-" + alias, plan["runId"]) for alias in aliases]
                 for future in futures:

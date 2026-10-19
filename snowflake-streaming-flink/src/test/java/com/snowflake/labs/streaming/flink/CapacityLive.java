@@ -87,17 +87,22 @@ public final class CapacityLive {
         }).serializationSchema((index, context) -> config.row(index, runId));
   }
 
+  static CapacityConfig config() throws Exception {
+    JsonNode work = plan().path("workload");
+    return new CapacityConfig(work.path("rate").asInt(), work.path("payload_bytes").asInt(),
+        work.path("warmup").asInt(), work.path("duration").asInt(), work.path("checkpoint").asInt(),
+        work.path("seed").asInt(), work.path("partitions").asInt(), work.path("workers").asInt(),
+        work.path("workers").asInt(), 1, "flat", work.path("profile").asText(), work.path("skew").asText(),
+        DeliveryVerifier.Mode.ELASTIC_AT_LEAST_ONCE, -1, 0, true,
+        "BATCHED_10MS_V1".equals(plan().path("schedule").asText()));
+  }
+
   public static void main(String[] args) {
     try {
       if (!System.getProperty("java.runtime.version").startsWith("21.0.6+")) {
         throw new IllegalArgumentException("Pinned JDK required");
       }
-      JsonNode work = plan().path("workload");
-      CapacityConfig config = new CapacityConfig(work.path("rate").asInt(), work.path("payload_bytes").asInt(),
-          work.path("warmup").asInt(), work.path("duration").asInt(), work.path("checkpoint").asInt(),
-          work.path("seed").asInt(), work.path("partitions").asInt(), work.path("workers").asInt(),
-          work.path("workers").asInt(), 1, "flat", work.path("profile").asText(), work.path("skew").asText(),
-          DeliveryVerifier.Mode.ELASTIC_AT_LEAST_ONCE, -1, 0, true);
+      CapacityConfig config = config();
       CapacityWorkload.run(config, CapacityProcess.directory(), plan().path("runId").asText());
       System.exit(0);
     } catch (Throwable error) { System.exit(1); } // Raw SDK causes are not safe artifact content.

@@ -8,6 +8,9 @@ For the separately gated real-SDK capacity runner and matched one/two-worker cam
 [Real-SDK capacity trials](capacity-live.md). Its complete paged snapshots do not change this IT's
 512-row bound or enable its live gates.
 
+For the bounded high-rate production-core/Flink comparison, see
+[Standalone core versus Flink](capacity-core-comparison.md).
+
 Run two small, synthetic Flink jobs against one newly created table: normal completion and one
 completed-checkpoint restart. Default elastic `AT_LEAST_ONCE` only. This is not the broad live suite.
 

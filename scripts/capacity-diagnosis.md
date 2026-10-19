@@ -7,6 +7,10 @@ It measures scaling under that workload; it does not by itself identify the limi
 
 ## Available controls
 
+The current investigation starts with [the production core outside Flink](capacity-core-comparison.md),
+then uses a bounded generator-headroom check and matched Flink points. The direct-SDK example below
+is the next control only if the core itself is unexpectedly slow; it is not a prerequisite.
+
 1. **Generator/Flink path:** `scripts/capacity.py local --backend isolated` already runs the same paced
    source, serializer and sink with an immediate-ACK fake factory. Match rate, duration, payload,
    partitions, workers/slots, checkpoints, JVM image and CPU/memory. No new fake implementation is

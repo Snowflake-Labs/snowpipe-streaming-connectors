@@ -166,7 +166,8 @@ public final class CapacityWorkload {
         source = source.partitionCustom((partition, count) -> partition % count,
             index -> Integer.parseInt(config.partition(index).substring(1)));
       }
-      source.sinkTo(sink).name("capacity-sink").setParallelism(config.writers);
+      source.sinkTo(config.batched ? CapacityWriterEvidence.observe(sink, config) : sink)
+          .name("capacity-sink").setParallelism(config.writers);
       jobId = cluster.submit(env.getStreamGraph());
       terminal = cluster.result(jobId);
       if (CapacityProcess.coordinator()) { CapacityProcess.await(CapacitySource.started, terminal, 30); }

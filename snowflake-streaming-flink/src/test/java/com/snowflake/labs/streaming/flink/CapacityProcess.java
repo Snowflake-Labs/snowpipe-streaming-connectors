@@ -224,6 +224,7 @@ public final class CapacityProcess {
     FakeIngestClientFactory.reset();
     CapacitySource.reset();
     CapacityMetrics.reset();
+    CapacityWriterEvidence.active = null;
     Configuration config = new Configuration();
     config.setString("jobmanager.rpc.address", "manager");
     config.setString("jobmanager.rpc.port", "6123");
@@ -303,6 +304,12 @@ public final class CapacityProcess {
       CapacityWorkload.write(output.resolve("committed-tokens.json"), tokens);
       }
       CapacityWorkload.write(output.resolve("terminal-metrics.json"), CapacityMetrics.capture("worker-terminal", 0, 0, 0));
+      if (CapacityWriterEvidence.active != null) {
+        CapacityWorkload.write(output.resolve("writer.json"), CapacityWriterEvidence.active.report());
+      }
+      if (CapacityHeadroom.returned != 0) {
+        CapacityWorkload.write(output.resolve("headroom.json"), CapacityHeadroom.report());
+      }
       CapacityWorkload.write(output.resolve("export-complete.json"), Map.of("rows", rows.size(),
           "jdk", System.getProperty("java.runtime.version"), "pid", ProcessHandle.current().pid(),
           "processIdentity", processIdentity, "worker", System.getProperty("capacity.process"),

@@ -1,5 +1,8 @@
 # Real-SDK capacity trials
 
+For the core-first high-rate comparison, see [Standalone core versus Flink](capacity-core-comparison.md).
+Its explicit scheduling/timing modes do not reinterpret the historical low-rate campaign below.
+
 This is an opt-in, test-classpath extension of the merged isolated harness. It defaults to elastic
 `AT_LEAST_ONCE`, one writer per worker and one fixed, fresh table/default pipe per trial. It does not
 change production runtime code or establish a service scaling envelope from offline tests.
@@ -7,8 +10,8 @@ change production runtime code or establish a service scaling envelope from offl
 The paced source runs in a separate task from the sink, in the same default slot-sharing group.
 This prevents the sink's synchronous durable-ACK checkpoint wait from occupying the source mailbox.
 It adds no worker, slot, heap allowance or application queue: records cross Flink's existing bounded
-network buffers. Backpressure can still reach the source; a schedule miss remains invalid and its
-cause unknown without independent evidence. The manifest and saved workload declare this topology.
+network buffers. Backpressure can still reach the source; underdelivery is a negative performance
+result with cause unknown without independent evidence. The manifest declares this topology.
 
 ## Approval and execution
 

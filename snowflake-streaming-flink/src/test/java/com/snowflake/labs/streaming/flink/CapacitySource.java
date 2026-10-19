@@ -33,6 +33,7 @@ final class CapacitySource extends NumberSequenceSource {
   static final java.util.List<java.util.Map<String, Long>> EMISSIONS = new java.util.concurrent.CopyOnWriteArrayList<>();
   private final CapacityConfig config;
   private final boolean trace;
+  private final boolean headroom;
 
   static void reset() {
     started = new CompletableFuture<>();
@@ -58,9 +59,14 @@ final class CapacitySource extends NumberSequenceSource {
   }
 
   CapacitySource(CapacityConfig config, boolean trace) {
+    this(config, trace, false);
+  }
+
+  CapacitySource(CapacityConfig config, boolean trace, boolean headroom) {
     super(0, config.events() - 1);
     this.config = config;
     this.trace = trace;
+    this.headroom = headroom;
     if (trace && config.events() != 350) { throw new IllegalArgumentException("Probe requires 350-event truth"); }
   }
 
@@ -78,13 +84,14 @@ final class CapacitySource extends NumberSequenceSource {
 
   @Override
   public SourceReader<Long, NumberSequenceSplit> createReader(SourceReaderContext context) {
-    return new Reader(context, config, trace);
+    return new Reader(context, config, trace, headroom);
   }
 
   private static final class Reader extends IteratorSourceReader<Long, NumberSequenceIterator, NumberSequenceSplit> {
     private final CapacityConfig config;
     private final CapacityPacer pacer;
     private final boolean trace;
+    private final boolean headroom;
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(runnable -> {
       Thread thread = new Thread(runnable, "capacity-source-pacing");
       thread.setDaemon(true);
@@ -97,11 +104,12 @@ final class CapacitySource extends NumberSequenceSource {
     private boolean stalled;
     private long stallUntil;
 
-    Reader(SourceReaderContext context, CapacityConfig config, boolean trace) {
+    Reader(SourceReaderContext context, CapacityConfig config, boolean trace, boolean headroom) {
       super(context);
       this.config = config;
       this.pacer = new CapacityPacer(config);
       this.trace = trace;
+      this.headroom = headroom;
       screen = new CapacityLoadScreen(config);
     }
 
@@ -132,7 +140,7 @@ final class CapacitySource extends NumberSequenceSource {
         CapacityMetrics.capture("measurement-start", elapsed, due(config, elapsed), emitted);
         CapacityProcess.publishSource("measurement-start");
       }
-      if (pacer.ended(elapsed)) {
+      if (pacer.ended(elapsed) || (headroom && (elapsed >= CapacityHeadroom.WINDOW || emitted >= config.events()))) {
         if (!ended) {
           ended = true;
           CapacityMetrics.capture("offering-end", elapsed, due(config, elapsed), emitted);
@@ -142,7 +150,7 @@ final class CapacitySource extends NumberSequenceSource {
         return InputStatus.END_OF_INPUT;
       }
       if (now < stallUntil) { return InputStatus.NOTHING_AVAILABLE; }
-      long delay = pacer.delay(elapsed, emitted);
+      long delay = headroom ? 0 : pacer.delay(elapsed, emitted);
       if (delay > 0) {
         long deadline = now + delay;
         if (!measured) { deadline = Math.min(deadline, startNanos + config.warmupSeconds * 1_000_000_000L); }
