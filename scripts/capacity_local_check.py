@@ -63,7 +63,13 @@ def main():
             live.verify_writer(folder / "worker-0/writer.json", plan, workload["emittedEvents"])
             assert evidence.read_json(folder / "worker-0/core-metrics.json")["numRecordsSend"] == args.rate * 35
         elif args.batched:
-            live.verify_writer(folder / "worker-0/writer.json", plan, workload["emittedEvents"])
+            total = 0
+            for worker in range(args.workers):
+                metrics = evidence.read_json(folder / f"worker-{worker}/terminal-metrics.json")["flinkMetrics"]
+                count = sum(value for key, value in metrics.items() if key.endswith(".numRecordsSend"))
+                live.verify_writer(folder / f"worker-{worker}/writer.json", plan, count, worker)
+                total += count
+            assert total == workload["emittedEvents"]
         if args.fault:
             assert workload["plannedEvents"] == args.rate * 35
             assert (folder / "fault-end.json").exists()

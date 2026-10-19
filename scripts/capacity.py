@@ -171,13 +171,13 @@ def container_log(name):
 
 
 def create_isolated_container(name, run_id, alias, image, network, directory, cpu, memory, java, entry,
-                              extra=()):
+                              extra=(), work_directory=None):
     """Shared concrete launch recipe; offline callers never request stdin or external networks."""
     docker("create", "--name", name, "--label", LABEL + "=" + run_id,
            "--cpus", str(cpu), "--memory", f"{memory}m", "--memory-swap", f"{memory}m",
            "--network", network, "--network-alias", alias, "--hostname", alias,
            "--read-only", "--init", "--pids-limit", "512", "--user", f"{os.getuid()}:{os.getgid()}",
-           "--tmpfs", "/tmp:rw,exec,size=512m", "--volume", str(MODULE / "target") + ":/work:ro",
+           "--tmpfs", "/tmp:rw,exec,size=512m", "--volume", str(work_directory or MODULE / "target") + ":/work:ro",
            "--volume", str(directory) + ":/evidence:rw", *extra, image,
            "/usr/bin/time", "-v", "-o", f"/evidence/{alias}/rss.txt", *java, *entry)
 

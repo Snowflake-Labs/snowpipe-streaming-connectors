@@ -218,13 +218,15 @@ public final class CapacityWorkload {
       result.toJobExecutionResult(CapacityWorkload.class.getClassLoader());
       report.put("finishedAt", java.time.Instant.now().toString());
       CapacityMetrics.capture("terminal", System.nanoTime() - start, config.events(), CapacitySource.emitted);
-      CapacityAckProbe.finish(directory);
+      if (!live) { CapacityAckProbe.finish(directory); }
       List<Map<String, Object>> rows = new ArrayList<>();
       List<Map<String, Object>> rejected = new ArrayList<>();
-      FakeSnowflake.channels().values().forEach(channel -> {
-        rows.addAll(channel.committedRows());
-        rejected.addAll(channel.rejectedRows());
-      });
+      if (!live) {
+        FakeSnowflake.channels().values().forEach(channel -> {
+          rows.addAll(channel.committedRows());
+          rejected.addAll(channel.rejectedRows());
+        });
+      }
       List<Map<String, Object>> measuredSamples = CapacityMetrics.samples();
       if (CapacityProcess.coordinator()) {
         CapacityProcess.export(config.workers);
@@ -287,7 +289,7 @@ public final class CapacityWorkload {
         report.put("workloadValidity", "INCOMPLETE");
       }
       try {
-        CapacityAckProbe.finish(directory);
+        if (!live) { CapacityAckProbe.finish(directory); }
         if (trace && !CapacityProcess.coordinator()) {
           report.put("sourceEmissions", CapacitySource.EMISSIONS);
         }

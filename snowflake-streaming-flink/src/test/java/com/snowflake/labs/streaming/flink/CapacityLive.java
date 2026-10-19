@@ -105,6 +105,14 @@ public final class CapacityLive {
       CapacityConfig config = config();
       CapacityWorkload.run(config, CapacityProcess.directory(), plan().path("runId").asText());
       System.exit(0);
-    } catch (Throwable error) { System.exit(1); } // Raw SDK causes are not safe artifact content.
+    } catch (Throwable error) {
+      try {
+        java.util.List<String> types = new java.util.ArrayList<>();
+        Throwable cause = error;
+        while (cause != null && types.size() < 8) { types.add(cause.getClass().getName()); cause = cause.getCause(); }
+        CapacityWorkload.write(CapacityProcess.directory().resolve("driver-failure.json"), java.util.Map.of("exceptionTypes", types));
+      } catch (Throwable ignored) { /* Preserve primary failure; never persist raw SDK messages. */ }
+      System.exit(1);
+    }
   }
 }

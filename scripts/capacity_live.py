@@ -38,6 +38,7 @@ def sources():
     paths += list((ROOT / "snowflake-streaming-flink/src").rglob("*.properties"))
     paths += list((ROOT / "snowflake-streaming-flink/src/test/resources/META-INF/services").glob("*"))
     paths += [ROOT / "pom.xml", ROOT / "snowflake-streaming-flink/pom.xml", ROOT / "scripts/capacity.Dockerfile"]
+    paths += list((ROOT / "scripts").glob("demo-*.xml")) + list((ROOT / "scripts").glob("demo-*.md"))
     return {str(path.relative_to(ROOT)): evidence.file_digest(path) for path in sorted(paths)}
 
 
@@ -102,7 +103,8 @@ def validate_plan(plan):
     if "executor" in plan:
         work = plan["workload"]
         if (plan["executor"] not in ("core", "flink") or plan.get("schedule") != "BATCHED_10MS_V1"
-                or plan.get("snapshotTiming") != "MONOTONIC_V1" or work["workers"] != 1
+                or plan.get("snapshotTiming") != "MONOTONIC_V1"
+                or work["workers"] not in ((1,) if plan["executor"] == "core" else (1, 2))
                 or work["rate"] < 100 or work["rate"] % 100 or work["profile"] != "steady" or plan["fault"]):
             raise ValueError("Invalid core/Flink comparison controls")
     elif "schedule" in plan or "snapshotTiming" in plan:
@@ -121,6 +123,7 @@ def gate(args):
     require_clean()
     if plan["codeCommit"] != revision() or plan["sourceDigests"] != sources():
         raise ValueError("Implementation changed since approval")
+    verify_artifacts(plan)
     return plan, digest
 
 
@@ -175,6 +178,32 @@ def attach_worker(name, data):
         raise
 
 
+def await_started(name, run_id, deadline):
+    while True:
+        state = local.inspect_owned(name, run_id)["State"]
+        if not state.get("StartedAt", "0001-").startswith("0001-"):
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Container startup deadline exceeded")
+        time.sleep(0.05)
+
+
+def runtime_directory(plan):
+    return ROOT / plan["artifactRuntime"]["directory"] if "artifactRuntime" in plan else local.MODULE / "target"
+
+
+def verify_artifacts(plan):
+    if "artifactRuntime" not in plan:
+        return
+    runtime = plan["artifactRuntime"]
+    folder = runtime_directory(plan).resolve()
+    if not folder.is_relative_to(ROOT.resolve()) or not folder.is_dir():
+        raise ValueError("Artifact runtime must be an existing local bundle")
+    actual = {str(path.relative_to(folder)): evidence.file_digest(path) for path in sorted(folder.rglob("*")) if path.is_file()}
+    if actual != runtime["sha256"]:
+        raise ValueError("Frozen artifact bundle changed")
+
+
 def container_check(info, plan, network, alias):
     local.check_resources(info, plan["imageId"], {"cpuQuota": 1 if alias == "manager" else 2,
                                                "memoryBytes": 2048 * 1048576}, network)
@@ -186,7 +215,7 @@ def container_check(info, plan, network, alias):
         raise ValueError("Unexpected credential environment")
     mounts = {mount["Destination"]: mount for mount in info["Mounts"]}
     if (set(mounts) != {"/work", "/evidence"} or mounts["/work"]["RW"]
-            or not mounts["/evidence"]["RW"] or mounts["/work"]["Source"] != str(local.MODULE / "target")
+            or not mounts["/evidence"]["RW"] or mounts["/work"]["Source"] != str(runtime_directory(plan))
             or mounts["/evidence"]["Source"] != str(ROOT / ".integration-runs" / plan["runId"])
             or host.get("Tmpfs") != {"/tmp": "rw,exec,size=512m"}):
         raise ValueError("Unexpected mount")
@@ -198,6 +227,8 @@ def launch(plan, digest, directory, key, *, coordinator_class="CapacityLive", of
     egress = run_id + "-egress"
     names, attached = [], []
     primary = None
+    stage = "create"
+    workload_deadline = time.monotonic() + LIMITS["workloadSeconds"]
     try:
         if coordinator_class != "CapacityLive" and not offline_probe:
             raise ValueError("Test coordinator requires internal-only probe mode")
@@ -219,6 +250,8 @@ def launch(plan, digest, directory, key, *, coordinator_class="CapacityLive", of
                     "-Dcapacity.process=" + alias, "-Dcapacity.evidence=/evidence",
                     "-Dcapacity.live.plan=/evidence/plan.json", "-Dcapacity.live.execute=" + run_id,
                     "-Dcapacity.live.digest=" + digest, "-cp", "/work/test-classes:/work/classes:/work/capacity/lib/*"]
+            if "artifactRuntime" in plan:
+                java[-1] = "/work/runner.jar:/work/lib/*"
             entry = [PACKAGE + coordinator_class] if alias == "manager" else [PACKAGE + "CapacityProcess", "1", "2048", "1024", "2"]
             if core:
                 if offline_probe and coordinator_class != "CapacityCoreProbe":
@@ -227,7 +260,8 @@ def launch(plan, digest, directory, key, *, coordinator_class="CapacityLive", of
             with shared.defer_termination():
                 local.create_isolated_container(name, run_id, alias, plan["imageId"], network, directory,
                                                 1 if alias == "manager" else 2, 2048, java, entry,
-                                                extra=("--interactive", "--log-driver", "none", "--ulimit", "core=0"))
+                                                extra=("--interactive", "--log-driver", "none", "--ulimit", "core=0"),
+                                                work_directory=runtime_directory(plan))
             if alias != "manager":
                 local.docker("network", "connect", "--gw-priority", "1", egress, name)
             info = local.inspect_owned(name, run_id)
@@ -240,6 +274,7 @@ def launch(plan, digest, directory, key, *, coordinator_class="CapacityLive", of
             evidence.write_json(directory / alias / "container.json", {"id": info["Id"], "name": name,
                                                                        "imageId": info["Image"]})
         # Manager waits for registration; credential receipt precedes each worker's TaskManager.
+        stage = "start"
         if not core:
             local.docker("start", names[0])
         for name in (names if core else names[1:]):
@@ -264,9 +299,14 @@ def launch(plan, digest, directory, key, *, coordinator_class="CapacityLive", of
             finally:
                 local.docker("unpause", worker["Id"])
                 evidence.write_json(directory / "fault-end.json", {"at": shared.utc()})
-        local.docker("wait", names[0], timeout=LIMITS["workloadSeconds"])
         for name in names:
-            local.docker("wait", name, timeout=40)
+            await_started(name, run_id, min(workload_deadline, time.monotonic() + 30))
+        stage = "workload"
+        for name in names:
+            remaining = workload_deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Workload deadline exceeded")
+            local.docker("wait", name, timeout=remaining)
             info = local.inspect_owned(name, run_id)
             if info["State"]["ExitCode"] != 0 or info["State"].get("OOMKilled"):
                 raise RuntimeError("Live worker/job failed")
@@ -296,7 +336,8 @@ def launch(plan, digest, directory, key, *, coordinator_class="CapacityLive", of
                 except BaseException as error:
                     failures.append(type(error).__name__)
             evidence.write_json(directory / "cleanup.json", {"localComplete": not failures, "failures": failures,
-                                                            "primaryFailureType": type(primary).__name__ if primary else None})
+                                                            "primaryFailureType": type(primary).__name__ if primary else None,
+                                                            "primaryFailureStage": stage if primary else None})
             if failures and primary is None:
                 raise RuntimeError("Local cleanup incomplete")
 
@@ -431,6 +472,13 @@ def verify_run(directory):
         identities.add(process["processIdentity"])
         container_ids.add(container["id"])
         metrics = evidence.read_json(folder / "terminal-metrics.json")["flinkMetrics"]
+        if "artifactRuntime" in plan:
+            origins = evidence.read_json(folder / "class-origins.json")
+            if (not origins["connector"].startswith("file:/work/lib/snowflake-streaming-flink-")
+                    or not origins["connector"].endswith(".jar")
+                    or origins["sdk"] != "file:/work/lib/snowpipe-streaming-1.8.1.jar"
+                    or origins["runner"] != "file:/work/runner.jar"):
+                raise ValueError("Demo did not load frozen runtime JARs")
         worker_counters = {}
         for suffix in ("numRecordsSendErrors", "numIngestLifecycleFailures", "numIngestCleanupErrors", "numIngestStatusReadErrors"):
             values = [value for name, value in metrics.items() if name.endswith("." + suffix)]
@@ -505,10 +553,16 @@ def verify_run(directory):
     verdict["continuation"] = {"safe": not stop_reasons, "stopReasons": stop_reasons,
                                "scope": "CORRECTNESS_LIFECYCLE_AND_BOUNDS_NOT_THROUGHPUT_ACCEPTANCE"}
     if plan.get("executor") == "flink":
-        verdict["writer"] = verify_writer(directory / "worker-0/writer.json", plan, total_submitted)
-        if (verdict["writer"]["startNanos"] != start_nanos
-                or sum(item["kind"] == "periodic" for item in verdict["writer"]["drains"]) != len(checkpoint_times)):
-            raise ValueError("Flink writer clock/checkpoint drain mismatch")
+        writers = []
+        for worker, resource in enumerate(resource_reports):
+            observed = verify_writer(directory / f"worker-{worker}/writer.json", plan, resource["submittedEvents"], worker)
+            if (observed["startNanos"] != start_nanos
+                    or sum(item["kind"] == "periodic" for item in observed["drains"]) != len(checkpoint_times)):
+                raise ValueError("Flink writer clock/checkpoint drain mismatch")
+            writers.append(observed)
+        verdict["writer"] = {"workers": writers, "measuredReturnedRowsPerSecond": sum(item["measuredReturnedRowsPerSecond"] for item in writers),
+                             "measuredReturnedEvents": sum(item["measuredReturnedEvents"] for item in writers),
+                             "scope": "PRODUCTION_WRITER_CALL_RETURN_NOT_ACK_OR_VISIBILITY"}
     return verdict
 
 
@@ -532,7 +586,7 @@ def source_backlog(series, work, schedule=None):
     return samples
 
 
-def verify_writer(path, plan, submitted):
+def verify_writer(path, plan, submitted, worker=None):
     report = evidence.read_json(path)
     work = plan["workload"]
     buckets = report["returnedPerSecond"]
@@ -544,9 +598,14 @@ def verify_writer(path, plan, submitted):
             or sum(buckets) + post != submitted or report["returnedEvents"] != submitted):
         raise ValueError("Writer count/bucket mismatch")
     cumulative = previous = 0
+    warmup_count = work["warmup"] * work["rate"]
+    if worker is not None and work["workers"] > 1:
+        if work["skew"] != "uniform" or work["partitions"] % work["workers"]:
+            raise ValueError("Demo writer cohort requires uniform even routing")
+        warmup_count = (warmup_count + work["workers"] - 1 - worker) // work["workers"]
     for count, measured in zip(buckets, cohort):
         cumulative += count
-        current = max(0, cumulative - work["warmup"] * work["rate"])
+        current = max(0, cumulative - warmup_count)
         if measured != current - previous:
             raise ValueError("Writer cohort mismatch")
         previous = current
@@ -644,9 +703,9 @@ def execute_child(args):
     directory = ROOT / ".integration-runs" / plan["runId"]
     directory.mkdir(mode=0o700, parents=True)
     evidence.write_json(directory / "plan.json", plan)
-    compiled = list((local.MODULE / "target/classes").rglob("*")) + list((local.MODULE / "target/test-classes").rglob("*"))
-    compiled += list((local.MODULE / "target/capacity/lib").glob("*.jar"))
-    evidence.write_json(directory / "compiled.json", {str(path.relative_to(local.MODULE / "target")): evidence.file_digest(path)
+    runtime = runtime_directory(plan)
+    compiled = list(runtime.rglob("*")) if "artifactRuntime" in plan else list((runtime / "classes").rglob("*")) + list((runtime / "test-classes").rglob("*")) + list((runtime / "capacity/lib").glob("*.jar"))
+    evidence.write_json(directory / "compiled.json", {str(path.relative_to(runtime)): evidence.file_digest(path)
                                                      for path in sorted(compiled) if path.is_file()})
     status = {"state": "INCOMPLETE", "deliveryQualification": "INCONCLUSIVE"}
     shared.write_json(directory / "status.json", status)
@@ -706,7 +765,10 @@ def run(args):
         raise ValueError("Insufficient Docker memory headroom; do not expand infrastructure automatically")
     if shutil.disk_usage(ROOT).free < 6 * 1024**3:
         raise ValueError("At least 6 GiB free artifact space is required before a trial")
-    build()
+    if "artifactRuntime" in plan:
+        verify_artifacts(plan)
+    else:
+        build()
     if sources() != plan["sourceDigests"]:
         raise ValueError("Source changed during preparation")
     # Supervise all native connector calls; only this subprocess receives host connection settings.

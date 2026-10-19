@@ -11,6 +11,18 @@ from test_capacity_live import CONFIG
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_two_worker_cohorts_exclude_each_workers_warmup(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "writer.json"
+            work = live.DEFAULT_WORK | dict(rate=100, warmup=1, duration=1, workers=2, partitions=4)
+            drains = [dict(kind="terminal", enteredElapsedNanos=2000000000,
+                           completedElapsedNanos=2000000001, durationNanos=1, success=True, returnedThroughDrain=100)]
+            evidence.write_json(path, dict(scope="PRODUCTION_WRITER_CALL_RETURN_NOT_ACK_OR_VISIBILITY",
+                returnedPerSecond=[50, 50], measurementCohortPerSecond=[0, 50], postWindowReturnedEvents=0,
+                returnedEvents=100, measuredReturnedEvents=50, measuredReturnedRowsPerSecond=50, drains=drains))
+            for worker in range(2):
+                self.assertEqual(live.verify_writer(path, {"workload":work}, 100, worker)["measuredReturnedEvents"],50)
+
     def test_campaign_selects_only_demonstrated_rates_and_stops_on_unsafe(self):
         for unsafe in (False, True):
             with tempfile.TemporaryDirectory() as temporary, patch.object(live, "revision", return_value="revision"), \

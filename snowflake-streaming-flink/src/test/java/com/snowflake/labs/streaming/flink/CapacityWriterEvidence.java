@@ -12,6 +12,7 @@ import org.apache.flink.api.connector.sink2.WriterInitContext;
 /** Test-only call-boundary observations; never attaches callbacks to SDK futures. */
 final class CapacityWriterEvidence {
   static volatile CapacityWriterEvidence active;
+  private static volatile long remoteSourceStart;
   private final CapacityConfig config;
   private final LongSupplier start;
   private final long[] returned;
@@ -69,6 +70,21 @@ final class CapacityWriterEvidence {
     return new ObservedSink(delegate, config);
   }
 
+  private static long sourceStart() {
+    if (CapacitySource.startNanos != 0) { return CapacitySource.startNanos; }
+    if (remoteSourceStart != 0) { return remoteSourceStart; }
+    if (CapacityProcess.enabled()) {
+      try {
+        var source = CapacityProcess.availableSource(CapacityProcess.directory().resolve("source.json"));
+        if (source != null && source.path("startNanos").asLong() != 0) {
+          remoteSourceStart = source.path("startNanos").asLong();
+          return remoteSourceStart;
+        }
+      } catch (java.io.IOException error) { throw new IllegalStateException("Source clock unavailable", error); }
+    }
+    throw new IllegalStateException("Source clock unavailable");
+  }
+
   private static final class ObservedSink implements Sink<Long> {
     private final SnowflakeSink<Long> delegate;
     private final CapacityConfig config;
@@ -81,7 +97,7 @@ final class CapacityWriterEvidence {
     @Override
     public SinkWriter<Long> createWriter(WriterInitContext context) throws java.io.IOException {
       SinkWriter<Long> writer = delegate.createWriter(context);
-      CapacityWriterEvidence observation = new CapacityWriterEvidence(config, () -> CapacitySource.startNanos);
+      CapacityWriterEvidence observation = new CapacityWriterEvidence(config, CapacityWriterEvidence::sourceStart);
       active = observation;
       return new SinkWriter<Long>() {
         @Override

@@ -8,8 +8,8 @@ with the high-performance architecture.
 |---|---|---|
 | [`snowflake-streaming-flink`](snowflake-streaming-flink) | Apache Flink 2.1 | Preview |
 
-> **0.4.0 source preview.** For source review and experimentation, not a supported product
-> release or live-service qualification. APIs and configuration may change before 1.0.
+> **0.4.1-demo.1 preview candidate.** For bounded demos and experimentation, not a supported product
+> release or general live-service qualification. APIs and configuration may change before 1.0.
 > This is a community project, not an official Snowflake product, and is not covered by
 > Snowflake Support.
 
@@ -46,11 +46,12 @@ with the high-performance architecture.
 
 ### Installation
 
-Build the `v0.4.0` source tag once published; until then, use the exact commit identified in the
-review. Maven Central publication and prebuilt binary distribution are not provided. Do not use
-the `v0.3.0` tag for these instructions.
+For the versioned private demo bundle and exact runtime configuration, see
+[Demo reproduction](scripts/demo-README.md). The prerelease supplies the thin connector JAR with
+its required runtime dependencies; do not use the thin JAR alone. Maven Central publication is not
+provided. Do not use the `v0.3.0` tag for these instructions.
 
-From the root of the 0.4.0 source checkout, use JDK 21 and Maven 3.9 or later to verify and install
+From the root of the demo source checkout, use JDK 21 and Maven 3.9 or later to verify and install
 into your local Maven repository, with real-account tests explicitly disabled:
 
 ```bash
@@ -63,7 +64,7 @@ Then add the dependency to your job:
 <dependency>
   <groupId>com.snowflake.labs</groupId>
   <artifactId>snowflake-streaming-flink</artifactId>
-  <version>0.4.0</version>
+  <version>0.4.1-demo.1</version>
 </dependency>
 ```
 

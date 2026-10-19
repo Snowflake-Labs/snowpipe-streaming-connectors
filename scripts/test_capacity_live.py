@@ -15,6 +15,18 @@ CONFIG = dict(account="org-account", host="org-account.snowflakecomputing.com", 
 
 
 class LiveTests(unittest.TestCase):
+    def test_wait_requires_actual_start_not_created_state(self):
+        with patch.object(live.local, "inspect_owned", side_effect=[
+                {"State": {"StartedAt": "0001-01-01T00:00:00Z"}},
+                {"State": {"StartedAt": "2026-10-19T00:00:00Z"}}]), \
+                patch.object(live.time, "sleep") as sleep, patch.object(live.time, "monotonic", return_value=1):
+            live.await_started("name", "run", 2)
+            sleep.assert_called_once()
+        with patch.object(live.local, "inspect_owned", return_value={"State": {"StartedAt": "0001-01-01T00:00:00Z"}}), \
+                patch.object(live.time, "monotonic", return_value=2):
+            with self.assertRaises(TimeoutError):
+                live.await_started("name", "run", 2)
+
     def plan(self):
         with patch.object(live, "revision", return_value="commit"), patch.object(live, "sources", return_value={}):
             return live.make_plan(CONFIG, live.DEFAULT_WORK, "sha256:" + "a" * 64)

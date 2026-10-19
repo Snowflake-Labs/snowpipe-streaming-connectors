@@ -221,7 +221,7 @@ public final class CapacityProcess {
       CapacityLive.receive(System.in, CapacityLive.plan().path("runId").asText(),
           System.getProperty("capacity.live.digest"));
     }
-    FakeIngestClientFactory.reset();
+    if (!CapacityLive.enabled()) { FakeIngestClientFactory.reset(); }
     CapacitySource.reset();
     CapacityMetrics.reset();
     CapacityWriterEvidence.active = null;
@@ -259,6 +259,10 @@ public final class CapacityProcess {
           "pid", ProcessHandle.current().pid(),
           "clockScope", "SYSTEM_NANOTIME_SAME_LINUX_KERNEL_ONLY", "bootId",
           Files.readString(Path.of("/proc/sys/kernel/random/boot_id")).trim()));
+      CapacityWorkload.write(output.resolve("class-origins.json"), Map.of(
+          "connector", SnowflakeSinkWriter.class.getProtectionDomain().getCodeSource().getLocation().toString(),
+          "sdk", com.snowflake.ingest.streaming.SnowflakeStreamingIngestClient.class.getProtectionDomain().getCodeSource().getLocation().toString(),
+          "runner", CapacityProcess.class.getProtectionDomain().getCodeSource().getLocation().toString()));
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(CapacityLive.enabled() ? 720 : 360);
       long nextResource = 0;
       int resourceSamples = 0;
@@ -292,11 +296,11 @@ public final class CapacityProcess {
       }
       List<Map<String, Object>> rows = new ArrayList<>();
       List<Map<String, Object>> rejected = new ArrayList<>();
+      if (!CapacityLive.enabled()) {
       CapacityAckProbe.finish(output);
       FakeSnowflake.channels().values().forEach(channel -> {
         rows.addAll(channel.committedRows()); rejected.addAll(channel.rejectedRows());
       });
-      if (!CapacityLive.enabled()) {
       CapacityWorkload.writeRows(output, "rows", rows);
       CapacityWorkload.writeRows(output, "rejected", rejected);
       Map<String, Object> tokens = new LinkedHashMap<>();

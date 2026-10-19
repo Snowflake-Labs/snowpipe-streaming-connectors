@@ -7,7 +7,7 @@
   <parent>
     <groupId>com.snowflake.labs</groupId>
     <artifactId>snowflake-streaming-connectors-parent</artifactId>
-    <version>0.4.0</version>
+    <version>0.4.1-demo.1</version>
   </parent>
 
   <artifactId>snowflake-streaming-flink</artifactId>
