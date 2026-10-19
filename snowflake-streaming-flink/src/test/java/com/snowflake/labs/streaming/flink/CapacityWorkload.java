@@ -222,10 +222,10 @@ public final class CapacityWorkload {
       List<Map<String, Object>> rows = new ArrayList<>();
       List<Map<String, Object>> rejected = new ArrayList<>();
       if (!live) {
-        FakeSnowflake.channels().values().forEach(channel -> {
+        for (var channel : FakeSnowflake.channels().values()) {
           rows.addAll(channel.committedRows());
           rejected.addAll(channel.rejectedRows());
-        });
+        }
       }
       List<Map<String, Object>> measuredSamples = CapacityMetrics.samples();
       if (CapacityProcess.coordinator()) {
@@ -249,7 +249,9 @@ public final class CapacityWorkload {
       boolean shapeMatches = rows.stream().allMatch(row -> config.shapeMatches(row, runId));
       report.put("rowShapeMatches", shapeMatches);
       Map<String, Object> tokens = new LinkedHashMap<>();
-      FakeSnowflake.channels().forEach((name, channel) -> tokens.put(name, channel.committedToken()));
+      for (var entry : FakeSnowflake.channels().entrySet()) {
+        tokens.put(entry.getKey(), entry.getValue().committedToken());
+      }
       report.put("fakeCommittedTokensAtDrain", CapacityProcess.coordinator() ? null : tokens);
       report.put("snapshotReconciliation", shapeMatches && (reconciliation.verdict == DeliveryVerifier.Verdict.PASS
           || reconciliation.verdict == DeliveryVerifier.Verdict.OBSERVED_ONLY) ? "MATCH" : "FAIL");

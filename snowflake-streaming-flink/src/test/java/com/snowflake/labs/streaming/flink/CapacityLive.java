@@ -107,6 +107,12 @@ public final class CapacityLive {
       System.exit(0);
     } catch (Throwable error) {
       try {
+        if (Boolean.getBoolean("capacity.offline")) {
+          java.io.StringWriter details = new java.io.StringWriter();
+          error.printStackTrace(new java.io.PrintWriter(details));
+          CapacityWorkload.write(CapacityProcess.directory().resolve("offline-failure.json"),
+              java.util.Map.of("failure", details.toString().substring(0, Math.min(64000, details.toString().length()))));
+        }
         java.util.List<String> types = new java.util.ArrayList<>();
         Throwable cause = error;
         while (cause != null && types.size() < 8) { types.add(cause.getClass().getName()); cause = cause.getCause(); }

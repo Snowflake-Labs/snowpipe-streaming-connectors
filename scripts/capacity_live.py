@@ -252,6 +252,8 @@ def launch(plan, digest, directory, key, *, coordinator_class="CapacityLive", of
                     "-Dcapacity.live.digest=" + digest, "-cp", "/work/test-classes:/work/classes:/work/capacity/lib/*"]
             if "artifactRuntime" in plan:
                 java[-1] = "/work/runner.jar:/work/lib/*"
+            if offline_probe:
+                java.insert(1, "-Dcapacity.offline=true")
             entry = [PACKAGE + coordinator_class] if alias == "manager" else [PACKAGE + "CapacityProcess", "1", "2048", "1024", "2"]
             if core:
                 if offline_probe and coordinator_class != "CapacityCoreProbe":

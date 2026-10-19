@@ -28,7 +28,7 @@ production connector JAR. The worker records code-source locations to prove whic
 
 Use a clean checkout of tag `v0.4.1-demo.1` from the same private repository, Python 3.12 with
 `scripts/requirements-it.txt`, trusted local Docker, and the pinned JDK image below. Extract the
-release runtime archive so its contents are at `.integration-runs/demo-0.4.1-demo.1-release/` in that checkout.
+release runtime archive so its contents are at `.integration-runs/demo-0.4.1-demo.1-candidate2/` in that checkout.
 Verify the archive against the release checksum, then verify its `SHA256SUMS`. Do not rebuild or replace
 JARs for the rehearsal. Maven is not invoked by the live runner when a frozen runtime is pinned.
 
