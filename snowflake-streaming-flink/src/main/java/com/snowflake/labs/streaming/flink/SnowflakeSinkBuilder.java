@@ -54,7 +54,7 @@ public final class SnowflakeSinkBuilder<IN> {
   private SourcePositionExtractor<IN> sourcePositionExtractor;
   private Duration snowflakeAckTimeout = ElasticWriter.DEFAULT_ACK_TIMEOUT;
   private Duration snowflakeCommitTimeout = Duration.ofMinutes(2);
-  private boolean recordMetadata;
+  private boolean includeConnectorPushTime;
   private final Map<String, String> parameterOverrides = new LinkedHashMap<>();
   private final Map<String, String> clientProperties = new LinkedHashMap<>();
   private SnowflakeRowSerializationSchema<IN> serializationSchema;
@@ -186,15 +186,16 @@ public final class SnowflakeSinkBuilder<IN> {
   }
 
   /**
-   * Adds {@code RECORD_METADATA} to every row, as the Snowflake Kafka connector does, with one field:
-   * {@code SnowflakeConnectorPushTime}, the epoch milliseconds (UTC) at which the sink appended the row to
-   * the SDK. Off by default. The target table needs a VARIANT or OBJECT column {@code RECORD_METADATA}.
+   * Includes {@code RECORD_METADATA.SnowflakeConnectorPushTime} in every row, using the Snowflake
+   * Kafka connector's field name. The value is epoch milliseconds (UTC), sampled after serialization
+   * and before the append path. Off by default; this enables only connector push time, not other
+   * metadata fields. The target table needs a VARIANT or OBJECT column {@code RECORD_METADATA}.
    *
    * <p>If the serializer's row already has a {@code RECORD_METADATA} map, the field is added to a copy of it.
    * Any other value fails the record. The serializer's map is never modified.
    */
-  public SnowflakeSinkBuilder<IN> recordMetadata() {
-    this.recordMetadata = true;
+  public SnowflakeSinkBuilder<IN> includeConnectorPushTime() {
+    this.includeConnectorPushTime = true;
     return this;
   }
 
@@ -261,7 +262,7 @@ public final class SnowflakeSinkBuilder<IN> {
         ? deliveryGuarantee : DeliveryGuarantee.EXACTLY_ONCE;
     return new SnowflakeSink<>(spec, serializationSchema, guarantee, snowflakeAckTimeout,
         snowflakeCommitTimeout, appId,
-        statefulChannels || sourcePositionExtractor != null, sourcePositionExtractor, recordMetadata);
+        statefulChannels || sourcePositionExtractor != null, sourcePositionExtractor, includeConnectorPushTime);
   }
 
   private static void validateTimeout(Duration timeout, String name) {

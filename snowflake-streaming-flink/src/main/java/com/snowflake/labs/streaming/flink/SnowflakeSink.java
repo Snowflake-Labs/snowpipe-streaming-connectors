@@ -36,7 +36,7 @@ public final class SnowflakeSink<IN> implements Sink<IN> {
   private final String appId;
   private final boolean statefulChannels;
   private final SourcePositionExtractor<IN> sourcePositionExtractor;
-  private final boolean recordMetadata;
+  private final boolean includeConnectorPushTime;
 
   SnowflakeSink(
       ClientSpec clientSpec,
@@ -47,7 +47,7 @@ public final class SnowflakeSink<IN> implements Sink<IN> {
       String appId,
       boolean statefulChannels,
       SourcePositionExtractor<IN> sourcePositionExtractor,
-      boolean recordMetadata) {
+      boolean includeConnectorPushTime) {
     this.clientSpec = clientSpec;
     this.serializationSchema = serializationSchema;
     this.deliveryGuarantee = deliveryGuarantee;
@@ -56,7 +56,7 @@ public final class SnowflakeSink<IN> implements Sink<IN> {
     this.appId = appId;
     this.statefulChannels = statefulChannels;
     this.sourcePositionExtractor = sourcePositionExtractor;
-    this.recordMetadata = recordMetadata;
+    this.includeConnectorPushTime = includeConnectorPushTime;
   }
 
   public static <IN> SnowflakeSinkBuilder<IN> builder() {
@@ -76,7 +76,7 @@ public final class SnowflakeSink<IN> implements Sink<IN> {
         appId,
         statefulChannels,
         sourcePositionExtractor,
-        recordMetadata);
+        includeConnectorPushTime);
   }
 
   ClientSpec getClientSpec() {
@@ -107,7 +107,7 @@ public final class SnowflakeSink<IN> implements Sink<IN> {
     return appId;
   }
 
-  boolean addsRecordMetadata() {
-    return recordMetadata;
+  boolean includesConnectorPushTime() {
+    return includeConnectorPushTime;
   }
 }

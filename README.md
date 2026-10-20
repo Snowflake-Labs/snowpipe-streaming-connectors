@@ -73,7 +73,7 @@ Snowpipe Streaming SDK it brings in, into your job jar.
 
 ### Changes in 0.4.2-demo.1
 
-Compared with `v0.4.1-demo.1`, adds the opt-in `recordMetadata()` builder method. See
+Compared with `v0.4.1-demo.1`, adds the opt-in `includeConnectorPushTime()` builder method. See
 [Record metadata](#record-metadata). Without it, rows are unchanged. This version is built from
 source only; the `v0.4.1-demo.1` prerelease bundle does not include it.
 
@@ -196,7 +196,7 @@ public class EventSerializer implements SnowflakeRowSerializationSchema<Event> {
 | `serializationSchema` | yes | Converts each element into a row. |
 | `deliveryGuarantee` | no | `AT_LEAST_ONCE` (default) or `NONE`; `EXACTLY_ONCE` requires an extractor. |
 | `statefulChannels()` | no | Opts into one ordered named channel per subtask. Redundant with `exactlyOnce`. |
-| `recordMetadata()` | no | Adds `RECORD_METADATA.SnowflakeConnectorPushTime` to every row. Off by default. See [Record metadata](#record-metadata). |
+| `includeConnectorPushTime()` | no | Adds `RECORD_METADATA.SnowflakeConnectorPushTime` to every row. Off by default. See [Record metadata](#record-metadata). |
 | `exactlyOnce(extractor)` | no | Enables source-aligned exactly-once and implies stateful channels. Cannot combine with `NONE`. |
 | `customizeClient(callback)` | without `privateKey` | Runs a serializable lambda on the SDK builder before building each client. See [Authentication](#authentication). |
 | `snowflakeAckTimeout` | no | Elastic modes only: fixed time from each append submission to its durable acknowledgement, including during idle input and with `NONE` (default 10 minutes). Other acknowledgements do not reset it. |
@@ -218,12 +218,13 @@ public class EventSerializer implements SnowflakeRowSerializationSchema<Event> {
 
 #### Record metadata
 
-`recordMetadata()` adds a `RECORD_METADATA` object to every row, with the same field name the
-Snowflake Kafka connector uses:
+`includeConnectorPushTime()` adds connector push time to `RECORD_METADATA` on every row, using the
+same field name as the Snowflake Kafka connector. It is off by default and enables only this field,
+not other record metadata:
 
 | Field | Type | Value |
 |---|---|---|
-| `SnowflakeConnectorPushTime` | number (`long`) | Milliseconds since the epoch, UTC, when the sink passed the row to the SDK. |
+| `SnowflakeConnectorPushTime` | number (`long`) | Milliseconds since the epoch, UTC, sampled after serialization and before the append path. |
 
 - **Target column.** The table needs a `VARIANT` or `OBJECT` column named `RECORD_METADATA`, for
   example `ALTER TABLE events ADD COLUMN RECORD_METADATA VARIANT`. Add the column before you
@@ -232,8 +233,9 @@ Snowflake Kafka connector uses:
   is added to a copy of that map. Any other value, including `null`, fails the record and counts
   one `numRecordsSendErrors`. The sink never modifies the serializer's maps.
 - **Cost.** The field adds a small value to every row, which counts toward ingested bytes.
-- **Latency.** The value is set on the task manager's clock, so it splits end-to-end latency into
-  time before the sink and time inside Snowflake. Comparing it with Snowflake's commit time
+- **Latency.** The value uses the task manager's clock, before acknowledgement or query visibility.
+  Elapsed time from it includes any subsequent connector wait and SDK/service processing, not just
+  time inside Snowflake. Comparing it with Snowflake's commit time
   includes any clock offset between the task manager and Snowflake. With row timestamps enabled
   on the table:
 

@@ -273,7 +273,7 @@ class SnowflakeSinkWriterTest {
 
   @ParameterizedTest
   @EnumSource(Mode.class)
-  void recordMetadataIsOffByDefault(Mode mode) throws Exception {
+  void connectorPushTimeIsOffByDefault(Mode mode) throws Exception {
     try (SinkWriter<Long> writer = mode.builder().build("failure").createWriter(context())) {
       writer.write(1L, null);
       writer.flush(true);
@@ -283,9 +283,9 @@ class SnowflakeSinkWriterTest {
 
   @ParameterizedTest
   @EnumSource(Mode.class)
-  void recordMetadataStampsPushTimeOnAnImmutableRowInEveryMode(Mode mode) throws Exception {
+  void connectorPushTimeStampsAnImmutableRowInEveryMode(Mode mode) throws Exception {
     long before = System.currentTimeMillis();
-    try (SinkWriter<Long> writer = mode.builder().recordMetadata().build("failure").createWriter(context())) {
+    try (SinkWriter<Long> writer = mode.builder().includeConnectorPushTime().build("failure").createWriter(context())) {
       writer.write(1L, null);
       long after = System.currentTimeMillis();
       writer.flush(true);
@@ -301,12 +301,12 @@ class SnowflakeSinkWriterTest {
 
   @ParameterizedTest
   @EnumSource(Mode.class)
-  void recordMetadataMergesIntoACopyOfTheSerializersMap(Mode mode) throws Exception {
+  void connectorPushTimeMergesIntoACopyOfTheSerializersMetadata(Mode mode) throws Exception {
     Map<String, Object> serializerMetadata = Collections.singletonMap("topic", "events");
     Map<String, Object> serialized = new HashMap<>();
     serialized.put("ID", 1L);
     serialized.put("RECORD_METADATA", serializerMetadata);
-    try (SinkWriter<Long> writer = mode.builder().recordMetadata().serializationSchema((value, ctx) -> serialized)
+    try (SinkWriter<Long> writer = mode.builder().includeConnectorPushTime().serializationSchema((value, ctx) -> serialized)
         .build("failure").createWriter(context())) {
       writer.write(1L, null);
       writer.flush(true);
@@ -320,7 +320,7 @@ class SnowflakeSinkWriterTest {
   @ParameterizedTest
   @EnumSource(Mode.class)
   void nonMapRecordMetadataCountsOneRecordError(Mode mode) throws Exception {
-    try (SinkWriter<Long> writer = mode.builder().recordMetadata()
+    try (SinkWriter<Long> writer = mode.builder().includeConnectorPushTime()
         .serializationSchema((value, ctx) -> Collections.singletonMap("RECORD_METADATA", "not a map"))
         .build("failure").createWriter(context())) {
       assertThatThrownBy(() -> writer.write(1L, null))

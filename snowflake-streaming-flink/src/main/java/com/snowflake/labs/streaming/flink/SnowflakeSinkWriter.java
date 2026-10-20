@@ -46,7 +46,7 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
   private final ElasticWriter elastic;
   private final SourceAlignedWriter sourceAligned;
   private final SourcePositionExtractor<IN> sourcePositionExtractor;
-  private final boolean recordMetadata;
+  private final boolean includeConnectorPushTime;
   private final Counter numRecordsSend;
   private final Counter numRecordsSendErrors;
   private final Counter numIngestLifecycleFailures;
@@ -65,14 +65,14 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
       String appId,
       boolean statefulChannels,
       SourcePositionExtractor<IN> sourcePositionExtractor,
-      boolean recordMetadata)
+      boolean includeConnectorPushTime)
       throws IOException {
     this.serializationSchema = serializationSchema;
     this.deliveryGuarantee = deliveryGuarantee;
     this.snowflakeCommitTimeout = snowflakeCommitTimeout;
     this.processingTimeService = initContext.getProcessingTimeService();
     this.sourcePositionExtractor = sourcePositionExtractor;
-    this.recordMetadata = recordMetadata;
+    this.includeConnectorPushTime = includeConnectorPushTime;
     this.sinkContext = new DefaultSnowflakeSinkContext(initContext, appId, deliveryGuarantee);
     this.numRecordsSend = initContext.metricGroup().getNumRecordsSendCounter();
     this.numRecordsSendErrors = initContext.metricGroup().getNumRecordsSendErrorsCounter();
@@ -144,12 +144,12 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
     if (row == null) {
       return;
     }
-    if (recordMetadata) {
+    if (includeConnectorPushTime) {
       try {
-        row = withRecordMetadata(row, System.currentTimeMillis());
+        row = withConnectorPushTime(row, System.currentTimeMillis());
       } catch (RuntimeException e) {
         metrics.recordFailed();
-        reportFailure("recordMetadata", e, startNanos);
+        reportFailure("includeConnectorPushTime", e, startNanos);
         publishMetrics();
         throw e;
       }
@@ -199,7 +199,7 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
 
   /** Copies the row with RECORD_METADATA.SnowflakeConnectorPushTime, merging an existing metadata map. */
   @SuppressWarnings("unchecked")
-  static Map<String, Object> withRecordMetadata(Map<String, Object> row, long pushTimeMillis) {
+  static Map<String, Object> withConnectorPushTime(Map<String, Object> row, long pushTimeMillis) {
     Map<String, Object> metadata;
     if (row.containsKey(RECORD_METADATA)) {
       Object existing = row.get(RECORD_METADATA);
