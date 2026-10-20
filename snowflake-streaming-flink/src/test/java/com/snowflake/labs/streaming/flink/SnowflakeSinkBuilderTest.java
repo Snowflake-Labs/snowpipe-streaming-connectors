@@ -38,6 +38,8 @@ class SnowflakeSinkBuilderTest {
     assertThat(sink.getAppId()).isEqualTo("job-1");
     assertThat(sink.getClientSpec().getClientId()).isEqualTo("job-1");
     assertThat(sink.usesStatefulChannels()).isFalse();
+    assertThat(sink.includesConnectorPushTime()).isFalse();
+    assertThat(validBuilder().includeConnectorPushTime().build("job").includesConnectorPushTime()).isTrue();
   }
 
   @Test
@@ -60,6 +62,15 @@ class SnowflakeSinkBuilderTest {
     SnowflakeSink<Long> sink = validBuilder().build("job");
     SnowflakeSink<Long> copy =
         InstantiationUtil.clone(sink, SnowflakeSinkBuilderTest.class.getClassLoader());
+    assertThat(copy.getClientSpec()).isEqualTo(sink.getClientSpec());
+    assertThat(copy.includesConnectorPushTime()).isFalse();
+  }
+
+  @Test
+  void connectorPushTimeOptInIsIdempotentAndSurvivesSerialization() throws Exception {
+    SnowflakeSink<Long> sink = validBuilder().includeConnectorPushTime().includeConnectorPushTime().build("job");
+    SnowflakeSink<Long> copy = InstantiationUtil.clone(sink, getClass().getClassLoader());
+    assertThat(copy.includesConnectorPushTime()).isTrue();
     assertThat(copy.getClientSpec()).isEqualTo(sink.getClientSpec());
   }
 

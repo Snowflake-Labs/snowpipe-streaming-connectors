@@ -9,7 +9,7 @@ import zipfile
 import capacity_live as live
 import capacity_evidence as evidence
 
-VERSION = "0.4.1-demo.1"
+VERSION = "0.4.2-demo.1"
 ROOT = live.ROOT
 BUNDLE = ROOT / ".integration-runs" / ("demo-" + VERSION + "-candidate2")
 CLASSES = {"CapacityLive", "CapacityWorkload", "CapacityProcess", "CapacityMetrics", "CapacitySource",

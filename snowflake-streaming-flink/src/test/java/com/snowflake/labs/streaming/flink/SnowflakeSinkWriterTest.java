@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.util.Collections;
 import java.util.Map;
 import java.util.HashMap;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledFuture;
 import java.util.OptionalLong;
@@ -256,6 +257,76 @@ class SnowflakeSinkWriterTest {
       assertThatThrownBy(() -> writer.write(1L, null)).isSameAs(failure);
       assertThat(metrics.getNumRecordsSendCounter().getCount()).isZero();
       assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isEqualTo(1);
+      assertThat(metrics.count("numIngestLifecycleFailures")).isZero();
+      assertThat(FakeSnowflake.totalCommittedRows()).isZero();
+    }
+  }
+
+  private static List<Map<String, Object>> committed(Mode mode) {
+    return FakeSnowflake.channel(mode.elastic() ? "ELASTIC" : mode.channelName()).committedRows();
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> metadata(Map<String, Object> row) {
+    return (Map<String, Object>) row.get("RECORD_METADATA");
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void connectorPushTimeIsOffByDefault(Mode mode) throws Exception {
+    try (SinkWriter<Long> writer = mode.builder().build("failure").createWriter(context())) {
+      writer.write(1L, null);
+      writer.flush(true);
+    }
+    assertThat(committed(mode)).containsExactly(Collections.singletonMap("ID", 1L));
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void connectorPushTimeStampsAnImmutableRowInEveryMode(Mode mode) throws Exception {
+    long before = System.currentTimeMillis();
+    try (SinkWriter<Long> writer = mode.builder().includeConnectorPushTime().build("failure").createWriter(context())) {
+      writer.write(1L, null);
+      long after = System.currentTimeMillis();
+      writer.flush(true);
+      Map<String, Object> row = committed(mode).get(0);
+      assertThat(row).containsEntry("ID", 1L).containsOnlyKeys("ID", "RECORD_METADATA");
+      Map<String, Object> metadata = metadata(row);
+      assertThat(metadata).containsOnlyKeys("SnowflakeConnectorPushTime");
+      assertThat(metadata.get("SnowflakeConnectorPushTime")).isInstanceOf(Long.class);
+      assertThat((Long) metadata.get("SnowflakeConnectorPushTime")).isBetween(before, after);
+      assertThat(metrics.getNumRecordsSendCounter().getCount()).isEqualTo(1);
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void connectorPushTimeMergesIntoACopyOfTheSerializersMetadata(Mode mode) throws Exception {
+    Map<String, Object> serializerMetadata = Collections.singletonMap("topic", "events");
+    Map<String, Object> serialized = new HashMap<>();
+    serialized.put("ID", 1L);
+    serialized.put("RECORD_METADATA", serializerMetadata);
+    try (SinkWriter<Long> writer = mode.builder().includeConnectorPushTime().serializationSchema((value, ctx) -> serialized)
+        .build("failure").createWriter(context())) {
+      writer.write(1L, null);
+      writer.flush(true);
+    }
+    Map<String, Object> metadata = metadata(committed(mode).get(0));
+    assertThat(metadata).containsEntry("topic", "events").containsKey("SnowflakeConnectorPushTime");
+    assertThat(serialized.get("RECORD_METADATA")).isSameAs(serializerMetadata);
+    assertThat(serializerMetadata).containsOnlyKeys("topic");
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void nonMapRecordMetadataCountsOneRecordError(Mode mode) throws Exception {
+    try (SinkWriter<Long> writer = mode.builder().includeConnectorPushTime()
+        .serializationSchema((value, ctx) -> Collections.singletonMap("RECORD_METADATA", "not a map"))
+        .build("failure").createWriter(context())) {
+      assertThatThrownBy(() -> writer.write(1L, null))
+          .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("RECORD_METADATA must be a Map");
+      assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isEqualTo(1);
+      assertThat(metrics.getNumRecordsSendCounter().getCount()).isZero();
       assertThat(metrics.count("numIngestLifecycleFailures")).isZero();
       assertThat(FakeSnowflake.totalCommittedRows()).isZero();
     }

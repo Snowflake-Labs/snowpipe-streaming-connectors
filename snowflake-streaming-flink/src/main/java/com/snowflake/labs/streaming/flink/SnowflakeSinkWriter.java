@@ -12,6 +12,7 @@ import com.snowflake.labs.streaming.flink.context.SnowflakeSinkContext;
 import com.snowflake.labs.streaming.flink.serialization.SnowflakeRowSerializationSchema;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -29,6 +30,8 @@ import org.slf4j.LoggerFactory;
 @Internal
 final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
   private static final Logger LOG = LoggerFactory.getLogger(SnowflakeSinkWriter.class);
+  static final String RECORD_METADATA = "RECORD_METADATA";
+  static final String PUSH_TIME = "SnowflakeConnectorPushTime";
 
   private final String diagnostics;
   private boolean failureReported;
@@ -43,6 +46,7 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
   private final ElasticWriter elastic;
   private final SourceAlignedWriter sourceAligned;
   private final SourcePositionExtractor<IN> sourcePositionExtractor;
+  private final boolean includeConnectorPushTime;
   private final Counter numRecordsSend;
   private final Counter numRecordsSendErrors;
   private final Counter numIngestLifecycleFailures;
@@ -60,13 +64,15 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
       Duration snowflakeCommitTimeout,
       String appId,
       boolean statefulChannels,
-      SourcePositionExtractor<IN> sourcePositionExtractor)
+      SourcePositionExtractor<IN> sourcePositionExtractor,
+      boolean includeConnectorPushTime)
       throws IOException {
     this.serializationSchema = serializationSchema;
     this.deliveryGuarantee = deliveryGuarantee;
     this.snowflakeCommitTimeout = snowflakeCommitTimeout;
     this.processingTimeService = initContext.getProcessingTimeService();
     this.sourcePositionExtractor = sourcePositionExtractor;
+    this.includeConnectorPushTime = includeConnectorPushTime;
     this.sinkContext = new DefaultSnowflakeSinkContext(initContext, appId, deliveryGuarantee);
     this.numRecordsSend = initContext.metricGroup().getNumRecordsSendCounter();
     this.numRecordsSendErrors = initContext.metricGroup().getNumRecordsSendErrorsCounter();
@@ -138,6 +144,16 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
     if (row == null) {
       return;
     }
+    if (includeConnectorPushTime) {
+      try {
+        row = withConnectorPushTime(row, System.currentTimeMillis());
+      } catch (RuntimeException e) {
+        metrics.recordFailed();
+        reportFailure("includeConnectorPushTime", e, startNanos);
+        publishMetrics();
+        throw e;
+      }
+    }
     String operation = "append";
     try {
       if (sourceAligned != null) {
@@ -179,6 +195,26 @@ final class SnowflakeSinkWriter<IN> implements SinkWriter<IN> {
     } finally {
       publishMetrics();
     }
+  }
+
+  /** Copies the row with RECORD_METADATA.SnowflakeConnectorPushTime, merging an existing metadata map. */
+  @SuppressWarnings("unchecked")
+  static Map<String, Object> withConnectorPushTime(Map<String, Object> row, long pushTimeMillis) {
+    Map<String, Object> metadata;
+    if (row.containsKey(RECORD_METADATA)) {
+      Object existing = row.get(RECORD_METADATA);
+      if (!(existing instanceof Map)) {
+        throw new IllegalArgumentException(RECORD_METADATA + " must be a Map to add " + PUSH_TIME + ", got "
+            + (existing == null ? "null" : existing.getClass().getName()));
+      }
+      metadata = new HashMap<>((Map<String, Object>) existing);
+    } else {
+      metadata = new HashMap<>(2);
+    }
+    metadata.put(PUSH_TIME, pushTimeMillis);
+    Map<String, Object> stamped = new HashMap<>(row);
+    stamped.put(RECORD_METADATA, metadata);
+    return stamped;
   }
 
   /**
