@@ -54,6 +54,7 @@ public final class SnowflakeSinkBuilder<IN> {
   private SourcePositionExtractor<IN> sourcePositionExtractor;
   private Duration snowflakeAckTimeout = ElasticWriter.DEFAULT_ACK_TIMEOUT;
   private Duration snowflakeCommitTimeout = Duration.ofMinutes(2);
+  private boolean recordMetadata;
   private final Map<String, String> parameterOverrides = new LinkedHashMap<>();
   private final Map<String, String> clientProperties = new LinkedHashMap<>();
   private SnowflakeRowSerializationSchema<IN> serializationSchema;
@@ -184,6 +185,19 @@ public final class SnowflakeSinkBuilder<IN> {
     return this;
   }
 
+  /**
+   * Adds {@code RECORD_METADATA} to every row, as the Snowflake Kafka connector does, with one field:
+   * {@code SnowflakeConnectorPushTime}, the epoch milliseconds (UTC) at which the sink appended the row to
+   * the SDK. Off by default. The target table needs a VARIANT or OBJECT column {@code RECORD_METADATA}.
+   *
+   * <p>If the serializer's row already has a {@code RECORD_METADATA} map, the field is added to a copy of it.
+   * Any other value fails the record. The serializer's map is never modified.
+   */
+  public SnowflakeSinkBuilder<IN> recordMetadata() {
+    this.recordMetadata = true;
+    return this;
+  }
+
   /** Passes a property to SDK setProperties; overrides the sink's own property of the same name. */
   public SnowflakeSinkBuilder<IN> clientProperty(String key, String value) {
     this.clientProperties.put(Objects.requireNonNull(key, "key"),
@@ -247,7 +261,7 @@ public final class SnowflakeSinkBuilder<IN> {
         ? deliveryGuarantee : DeliveryGuarantee.EXACTLY_ONCE;
     return new SnowflakeSink<>(spec, serializationSchema, guarantee, snowflakeAckTimeout,
         snowflakeCommitTimeout, appId,
-        statefulChannels || sourcePositionExtractor != null, sourcePositionExtractor);
+        statefulChannels || sourcePositionExtractor != null, sourcePositionExtractor, recordMetadata);
   }
 
   private static void validateTimeout(Duration timeout, String name) {

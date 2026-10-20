@@ -8,7 +8,7 @@ with the high-performance architecture.
 |---|---|---|
 | [`snowflake-streaming-flink`](snowflake-streaming-flink) | Apache Flink 2.1 | Preview |
 
-> **0.4.1-demo.1 preview candidate.** For bounded demos and experimentation, not a supported product
+> **0.4.2-demo.1 preview candidate.** For bounded demos and experimentation, not a supported product
 > release or general live-service qualification. APIs and configuration may change before 1.0.
 > This is a community project, not an official Snowflake product, and is not covered by
 > Snowflake Support.
@@ -64,12 +64,18 @@ Then add the dependency to your job:
 <dependency>
   <groupId>com.snowflake.labs</groupId>
   <artifactId>snowflake-streaming-flink</artifactId>
-  <version>0.4.1-demo.1</version>
+  <version>0.4.2-demo.1</version>
 </dependency>
 ```
 
 Flink itself (`flink-streaming-java`) is a `provided` dependency. Package the connector, and the
 Snowpipe Streaming SDK it brings in, into your job jar.
+
+### Changes in 0.4.2-demo.1
+
+Compared with `v0.4.1-demo.1`, adds the opt-in `recordMetadata()` builder method. See
+[Record metadata](#record-metadata). Without it, rows are unchanged. This version is built from
+source only; the `v0.4.1-demo.1` prerelease bundle does not include it.
 
 ### Changes in 0.4.0
 
@@ -190,6 +196,7 @@ public class EventSerializer implements SnowflakeRowSerializationSchema<Event> {
 | `serializationSchema` | yes | Converts each element into a row. |
 | `deliveryGuarantee` | no | `AT_LEAST_ONCE` (default) or `NONE`; `EXACTLY_ONCE` requires an extractor. |
 | `statefulChannels()` | no | Opts into one ordered named channel per subtask. Redundant with `exactlyOnce`. |
+| `recordMetadata()` | no | Adds `RECORD_METADATA.SnowflakeConnectorPushTime` to every row. Off by default. See [Record metadata](#record-metadata). |
 | `exactlyOnce(extractor)` | no | Enables source-aligned exactly-once and implies stateful channels. Cannot combine with `NONE`. |
 | `customizeClient(callback)` | without `privateKey` | Runs a serializable lambda on the SDK builder before building each client. See [Authentication](#authentication). |
 | `snowflakeAckTimeout` | no | Elastic modes only: fixed time from each append submission to its durable acknowledgement, including during idle input and with `NONE` (default 10 minutes). Other acknowledgements do not reset it. |
@@ -208,6 +215,33 @@ public class EventSerializer implements SnowflakeRowSerializationSchema<Event> {
 - **Skipping elements.** Return `null` from `serialize` to skip an element.
 - **One map per element.** The sink may hand the map to the SDK asynchronously, so return a new
   map each time rather than reusing one.
+
+#### Record metadata
+
+`recordMetadata()` adds a `RECORD_METADATA` object to every row, with the same field name the
+Snowflake Kafka connector uses:
+
+| Field | Type | Value |
+|---|---|---|
+| `SnowflakeConnectorPushTime` | number (`long`) | Milliseconds since the epoch, UTC, when the sink passed the row to the SDK. |
+
+- **Target column.** The table needs a `VARIANT` or `OBJECT` column named `RECORD_METADATA`, for
+  example `ALTER TABLE events ADD COLUMN RECORD_METADATA VARIANT`. Add the column before you
+  enable the option. With a named pipe, select `$1:RECORD_METADATA` in the pipe definition.
+- **Existing metadata.** If the serializer's row already has a `RECORD_METADATA` map, the field
+  is added to a copy of that map. Any other value, including `null`, fails the record and counts
+  one `numRecordsSendErrors`. The sink never modifies the serializer's maps.
+- **Cost.** The field adds a small value to every row, which counts toward ingested bytes.
+- **Latency.** The value is set on the task manager's clock, so it splits end-to-end latency into
+  time before the sink and time inside Snowflake. Comparing it with Snowflake's commit time
+  includes any clock offset between the task manager and Snowflake. With row timestamps enabled
+  on the table:
+
+```sql
+SELECT DATE_PART(EPOCH_MILLISECOND, METADATA$ROW_LAST_COMMIT_TIME)
+         - RECORD_METADATA:SnowflakeConnectorPushTime::NUMBER AS snowflake_latency_ms
+FROM events;
+```
 
 ### Delivery guarantees
 

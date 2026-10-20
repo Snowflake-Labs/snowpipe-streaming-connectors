@@ -38,6 +38,8 @@ class SnowflakeSinkBuilderTest {
     assertThat(sink.getAppId()).isEqualTo("job-1");
     assertThat(sink.getClientSpec().getClientId()).isEqualTo("job-1");
     assertThat(sink.usesStatefulChannels()).isFalse();
+    assertThat(sink.addsRecordMetadata()).isFalse();
+    assertThat(validBuilder().recordMetadata().build("job").addsRecordMetadata()).isTrue();
   }
 
   @Test
