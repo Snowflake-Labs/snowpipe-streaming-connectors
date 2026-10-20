@@ -29,7 +29,7 @@ public final class CapacityProcess {
       state.put("startNanos", CapacitySource.startNanos);
       state.put("emitted", CapacitySource.emitted);
       state.put("finished", CapacitySource.finished.isDone());
-      state.put("scheduleMiss", CapacitySource.scheduleMiss);
+      state.put("loadScreen", CapacitySource.loadEvidence());
       state.put("lastCollect", CapacitySource.lastCollectCompletedElapsedNanos);
       state.put("maxLateness", CapacitySource.maxEmissionLatenessNanos);
       state.put("collectNanos", CapacitySource.collectNanos);
@@ -39,6 +39,7 @@ public final class CapacityProcess {
       state.put("snapshots", CapacitySource.CHECKPOINT_TIMES);
       state.put("completed", CapacitySource.CHECKPOINT_COMPLETED_TIMES);
       state.put("samples", CapacityMetrics.samples());
+      if (!CapacitySource.EMISSIONS.isEmpty()) { state.put("emissions", CapacitySource.EMISSIONS); }
       atomic("source.json", state);
       if (List.of("measurement-start", "offering-end").contains(phase)) {
         atomic("request-" + phase + ".json", Map.of("requestedNanos", System.nanoTime(),
@@ -63,7 +64,8 @@ public final class CapacityProcess {
     CapacitySource.startNanos = state.path("startNanos").asLong();
     if (CapacitySource.startNanos != 0) { CapacitySource.started.complete(CapacitySource.startNanos); }
     CapacitySource.emitted = state.path("emitted").asLong();
-    CapacitySource.scheduleMiss = state.path("scheduleMiss").asBoolean();
+    CapacitySource.loadScreen = LiveReconciliationEvidence.JSON.convertValue(state.path("loadScreen"),
+        new org.apache.flink.shaded.jackson2.com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
     CapacitySource.lastCollectCompletedElapsedNanos = state.path("lastCollect").asLong();
     CapacitySource.maxEmissionLatenessNanos = state.path("maxLateness").asLong();
     CapacitySource.collectNanos = state.path("collectNanos").asLong();
@@ -182,8 +184,8 @@ public final class CapacityProcess {
       sample.put("boundarySkewNanos", maximum - minimum);
       sample.put("submitted", counters == writers ? submitted : null);
       sample.put("processCpuNanos", cpuAvailable ? processCpu : null);
-      sample.put("fakeDurableRows", fakeDurable);
-      sample.put("fakeMaterializedRows", fakeMaterialized);
+      sample.put("fakeDurableRows", CapacityLive.enabled() ? null : fakeDurable);
+      sample.put("fakeMaterializedRows", CapacityLive.enabled() ? null : fakeMaterialized);
       sample.put("maximumRequestObservationDelayNanos", maximumObservationDelay);
       sample.put("scope", "ALL_ISOLATED_WORKERS_ASYNC_BOUNDARY_OBSERVATIONS");
       combined.add(sample);
@@ -215,9 +217,14 @@ public final class CapacityProcess {
     Path output = directory().resolve(System.getProperty("capacity.process"));
     String processIdentity = java.util.UUID.randomUUID().toString();
     Files.createDirectories(output);
-    FakeIngestClientFactory.reset();
+    if (CapacityLive.enabled()) {
+      CapacityLive.receive(System.in, CapacityLive.plan().path("runId").asText(),
+          System.getProperty("capacity.live.digest"));
+    }
+    if (!CapacityLive.enabled()) { FakeIngestClientFactory.reset(); }
     CapacitySource.reset();
     CapacityMetrics.reset();
+    CapacityWriterEvidence.active = null;
     Configuration config = new Configuration();
     config.setString("jobmanager.rpc.address", "manager");
     config.setString("jobmanager.rpc.port", "6123");
@@ -242,6 +249,7 @@ public final class CapacityProcess {
     config.setString("taskmanager.memory.jvm-overhead.max", spec.getJvmOverheadSize().getBytes() + "b");
     config.setString("metrics.reporters", "capacity");
     config.setString("metrics.reporter.capacity.factory.class", CapacityMetrics.Factory.class.getName());
+    config.setString("classloader.parent-first-patterns.additional", CapacityLive.class.getName());
     TaskManagerRunner runner = new TaskManagerRunner(config, PluginUtils.createPluginManagerFromRootFolder(config),
         TaskManagerRunner::createTaskExecutorService);
     try {
@@ -251,9 +259,26 @@ public final class CapacityProcess {
           "pid", ProcessHandle.current().pid(),
           "clockScope", "SYSTEM_NANOTIME_SAME_LINUX_KERNEL_ONLY", "bootId",
           Files.readString(Path.of("/proc/sys/kernel/random/boot_id")).trim()));
-      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(360);
+      CapacityWorkload.write(output.resolve("class-origins.json"), Map.of(
+          "connector", SnowflakeSinkWriter.class.getProtectionDomain().getCodeSource().getLocation().toString(),
+          "sdk", com.snowflake.ingest.streaming.SnowflakeStreamingIngestClient.class.getProtectionDomain().getCodeSource().getLocation().toString(),
+          "runner", CapacityProcess.class.getProtectionDomain().getCodeSource().getLocation().toString()));
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(CapacityLive.enabled() ? 720 : 360);
+      long nextResource = 0;
+      int resourceSamples = 0;
       java.util.Set<String> captured = new java.util.HashSet<>();
       while (!Files.exists(directory().resolve("export.json"))) {
+        if (CapacityLive.enabled() && System.nanoTime() >= nextResource) {
+          if (resourceSamples >= 150) { throw new IllegalStateException("Resource sample bound"); }
+          Map<String, Object> resource = CapacityMetrics.capture("resource", System.nanoTime(), 0, 0, false);
+          resource.put("at", java.time.Instant.now().toString());
+          resource.put("processRssBytes", rssBytes());
+          resource.put("containerMemoryBytes", cgroupMemory());
+          resource.put("sourceEmitted", CapacitySource.emitted);
+          resource.put("sourceStartedNanos", CapacitySource.startNanos);
+          CapacityWorkload.write(output.resolve("resource-" + resourceSamples++ + ".json"), resource);
+          nextResource = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        }
         for (String phase : List.of("measurement-start", "offering-end")) {
           Path request = directory().resolve("request-" + phase + ".json");
           if (!captured.contains(phase) && Files.exists(request)) {
@@ -271,6 +296,8 @@ public final class CapacityProcess {
       }
       List<Map<String, Object>> rows = new ArrayList<>();
       List<Map<String, Object>> rejected = new ArrayList<>();
+      if (!CapacityLive.enabled()) {
+      CapacityAckProbe.finish(output);
       FakeSnowflake.channels().values().forEach(channel -> {
         rows.addAll(channel.committedRows()); rejected.addAll(channel.rejectedRows());
       });
@@ -279,10 +306,35 @@ public final class CapacityProcess {
       Map<String, Object> tokens = new LinkedHashMap<>();
       FakeSnowflake.channels().forEach((name, channel) -> tokens.put(name, channel.committedToken()));
       CapacityWorkload.write(output.resolve("committed-tokens.json"), tokens);
+      }
       CapacityWorkload.write(output.resolve("terminal-metrics.json"), CapacityMetrics.capture("worker-terminal", 0, 0, 0));
+      if (CapacityWriterEvidence.active != null) {
+        CapacityWorkload.write(output.resolve("writer.json"), CapacityWriterEvidence.active.report());
+      }
+      if (CapacityHeadroom.returned != 0) {
+        CapacityWorkload.write(output.resolve("headroom.json"), CapacityHeadroom.report());
+      }
       CapacityWorkload.write(output.resolve("export-complete.json"), Map.of("rows", rows.size(),
           "jdk", System.getProperty("java.runtime.version"), "pid", ProcessHandle.current().pid(),
-          "processIdentity", processIdentity, "worker", System.getProperty("capacity.process")));
+          "processIdentity", processIdentity, "worker", System.getProperty("capacity.process"),
+          "resourceSamples", resourceSamples));
     } finally { runner.closeAsync().get(30, TimeUnit.SECONDS); }
+  }
+
+  static Long rssBytes() {
+    try {
+      for (String line : Files.readAllLines(Path.of("/proc/self/status"))) {
+        if (line.startsWith("VmRSS:")) { return Long.parseLong(line.trim().split("\\s+")[1]) * 1024; }
+      }
+    } catch (Exception unavailable) { /* Non-Linux diagnostic: absence is not zero. */ }
+    return null;
+  }
+
+  static Long cgroupMemory() {
+    for (String path : List.of("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes")) {
+      try { return Long.parseLong(Files.readString(Path.of(path)).trim()); }
+      catch (Exception unavailable) { /* Try the other cgroup version. */ }
+    }
+    return null;
   }
 }

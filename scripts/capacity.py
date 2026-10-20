@@ -16,6 +16,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import reconciliation_it as shared
+import capacity_screen as screen
 
 ROOT = shared.ROOT
 MODULE = ROOT / "snowflake-streaming-flink"
@@ -72,9 +73,9 @@ def validate(args):
                                    "scope": "SCHEDULED_TIME_HALF_OPEN_PHASES_NOT_SAMPLED_FLOW"},
             "pacing": {"schedule": ("start + floor(index * 1e9 / rate)" if args.profile == "steady" else
                                    "start + floor(index/rate)*1e9 + floor((index%rate)*1e9/(2*rate))"),
-                       "maximumLatenessNanos": interval,
                        "minimumSpacingNanos": interval // 2,
-                       "onMiss": "STOP_OFFERING_KEEP_FULL_TRUTH"},
+                       "onLateness": "RECORD_CONTINUE_BOUNDED_CATCHUP",
+                       "loadScreenPolicy": screen.POLICY},
             "shape": args.shape, "profile": args.profile, "skew": args.skew,
             "partitionDistribution": ("ROUND_ROBIN_ALL_PARTITIONS" if args.skew == "uniform" else
                                       "EIGHT_OF_TEN_TO_P0_TAIL_ROUND_ROBIN_P1_TO_P_LAST_SINGLE_PARTITION_P0"),
@@ -130,6 +131,8 @@ def stop_container(name, run_id):
     if info is None:
         return
     container_id = info["Id"]
+    if info["State"].get("Paused"):
+        docker("unpause", container_id, timeout=10)
     if info["State"]["Running"]:
         try:
             docker("stop", "--time", "30", container_id, timeout=35)
@@ -167,6 +170,18 @@ def container_log(name):
     return (result.stdout + result.stderr)[-65536:]
 
 
+def create_isolated_container(name, run_id, alias, image, network, directory, cpu, memory, java, entry,
+                              extra=(), work_directory=None):
+    """Shared concrete launch recipe; offline callers never request stdin or external networks."""
+    docker("create", "--name", name, "--label", LABEL + "=" + run_id,
+           "--cpus", str(cpu), "--memory", f"{memory}m", "--memory-swap", f"{memory}m",
+           "--network", network, "--network-alias", alias, "--hostname", alias,
+           "--read-only", "--init", "--pids-limit", "512", "--user", f"{os.getuid()}:{os.getgid()}",
+           "--tmpfs", "/tmp:rw,exec,size=512m", "--volume", str(work_directory or MODULE / "target") + ":/work:ro",
+           "--volume", str(directory) + ":/evidence:rw", *extra, image,
+           "/usr/bin/time", "-v", "-o", f"/evidence/{alias}/rss.txt", *java, *entry)
+
+
 def local(args, run_id=None):
     manifest = validate(args)
     run_id = run_id or "capacity-" + uuid.uuid4().hex
@@ -176,7 +191,7 @@ def local(args, run_id=None):
                      "gitSha": subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip(),
                      "dirty": bool(subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain"], text=True)),
                      "sourceDigests": shared.source_fingerprints()})
-    for path in (Path(__file__), ROOT / "scripts/capacity.Dockerfile",
+    for path in (Path(__file__), Path(screen.__file__), ROOT / "scripts/capacity.Dockerfile",
                  MODULE / "src/test/resources/META-INF/services/org.apache.flink.metrics.reporter.MetricReporterFactory"):
         manifest["sourceDigests"][str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
     shared.write_json(directory / "manifest.json", manifest)
@@ -229,13 +244,8 @@ def local(args, run_id=None):
                 if not manager:
                     entry.append(str(cpu))
                 with shared.defer_termination():
-                    docker("create", "--name", name, "--label", LABEL + "=" + run_id,
-                           "--cpus", str(cpu), "--memory", f"{memory}m", "--memory-swap", f"{memory}m",
-                           "--network", isolated_network, "--network-alias", alias, "--hostname", alias,
-                           "--read-only", "--init", "--pids-limit", "512", "--user", f"{os.getuid()}:{os.getgid()}",
-                           "--tmpfs", "/tmp:rw,exec,size=512m", "--volume", str(MODULE / "target") + ":/work:ro",
-                           "--volume", str(directory) + ":/evidence:rw", image_id,
-                           "/usr/bin/time", "-v", "-o", f"/evidence/{alias}/rss.txt", *java, *entry)
+                    create_isolated_container(name, run_id, alias, image_id, isolated_network,
+                                              directory, cpu, memory, java, entry)
                 info = inspect_owned(name, run_id)
                 check_resources(info, image_id, {"cpuQuota": cpu, "memoryBytes": memory * 1048576}, isolated_network)
                 verified.append({"name": name, "id": info["Id"], "cpus": cpu, "memoryMiB": memory, "heapMiB": heap})
@@ -290,6 +300,7 @@ def local(args, run_id=None):
                 raise RuntimeError("Workload container did not exit successfully")
             status["resources"] = peak_rss(directory / "rss.txt")
         workload = read_json(directory / "workload.json")
+        load = screen.verify(dict(rate=args.rate, warmup=args.warmup, duration=args.duration), workload["loadScreen"])
         status["workloadValidity"] = workload["workloadValidity"]
         status["snapshotReconciliation"] = workload["snapshotReconciliation"]
         if workload["versions"] != {key: value for key, value in manifest["versions"].items() if key != "jdk"}:
@@ -310,6 +321,7 @@ def local(args, run_id=None):
             raise RuntimeError("Required boundary measurement evidence is incomplete")
         status["state"] = "LOCAL_HARNESS_PASS_NOT_SERVICE_CAPACITY"
         status["submittedRowsPerSecond"] = workload["measurement"]["submittedRowsPerSecond"]
+        status["measuredEmittedRowsPerSecond"] = load["measuredEmittedRowsPerSecond"]
     except BaseException as error:
         primary = error
         status["failureType"] = type(error).__name__
@@ -369,14 +381,14 @@ def read_json(path):
     return json.loads(path.read_text())
 
 
-def remove_network(name, run_id):
+def remove_network(name, run_id, internal=True):
     try:
         info = json.loads(docker("network", "inspect", name))[0]
     except subprocess.CalledProcessError as error:
         if "not found" in error.stderr or "No such network" in error.stderr:
             return
         raise
-    if info["Name"] != name or info.get("Labels", {}).get(LABEL) != run_id or not info["Internal"]:
+    if info["Name"] != name or info.get("Labels", {}).get(LABEL) != run_id or info["Internal"] != internal:
         raise ValueError("Network ownership mismatch; refusing cleanup")
     if info.get("Containers"):
         raise ValueError("Network still has attached containers; refusing cleanup")

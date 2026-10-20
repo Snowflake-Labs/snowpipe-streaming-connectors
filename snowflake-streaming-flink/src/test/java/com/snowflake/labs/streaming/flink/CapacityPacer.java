@@ -4,6 +4,8 @@ package com.snowflake.labs.streaming.flink;
 final class CapacityPacer {
   private final CapacityConfig config;
   private long nextAllowed;
+  private long tick = -1;
+  private int tickEmitted;
 
   CapacityPacer(CapacityConfig config) { this.config = config; }
 
@@ -19,16 +21,25 @@ final class CapacityPacer {
 
   long scheduled(long index) { return config.scheduled(index); }
 
-  boolean missed(long elapsed, long index) {
-    return index < config.events() && elapsed - scheduled(index) > config.intervalNanos();
-  }
-
   boolean ended(long elapsed) { return elapsed >= config.durationNanos(); }
 
   long delay(long elapsed, long emitted) {
+    if (config.batched) {
+      long currentTick = elapsed / 10_000_000L;
+      if (currentTick != tick) { tick = currentTick; tickEmitted = 0; }
+      nextAllowed = tickEmitted >= 2 * (config.rate / 100) ? (tick + 1) * 10_000_000L : 0;
+    }
     long deadline = emitted >= config.events() ? config.durationNanos() : Math.max(scheduled(emitted), nextAllowed);
     return Math.max(0, Math.min(deadline, config.durationNanos()) - elapsed);
   }
 
-  void emittedAt(long elapsed) { nextAllowed = elapsed + Math.max(1, config.intervalNanos() / 2); }
+  void emittedAt(long elapsed) {
+    if (config.batched) {
+      long currentTick = elapsed / 10_000_000L;
+      if (currentTick != tick) { tick = currentTick; tickEmitted = 0; }
+      tickEmitted++;
+    } else {
+      nextAllowed = elapsed + Math.max(1, config.intervalNanos() / 2);
+    }
+  }
 }

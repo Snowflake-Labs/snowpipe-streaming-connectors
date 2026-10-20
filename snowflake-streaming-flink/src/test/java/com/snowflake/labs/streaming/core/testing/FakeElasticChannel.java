@@ -25,6 +25,12 @@ public final class FakeElasticChannel implements SnowflakeStreamingIngestElastic
   public Throwable immediateAckFailure;
   public int statusReads;
   private volatile CompletableFuture<Void> flushEntered;
+  private java.util.function.IntConsumer appendObserver = ignored -> {};
+
+  /** Test fixture hook, not an SDK channel-wide success/error callback. */
+  public synchronized void observeAppends(java.util.function.IntConsumer observer) {
+    appendObserver = observer;
+  }
 
   /** Observe the next SDK flush call without preventing the connector from entering its own wait. */
   public CompletableFuture<Void> observeNextFlush() {
@@ -51,6 +57,7 @@ public final class FakeElasticChannel implements SnowflakeStreamingIngestElastic
     rows.add(new HashMap<>(row));
     CompletableFuture<Void> ack = new CompletableFuture<>();
     acks.add(ack);
+    appendObserver.accept(acks.size() - 1);
     if (immediateAckFailure != null) {
       ack.completeExceptionally(immediateAckFailure);
     } else if (!holdAcks) {

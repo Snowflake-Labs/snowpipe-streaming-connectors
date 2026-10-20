@@ -43,6 +43,10 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
   It has no live action. A local load/reconciliation pass is not Snowflake capacity qualification.
   `--backend isolated` uses run-owned, internal-only Docker networking and separately limited
   TaskManager containers. Never replace its per-worker metrics with coordinator/MiniCluster values.
+- `scripts/capacity_live.py` and `scripts/capacity_campaign.py` are separately approval-gated real-SDK
+  paths. Planning and saved-evidence verification are offline; `run --execute --approved-sha256` is
+  not authorized by local-test permission. Preserve the strict fake-only `capacity.py` CLI. See
+  `scripts/capacity-live.md` for complete export, credentials, limits and qualification boundaries.
 
 ## Design rules
 

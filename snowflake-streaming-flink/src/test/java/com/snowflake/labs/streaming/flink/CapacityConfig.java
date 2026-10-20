@@ -23,6 +23,7 @@ final class CapacityConfig implements Serializable {
   final DeliveryVerifier.Mode mode;
   final int stallAt;
   final int stallMillis;
+  final boolean batched;
 
   CapacityConfig(int rate, int payloadBytes, int warmupSeconds, int measurementSeconds,
       int checkpointSeconds, int seed) {
@@ -33,10 +34,26 @@ final class CapacityConfig implements Serializable {
   CapacityConfig(int rate, int payloadBytes, int warmupSeconds, int measurementSeconds,
       int checkpointSeconds, int seed, int partitions, int writers, int workers, int slots,
       String shape, String profile, String skew, DeliveryVerifier.Mode mode, int stallAt, int stallMillis) {
-    if (rate < 1 || rate > 10000 || payloadBytes < 32 || payloadBytes > 1024
+    this(rate, payloadBytes, warmupSeconds, measurementSeconds, checkpointSeconds, seed, partitions,
+        writers, workers, slots, shape, profile, skew, mode, stallAt, stallMillis, false);
+  }
+
+  CapacityConfig(int rate, int payloadBytes, int warmupSeconds, int measurementSeconds,
+      int checkpointSeconds, int seed, int partitions, int writers, int workers, int slots,
+      String shape, String profile, String skew, DeliveryVerifier.Mode mode, int stallAt, int stallMillis,
+      boolean scale) {
+    this(rate, payloadBytes, warmupSeconds, measurementSeconds, checkpointSeconds, seed, partitions,
+        writers, workers, slots, shape, profile, skew, mode, stallAt, stallMillis, scale, false);
+  }
+
+  CapacityConfig(int rate, int payloadBytes, int warmupSeconds, int measurementSeconds,
+      int checkpointSeconds, int seed, int partitions, int writers, int workers, int slots,
+      String shape, String profile, String skew, DeliveryVerifier.Mode mode, int stallAt, int stallMillis,
+      boolean scale, boolean batched) {
+    if (rate < 1 || rate > (scale ? 20000 : 10000) || payloadBytes < 32 || payloadBytes > (scale ? 4096 : 1024)
         || warmupSeconds < 0 || measurementSeconds < 1 || checkpointSeconds < 1
-        || warmupSeconds > 60 || measurementSeconds > 120 || checkpointSeconds > 180 || seed < 0
-        || (long) rate * (warmupSeconds + measurementSeconds) > 10000
+        || warmupSeconds > 60 || measurementSeconds > (scale ? 300 : 120) || checkpointSeconds > 180 || seed < 0
+        || (long) rate * (warmupSeconds + measurementSeconds) > (scale ? 2000000 : 10000)
         || (warmupSeconds + measurementSeconds) / checkpointSeconds > 60
         || partitions < 1 || partitions > 16 || writers < 1 || writers > 16
         || workers < 1 || workers > 4 || slots < 1 || slots > 16 || workers * slots < writers
@@ -45,6 +62,9 @@ final class CapacityConfig implements Serializable {
         || stallAt < -1 || stallAt >= (long) rate * (warmupSeconds + measurementSeconds)
         || stallMillis < 0 || stallMillis > 5000 || (stallAt == -1) != (stallMillis == 0)) {
       throw new IllegalArgumentException("Capacity configuration exceeds bounded workload limits");
+    }
+    if (batched && (rate < 100 || rate % 100 != 0 || !profile.equals("steady"))) {
+      throw new IllegalArgumentException("Batched schedule requires steady integer hundreds of rows/s");
     }
     this.rate = rate;
     this.payloadBytes = payloadBytes;
@@ -62,6 +82,7 @@ final class CapacityConfig implements Serializable {
     this.mode = mode;
     this.stallAt = stallAt;
     this.stallMillis = stallMillis;
+    this.batched = batched;
   }
 
   int events() { return rate * (warmupSeconds + measurementSeconds); }
@@ -78,6 +99,7 @@ final class CapacityConfig implements Serializable {
   }
 
   long scheduled(long index) {
+    if (batched) { return index / (rate / 100) * 10_000_000L; }
     return profile.equals("burst")
         ? index / rate * 1_000_000_000L + index % rate * 1_000_000_000L / (2L * rate)
         : index * 1_000_000_000L / rate;
