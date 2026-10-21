@@ -14,7 +14,7 @@ No changes yet.
 
 - Optional `includeConnectorPushTime()` adds `RECORD_METADATA.SnowflakeConnectorPushTime` after
   serialization and before append. It is off by default; enabling it requires a `RECORD_METADATA`
-  VARIANT or OBJECT column. See [Record metadata](docs/reference.md#record-metadata) for merge behavior,
+  VARIANT or OBJECT column. See [Record metadata](snowflake-streaming-flink/docs/reference.md#record-metadata) for merge behavior,
   error handling and timestamp interpretation.
 
 ### Fixed
@@ -50,11 +50,11 @@ Upgrade from the `v0.3.0` source tag:
 - Connector-authored diagnostics omit raw server messages and include operation/target context.
   Failed named-channel status reads report unknown rejection state; rejection policy and polling
   cadence are unchanged. Original causes remain and can expose raw messages in SDK/framework logs.
-  This is not end-to-end redaction. See [Errors](docs/reference.md#errors).
+  This is not end-to-end redaction. See [Errors](snowflake-streaming-flink/docs/reference.md#errors).
 - Record-failure counters include serialization and failed elastic acknowledgements at their origin,
   without recounting a failure when another operation observes it. Lifecycle, status-read and cleanup
   failures have separate counters. Submission counts no longer depend on timer scheduling.
-  `numRecordsOutErrors` aliases `numRecordsSendErrors`; do not sum them. See [Metrics](docs/reference.md#metrics).
+  `numRecordsOutErrors` aliases `numRecordsSendErrors`; do not sum them. See [Metrics](snowflake-streaming-flink/docs/reference.md#metrics).
 
 Delivery guarantees, offset-token formats and channel names are unchanged. These changes had local
 fake-SDK/MiniCluster coverage, not live-service qualification. Elastic rejection attribution/freshness
@@ -81,6 +81,6 @@ Delivery guarantees and offset-token formats are unchanged. The connector compil
 
 Add user-visible changes to `Unreleased`, grouped by impact. At release time, assign the approved
 version and date and use that section as the source for the GitHub release notes. Keep detailed
-usage in the [connector reference](docs/reference.md), setup in README, upgrade actions here,
-and investigation evidence in the development reports.
+usage and setup in each connector's documentation, upgrade actions here, and investigation evidence
+in the development reports.
 Do not infer a feature release from a demo tag or assign a future version before it is selected.

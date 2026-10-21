@@ -1,14 +1,33 @@
 # Contributing
 
-Build and test changes from the repository root. For connector setup and usage, see the
-[README](README.md); for behavior and configuration, see the [connector reference](docs/reference.md).
+Build and test changes from the repository root. Choose a connector from the
+[project overview](README.md#connectors) for its setup instructions and behavior reference.
 
 ## Contents
 
+- [Code and test organization](#code-and-test-organization)
 - [Build and verify offline](#build-and-verify-offline)
-- [Test coverage and evidence](#test-coverage-and-evidence)
-- [Real-service tests](#real-service-tests)
+- [Flink test coverage and evidence](#flink-test-coverage-and-evidence)
+- [Flink real-service tests](#flink-real-service-tests)
 - [Submitting changes](#submitting-changes)
+
+## Code and test organization
+
+- **Engine adapter.** `snowflake-streaming-flink/` contains the Flink builder, serialization interface,
+  writer lifecycle, checkpoint integration and Flink tests. Its [README](snowflake-streaming-flink/README.md)
+  and [reference](snowflake-streaming-flink/docs/reference.md) describe that connector, not a contract
+  for other engines.
+- **Engine-independent core.** The [`core` package](snowflake-streaming-flink/src/main/java/com/snowflake/labs/streaming/core/)
+  contains client configuration/pooling, channel writers and ingestion diagnostics. Keep engine APIs
+  out of this package. It currently compiles and ships inside the Flink module, not as a separate
+  `snowflake-streaming-core` artifact. In-memory SDK fakes live under that module's test sources.
+- **Repository test and measurement tooling.** [`tools/connector-benchmark/`](tools/connector-benchmark/README.md)
+  and [`scripts/`](scripts/measurement.md) exercise the production connector and core with workload
+  generation, bounded capture and independent reconciliation. The current adapters and workloads are
+  specific to Flink and the core; this is not a general-purpose multi-engine harness API.
+
+Keep connector usage and engine-specific guarantees with the connector module. Root documentation
+covers the project, build and shared development practices; tooling instructions stay with the tools.
 
 ## Build and verify offline
 
@@ -19,7 +38,7 @@ compilation target; this does not establish Java 11 runtime qualification.
 env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify
 ```
 
-## Test coverage and evidence
+## Flink test coverage and evidence
 
 The offline build runs unit and Flink MiniCluster tests against in-memory SDK fakes, covering held or
 failed appends, per-append deadlines, idle-input failures, out-of-order elastic acknowledgements, failed commit waits,
@@ -38,7 +57,7 @@ for maintenance scope and qualification limits.
 source positions and SHA-256 payload digests. It detects gaps, unexpected events, duplicates and
 payload corruption, including damaged results with unchanged row counts. Missing observation,
 rejection or lifecycle evidence cannot yield `PASS`. At-least-once permits duplicates; source-aligned
-exactly-once requires the [documented assumptions](docs/reference.md#source-aligned-exactly-once). `NONE` reports
+exactly-once requires the [documented assumptions](snowflake-streaming-flink/docs/reference.md#source-aligned-exactly-once). `NONE` reports
 `OBSERVED_ONLY` for complete matching observations, never a checkpoint-recovery guarantee.
 
 `DeliveryReconciliationMiniClusterTest` covers normal completion in all five mode combinations and
@@ -74,7 +93,7 @@ tests pass by asserting those outcomes. `mvn clean` removes prior reports. This 
 coverage: live-table verification, the broader failure-timing matrix and actual savepoint
 restore/rescale remain unverified.
 
-## Real-service tests
+## Flink real-service tests
 
 The default command explicitly disables real-account tests. Running them requires separate approval,
 even when credentials are available. The integration test, `SnowflakeSinkIT`, streams 10,000 rows

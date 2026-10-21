@@ -1,4 +1,4 @@
-# Connector reference
+# Apache Flink connector reference
 
 Configuration and delivery behavior for the Flink DataStream sink. For installation and the first
 sink setup, start with the [README](../README.md).
@@ -245,7 +245,7 @@ writing to the same target and stable across restarts.
 Use `clientProperty` for SDK client configuration, and `parameterOverride` for SDK parameter
 overrides. The connector passes these through rather than validating SDK-specific names or
 values. Routing is locally tested; qualify memory and lag settings for your workload rather than
-assuming pass-through validates their effects. The [recorded benchmark configuration](../scripts/measurement.md#scale-test-memory-configuration)
+assuming pass-through validates their effects. The [recorded benchmark configuration](../../scripts/measurement.md#scale-test-memory-configuration)
 is a specific test condition, not a production recommendation. Settings and logical client identity
 must match to share clients.
 
