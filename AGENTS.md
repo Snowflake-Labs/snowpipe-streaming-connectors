@@ -35,7 +35,8 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
 - Disable real-account tests explicitly with all three gates unset as above. Running `SnowflakeSinkIT`,
   `SnowflakeSinkLiveValidationIT` or `SnowflakeSinkReconciliationIT` requires separate approval, even
   when credentials are available.
-  See the README for their environment gates. Never commit credentials, keys or `profile.json`.
+  See [Contributing](CONTRIBUTING.md#real-service-tests) for their environment gates.
+  Never commit credentials, keys or `profile.json`.
 - `scripts/reconciliation_it.py` is the separately approved, bounded real-service path. It creates
   one unique table and performs external verification queries; never infer permission to run it from
   local-test approval. `RECON_LIVE_APPROVED` gates only `SnowflakeSinkReconciliationIT`; unset it as
@@ -91,7 +92,7 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
   uses lazy per-source-partition channels and fixed-width source tokens. Only initial replay up
   to the open-time committed token is skipped; later non-increasing positions fail the task.
 - **Fail on ingestion errors that escape the SDK.** Handle advisory status-read failures according
-  to the approved [README failure matrix](README.md#errors); do not change that policy implicitly.
+  to the approved [failure matrix](docs/reference.md#errors); do not change that policy implicitly.
   Never reopen channels in place or speculatively resubmit SDK-owned work: preserve buffered rows
   and let the engine's checkpoint replay recover according to the delivery mode. Restart is not
   repair for rejected rows already passed by committed progress.
@@ -141,7 +142,8 @@ Do not create duplicate connector issues or another board.
    verify Failsafe reports show every live test skipped.
 2. New behaviour has a test. Prefer the fakes in `core/testing`. Add to `SnowflakeSinkIT` when
    the behaviour depends on the real service.
-3. Update the README when user-visible behaviour, configuration or limitations change.
+3. Update the [connector reference](docs/reference.md) when user-visible behaviour, configuration or
+   limitations change; keep the README's setup and summary consistent.
 4. Keep version history out of README. Add user-visible changes to `CHANGELOG.md` under `Unreleased`;
    assign the version/date only when releasing and use that entry for GitHub release notes. Demo tags
    do not define normal feature-release boundaries.
