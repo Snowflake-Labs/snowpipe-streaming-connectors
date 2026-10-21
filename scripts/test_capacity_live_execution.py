@@ -9,10 +9,15 @@ from unittest.mock import MagicMock, patch
 
 import capacity_live as live
 import capacity_evidence as evidence
-from test_capacity_live import CONFIG
+from test_capacity_live import CONFIG, RUNTIME
 
 
 class LiveExecutionTests(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.object(live.artifacts, "inspect_runtime", return_value=RUNTIME)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def exercise(self, create_error=None, actual_identity=None):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
             root = Path(temporary)
@@ -30,7 +35,7 @@ class LiveExecutionTests(unittest.TestCase):
             stack.enter_context(patch.object(live, "check_table"))
             launch = stack.enter_context(patch.object(live, "launch"))
             snapshot = stack.enter_context(patch.object(live, "snapshot"))
-            sleep = stack.enter_context(patch.object(live.time, "sleep"))
+            sleep = stack.enter_context(patch.object(live, "wait_snapshot_deadline"))
             stack.enter_context(patch.object(live, "reconcile", return_value={"snapshotReconciliation": "MATCH"}))
             stack.enter_context(patch.object(live, "verify_run", return_value={"snapshotReconciliation": "MATCH",
                                 "loadAttainment": "ATTAINED", "submittedDelivery": {"state": "MATCH"},
@@ -56,7 +61,7 @@ class LiveExecutionTests(unittest.TestCase):
                 self.assertEqual(launch.call_count, 1)
                 self.assertEqual(snapshot.call_count, 2)
                 self.assertEqual([call.args[-1] for call in snapshot.call_args_list], ["initial", "final"])
-                sleep.assert_called_once_with(120)
+                sleep.assert_called_once_with(root / ".integration-runs" / plan["runId"], 120)
             self.assertEqual(create.call_count, 1)
 
     def test_exactly_one_create_ingestion_and_two_samples(self):

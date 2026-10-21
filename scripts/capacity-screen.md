@@ -1,5 +1,10 @@
 # Capacity measurements, not a timing SLA
 
+Historical policy reference for pre-consolidation revisions. For current execution use
+[Packaged connector measurements](measurement.md#current-measurement-contract). Current code removes
+the percentage, persistent-backlog and memory classifications below and replaces per-record spacing
+with bounded 10ms quotas. Interpret old artifacts with their pinned revision; do not rewrite them.
+
 `THROUGHPUT_DIAGNOSTICS_V2` keeps the nonfatal absolute pacer and bounded completion buckets.
 The old 95%/10s window and ten-sample backlog heuristics are **diagnostics only**, not product
 acceptance requirements or campaign continuation gates. There is no replacement threshold.

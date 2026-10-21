@@ -17,10 +17,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 import reconciliation_it as shared
 import capacity_screen as screen
+import benchmark_artifacts as artifacts
 
 ROOT = shared.ROOT
-MODULE = ROOT / "snowflake-streaming-flink"
-MAIN = "com.snowflake.labs.streaming.flink.CapacityWorkload"
+MODULE = artifacts.MODULE
+MAIN = "com.snowflake.labs.streaming.flink.TestCapacityWorkload"
 LABEL = "com.snowflake.labs.capacity.run"
 MODES = ("ELASTIC_AT_LEAST_ONCE", "STATEFUL_AT_LEAST_ONCE", "EXACTLY_ONCE", "ELASTIC_NONE", "STATEFUL_NONE")
 
@@ -71,11 +72,8 @@ def validate(args):
             "plannedPhaseDemand": {"warmupEvents": args.rate * args.warmup,
                                    "measurementEvents": args.rate * args.duration,
                                    "scope": "SCHEDULED_TIME_HALF_OPEN_PHASES_NOT_SAMPLED_FLOW"},
-            "pacing": {"schedule": ("start + floor(index * 1e9 / rate)" if args.profile == "steady" else
-                                   "start + floor(index/rate)*1e9 + floor((index%rate)*1e9/(2*rate))"),
-                       "minimumSpacingNanos": interval // 2,
-                       "onLateness": "RECORD_CONTINUE_BOUNDED_CATCHUP",
-                       "loadScreenPolicy": screen.POLICY},
+            "pacing": {"schedule": "QUOTA_10MS_V1", "tickNanos": 10000000,
+                       "catchup": "AT_MOST_TWICE_CEILING_ACTIVE_RATE_PER_TICK", "fixedWindow": True},
             "shape": args.shape, "profile": args.profile, "skew": args.skew,
             "partitionDistribution": ("ROUND_ROBIN_ALL_PARTITIONS" if args.skew == "uniform" else
                                       "EIGHT_OF_TEN_TO_P0_TAIL_ROUND_ROBIN_P1_TO_P_LAST_SINGLE_PARTITION_P0"),
@@ -94,7 +92,7 @@ def validate(args):
             "scaleOutEvidence": "ISOLATED_PROCESS_EVIDENCE_REQUIRED" if args.scenario == "workers" else "NOT_A_SCALE_OUT_CLAIM",
             "exportRowsPerPart": 400, "maximumExportParts": 75,
             "worstCaseExportBytes": export_bytes, "repeats": args.repeats,
-            "versions": {"connector": "0.4.0", "flink": "2.1.3", "sdk": "1.8.1", "jdk": "21.0.6"},
+            "versions": artifacts.source_versions() | {"jdk": "21.0.6"},
             "serviceQuotas": {"value": None, "reason": "OFFLINE_NO_SERVICE"},
             "liveExecution": "NOT_IMPLEMENTED_REQUIRES_SEPARATE_APPROVAL"}
 
@@ -192,7 +190,7 @@ def local(args, run_id=None):
                      "dirty": bool(subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain"], text=True)),
                      "sourceDigests": shared.source_fingerprints()})
     for path in (Path(__file__), Path(screen.__file__), ROOT / "scripts/capacity.Dockerfile",
-                 MODULE / "src/test/resources/META-INF/services/org.apache.flink.metrics.reporter.MetricReporterFactory"):
+                 artifacts.ROOT / "snowflake-streaming-flink/src/test/resources/META-INF/services/org.apache.flink.metrics.reporter.MetricReporterFactory"):
         manifest["sourceDigests"][str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
     shared.write_json(directory / "manifest.json", manifest)
     status = {"state": "INCOMPLETE", "runId": run_id, "workloadValidity": "INCOMPLETE",
@@ -211,10 +209,12 @@ def local(args, run_id=None):
             manifest["imageId"] = image_id
         manifest["resourceScope"] = "UNCONSTRAINED_HOST_DIAGNOSTIC" if args.host else "FIXED_CONTAINER"
         shared.write_json(directory / "manifest.json", manifest)
-        shared.run_process(["mvn", "-q", "-f", str(ROOT / "pom.xml"), "clean", "test-compile",
-                            "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:copy-dependencies",
-                            "-DincludeScope=test", "-DoutputDirectory=" + str(MODULE / "target/capacity/lib")],
-                           environment(), 300)
+        shared.run_process(["mvn", "-q", "-f", str(ROOT / "pom.xml"), "clean", "package", "-DskipTests"], environment(), 300)
+        runtime = artifacts.inspect_runtime()
+        if runtime["versions"] != {key: manifest["versions"][key] for key in ("connector", "flink", "sdk")}:
+            raise ValueError("Artifact version mismatch before launch")
+        manifest["artifactRuntime"] = runtime
+        shared.write_json(directory / "manifest.json", manifest)
         values = [str(value) for value in (args.rate, args.payload_bytes, args.warmup, args.duration,
                   args.checkpoint, args.seed, args.partitions, args.writers, args.workers, args.slots,
                   args.shape, args.profile, args.skew, args.mode, args.stall_at, args.stall_millis)]
@@ -238,9 +238,9 @@ def local(args, run_id=None):
                 (directory / alias).mkdir()
                 java = ["java", f"-Xms{heap}m", f"-Xmx{heap}m", "-XX:+UseG1GC",
                         "-Dcapacity.process=" + alias, "-Dcapacity.evidence=/evidence", "-cp",
-                        "/work/test-classes:/work/classes:/work/capacity/lib/*"]
+                        "/work/test-classes:/work/classes:/work/test-lib/*"]
                 entry = [MAIN, "/evidence", run_id, *values] if manager else [
-                    "com.snowflake.labs.streaming.flink.CapacityProcess", str(args.slots), str(memory), str(heap)]
+                    "com.snowflake.labs.streaming.flink.TestCapacityProcess", str(args.slots), str(memory), str(heap)]
                 if not manager:
                     entry.append(str(cpu))
                 with shared.defer_termination():
@@ -273,7 +273,7 @@ def local(args, run_id=None):
                                    for alias in ["manager", *[f"worker-{worker}" for worker in range(args.workers)]]}
         elif args.host:
             target = MODULE / "target"
-            classpath = os.pathsep.join(str(target / suffix) for suffix in ("test-classes", "classes", "capacity/lib/*"))
+            classpath = os.pathsep.join(str(target / suffix) for suffix in ("test-classes", "classes", "test-lib/*"))
             shared.run_process(["java", *options, "-cp", classpath, MAIN, str(directory), run_id, *values], environment(), 360)
             status["resources"] = {"peakRssBytes": None, "scope": "UNAVAILABLE_HOST_DIAGNOSTIC"}
         else:
@@ -288,7 +288,7 @@ def local(args, run_id=None):
                        "--tmpfs", "/tmp:rw,exec,size=512m", "--volume", str(MODULE / "target") + ":/work:ro",
                        "--volume", str(directory) + ":/evidence:rw", image_id,
                        "/usr/bin/time", "-v", "-o", "/evidence/rss.txt", "java", *options, "-cp",
-                       "/work/test-classes:/work/classes:/work/capacity/lib/*", MAIN, "/evidence", run_id, *values)
+                       "/work/test-classes:/work/classes:/work/test-lib/*", MAIN, "/evidence", run_id, *values)
             info = inspect_owned(container_name, run_id)
             check_resources(info, image_id, resources(args))
             manifest["verifiedContainer"] = {"id": info["Id"], "hostConfig": {

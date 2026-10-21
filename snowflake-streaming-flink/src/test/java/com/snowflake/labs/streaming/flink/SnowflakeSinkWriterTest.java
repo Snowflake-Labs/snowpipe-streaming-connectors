@@ -98,30 +98,6 @@ class SnowflakeSinkWriterTest {
     FakeIngestClientFactory.reset();
   }
 
-  @Test
-  void capacityReporterSubmissionIsNotAnAcknowledgement() throws Exception {
-    CapacityMetrics.reset();
-    CapacityMetrics reporter = new CapacityMetrics();
-    UnregisteredMetricsGroup group = new UnregisteredMetricsGroup() {
-      @Override
-      public String getMetricIdentifier(String name) { return "writer.0." + name; }
-    };
-    reporter.notifyOfAddedMetric(metrics.sent, "numRecordsSend", group);
-    FakeIngestClientFactory.holdElasticAcks = true;
-    try (SinkWriter<Long> writer = SnowflakeSinkBuilderTest.validBuilder().build("capacity-metrics").createWriter(context())) {
-      writer.write(1L, null);
-      assertThat(CapacityMetrics.capture("held", 1, 1, 1)).containsEntry("submitted", 1L);
-      assertThat(fake().ack(0)).isNotDone().isNotCancelled();
-      assertThat(FakeSnowflake.channel("ELASTIC").committedRows()).isEmpty();
-      fake().release();
-      writer.flush(true);
-      reporter.notifyOfRemovedMetric(metrics.sent, "numRecordsSend", group);
-      assertThat(CapacityMetrics.capture("removed", 2, 1, 1)).containsEntry("submitted", 1L);
-    } finally {
-      CapacityMetrics.reset();
-    }
-  }
-
   private FakeElasticChannel fake() {
     return FakeIngestClientFactory.created().get(0).getElasticChannel();
   }
@@ -723,7 +699,7 @@ class SnowflakeSinkWriterTest {
     }
   }
 
-  private WriterInitContext context() {
+  WriterInitContext context() {
     return new WriterInitContext() {
       @Override
       public ProcessingTimeService getProcessingTimeService() {

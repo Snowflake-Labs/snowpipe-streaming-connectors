@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.snowflake.labs</groupId>
+    <artifactId>snowflake-streaming-connectors-parent</artifactId>
+    <version>0.4.2-demo.1</version>
+    <relativePath>../../pom.xml</relativePath>
+  </parent>
+  <artifactId>connector-benchmark</artifactId>
+  <name>Internal tools :: Connector benchmark</name>
+  <description>Internal, bounded single-host Flink and production-core test tooling. Not a published connector or benchmark API.</description>
+  <dependencies>
+    <dependency><groupId>com.snowflake.labs</groupId><artifactId>snowflake-streaming-flink</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>org.apache.flink</groupId><artifactId>flink-streaming-java</artifactId><version>${flink.version}</version></dependency>
+    <dependency><groupId>org.apache.flink</groupId><artifactId>flink-clients</artifactId><version>${flink.version}</version></dependency>
+    <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-api</artifactId></dependency>
+    <dependency><groupId>org.apache.logging.log4j</groupId><artifactId>log4j-slf4j2-impl</artifactId></dependency>
+    <dependency><groupId>org.apache.logging.log4j</groupId><artifactId>log4j-core</artifactId><version>${log4j.version}</version></dependency>
+    <dependency><groupId>com.snowflake.labs</groupId><artifactId>snowflake-streaming-flink</artifactId><version>${project.version}</version><type>test-jar</type><scope>test</scope></dependency>
+    <dependency><groupId>org.apache.flink</groupId><artifactId>flink-test-utils</artifactId><version>${flink.version}</version><scope>test</scope></dependency>
+    <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
+    <dependency><groupId>org.assertj</groupId><artifactId>assertj-core</artifactId><scope>test</scope></dependency>
+  </dependencies>
+  <build>
+    <resources><resource><directory>src/main/resources</directory><filtering>true</filtering></resource></resources>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId><version>3.4.2</version>
+        <configuration><archive><manifest><mainClass>com.snowflake.labs.streaming.flink.CapacityLive</mainClass><addClasspath>true</addClasspath><classpathPrefix>lib/</classpathPrefix></manifest></archive></configuration>
+        <executions><execution><goals><goal>test-jar</goal></goals></execution></executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-assembly-plugin</artifactId><version>3.7.1</version>
+        <configuration><descriptors><descriptor>src/assembly/runtime.xml</descriptor></descriptors><finalName>runtime</finalName><appendAssemblyId>false</appendAssemblyId><attach>false</attach></configuration>
+        <executions><execution><id>runtime</id><phase>package</phase><goals><goal>single</goal></goals></execution></executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-dependency-plugin</artifactId><version>3.8.1</version>
+        <executions><execution><id>test-runtime</id><phase>package</phase><goals><goal>copy-dependencies</goal></goals><configuration><includeScope>test</includeScope><outputDirectory>${project.build.directory}/test-lib</outputDirectory></configuration></execution></executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-deploy-plugin</artifactId><version>3.1.4</version>
+        <configuration><skip>true</skip></configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

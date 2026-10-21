@@ -1,14 +1,21 @@
-# Real-service reconciliation IT
+# Measurement and reconciliation tools
+
+Start with [Packaged connector measurements](measurement.md) for the canonical current build,
+offline packaged smoke, throughput planning and measurement semantics. The guide below describes
+the separate small normal/restart reconciliation IT, not the current throughput runner.
+See [Development tracks](development-tracks.md) for the reliability/performance maintenance boundary.
+
+## Real-service reconciliation IT
 
 For bounded offline load, worker scale-out and writer/channel-density experiments, see
 [Local capacity harness](capacity.md). It supports MiniCluster and isolated TaskManager containers;
 neither backend executes live ingestion or account operations.
 
-For the separately gated real-SDK capacity runner and matched one/two-worker campaign, see
+For the separately gated real-SDK single-trial capacity runner, see
 [Real-SDK capacity trials](capacity-live.md). Its complete paged snapshots do not change this IT's
 512-row bound or enable its live gates.
 
-For the bounded high-rate production-core/Flink comparison, see
+For optional production-core and generator controls, see
 [Standalone core versus Flink](capacity-core-comparison.md).
 
 Run two small, synthetic Flink jobs against one newly created table: normal completion and one

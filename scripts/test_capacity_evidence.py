@@ -33,9 +33,16 @@ class EvidenceTests(unittest.TestCase):
         truth = list(evidence.expected(work))
         self.assertEqual([sum(row[1] == f"p{part}" for row in truth) for part in range(10)],
                          [80, 3, 3, 2, 2, 2, 2, 2, 2, 2])
-        for bad in ({"rate": True}, {"workers": 3}, {"duration": 301}, {"rate": 20000, "duration": 300}):
+        for bad in ({"rate": True}, {"workers": 3}, {"duration": 301}, {"rate": 2147483648}):
             with self.assertRaises(ValueError):
                 evidence.validate_workload(WORK | bad)
+
+    def test_high_demand_is_admitted_under_independent_data_budgets(self):
+        work = WORK | dict(rate=100000, duration=60, max_records=300000, max_payload_bytes=1024**3)
+        self.assertEqual(evidence.validate_workload(work), 300000)
+        self.assertEqual(evidence.demand_budget(work)["requestedEvents"], 6500000)
+        self.assertEqual(evidence.validate_workload(work | dict(rate=2147483647, profile="burst")), 300000)
+        self.assertEqual(evidence.validate_workload(work | dict(max_payload_bytes=2560)), 10)
 
     def test_full_large_reconciliation_duplicates_late_and_corruption(self):
         work = WORK | {"rate": 100, "warmup": 0, "duration": 30}
