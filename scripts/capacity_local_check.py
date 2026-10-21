@@ -23,7 +23,6 @@ def main():
     parser.add_argument("--interrupt", action="store_true")
     parser.add_argument("--rate", type=int, default=10)
     parser.add_argument("--core", action="store_true")
-    parser.add_argument("--batched", action="store_true")
     args = parser.parse_args()
     live.local_daemon()
     live.build()
@@ -32,12 +31,13 @@ def main():
     work = live.DEFAULT_WORK | {"workers": args.workers, "partitions": args.workers, "rate": args.rate}
     if args.core and (args.workers != 1 or args.fault or args.interrupt or args.rate * 35 > 10000):
         raise ValueError("Core lifecycle probe requires one worker, no fault, <=10000 rows")
-    plan = live.make_plan(config, work, args.image, "core" if args.core else "flink" if args.batched else None)
+    plan = live.make_plan(config, work, args.image, "core" if args.core else "flink")
     live.validate_plan(plan)
     if args.fault:
         plan["fault"] = "PAUSE_WORKER_0_AT_20S_FOR_2S"
     folder = live.ROOT / ".integration-runs" / plan["runId"]
     folder.mkdir(mode=0o700, parents=True)
+    plan["artifactRuntime"] = live.artifacts.with_test_fixtures(folder)
     evidence.write_json(folder / "plan.json", plan)
     digest = evidence.file_digest(folder / "plan.json")
     # Deliberately not a valid Snowflake key. The fake factory applies customization without build().
@@ -58,11 +58,11 @@ def main():
         assert not args.interrupt, "Expected interrupt was not observed"
         workload = evidence.read_json(folder / "workload.json")
         if args.core:
-            load = live.screen.verify(work, workload["loadScreen"])
+            load = live.screen.verify(work, workload["loadScreen"], stage="CORE_APPEND_RETURN")
             assert load["fullDemandCollectedInWindow"]
             live.verify_writer(folder / "worker-0/writer.json", plan, workload["emittedEvents"])
             assert evidence.read_json(folder / "worker-0/core-metrics.json")["numRecordsSend"] == args.rate * 35
-        elif args.batched:
+        else:
             total = 0
             for worker in range(args.workers):
                 metrics = evidence.read_json(folder / f"worker-{worker}/terminal-metrics.json")["flinkMetrics"]
@@ -73,7 +73,7 @@ def main():
         if args.fault:
             assert workload["plannedEvents"] == args.rate * 35
             assert (folder / "fault-end.json").exists()
-        load = live.screen.verify(work, workload["loadScreen"])
+        load = live.screen.verify(work, workload["loadScreen"], stage="CORE_APPEND_RETURN" if args.core else "SOURCE_COLLECT_RETURN")
         assert workload["emittedEvents"] == args.rate * 35
         if not args.core:
             assert workload["workloadValidity"] == "VALID_LOCAL_LOAD"

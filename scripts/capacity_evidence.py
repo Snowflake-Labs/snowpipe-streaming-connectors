@@ -7,16 +7,17 @@ import sqlite3
 from contextlib import closing
 
 MAX_EVENTS = 2_000_000
+MAX_RATE = 2_147_483_647  # Java signed-int input representation, not a throughput limit.
 MAX_BYTES = 2 * 1024 * 1024 * 1024
 PAGE_ROWS = 128
 ARTIFACT_BYTES = 1024 * 1024
 
 
 def validate_workload(work):
-    bounds = {"rate": (1, 20000), "payload_bytes": (32, 4096), "warmup": (0, 60),
+    bounds = {"rate": (1, MAX_RATE), "payload_bytes": (32, 4096), "warmup": (0, 60),
               "duration": (1, 300), "checkpoint": (1, 180), "seed": (0, 2147483647),
               "partitions": (1, 16), "workers": (1, 4)}
-    if set(work) != set(bounds) | {"profile", "skew"}:
+    if set(work) - {"max_records", "max_payload_bytes"} != set(bounds) | {"profile", "skew"}:
         raise ValueError("Unexpected workload fields")
     for name, (low, high) in bounds.items():
         if type(work[name]) is not int or not low <= work[name] <= high:
@@ -25,12 +26,30 @@ def validate_workload(work):
         raise ValueError("Each worker needs a partition and writer")
     if work["profile"] not in ("steady", "burst") or work["skew"] not in ("uniform", "hot"):
         raise ValueError("Unsupported profile")
-    events = work["rate"] * (work["warmup"] + work["duration"])
-    if events > MAX_EVENTS or events * (work["payload_bytes"] + 256) * 3 > MAX_BYTES:
-        raise ValueError("Trial exceeds complete export budget")
+    for name, maximum in (("max_records", MAX_EVENTS), ("max_payload_bytes", MAX_BYTES)):
+        value = work.get(name, maximum)
+        if type(value) is not int or not 1 <= value <= maximum:
+            raise ValueError("Invalid data budget: " + name)
+    events = min(work["rate"] * (work["warmup"] + work["duration"]),
+                 work.get("max_records", MAX_EVENTS),
+                 work.get("max_payload_bytes", MAX_BYTES) // work["payload_bytes"],
+                 MAX_BYTES // (3 * (work["payload_bytes"] + 256)))
+    if events < 1:
+        raise ValueError("Data budget cannot admit one row")
     if len(range(work["checkpoint"], work["warmup"] + work["duration"], work["checkpoint"])) > 60:
         raise ValueError("Too many checkpoint boundaries")
     return events
+
+
+def demand_budget(work):
+    admitted = validate_workload(work)
+    requested = work["rate"] * (work["warmup"] + work["duration"])
+    limits = {"RECORD_BUDGET": work.get("max_records", MAX_EVENTS),
+              "PAYLOAD_BUDGET": work.get("max_payload_bytes", MAX_BYTES) // work["payload_bytes"],
+              "EXPORT_BUDGET": MAX_BYTES // (3 * (work["payload_bytes"] + 256))}
+    return dict(requestedEvents=requested, admissibleEvents=admitted,
+                plannedPayloadBytes=admitted * work["payload_bytes"],
+                bindingBudgets=[name for name, value in limits.items() if value == admitted and admitted < requested])
 
 
 def expected(work):
@@ -215,6 +234,7 @@ def verify(truth_path, work, run_id, snapshots, scratch, submitted_count=None):
     matches = len(reports) == 2 and reports[-1]["missing"] == 0 and all(
         item["unexpected"] == item["corrupt"] == 0 for item in reports)
     result = {"snapshotReconciliation": "MATCH" if matches else "FAIL", "expectedEvents": events,
+            "demandBudget": demand_budget(work),
             "samples": reports, "lateEvents": late, "deliveryQualification": "INCONCLUSIVE",
             "rejectionEvidence": "UNKNOWN", "serviceQuiescence": "UNKNOWN"}
     if submitted_count is not None:

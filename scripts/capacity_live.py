@@ -4,7 +4,6 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 import hashlib
 import json
 import os
@@ -21,10 +20,13 @@ import uuid
 import capacity as local
 import capacity_evidence as evidence
 import capacity_screen as screen
+import benchmark_artifacts as artifacts
 import reconciliation_it as shared
+import capacity_diagnostics as diagnostics
 
 ROOT = shared.ROOT
 PACKAGE = "com.snowflake.labs.streaming.flink."
+SCALE_SDK_OVERRIDES = {"mem_throttle_by_system": "false"}
 DEFAULT_WORK = dict(rate=10, payload_bytes=256, warmup=5, duration=30, checkpoint=5, seed=1,
                     partitions=1, workers=1, profile="steady", skew="uniform")
 LIMITS = {"buildSeconds": 300, "trialSeconds": 1500, "workloadSeconds": 720,
@@ -37,8 +39,13 @@ def sources():
     paths += list((ROOT / "snowflake-streaming-flink/src").rglob("*.java"))
     paths += list((ROOT / "snowflake-streaming-flink/src").rglob("*.properties"))
     paths += list((ROOT / "snowflake-streaming-flink/src/test/resources/META-INF/services").glob("*"))
+    paths += list((artifacts.MODULE / "src").rglob("*.java"))
+    paths += list((artifacts.MODULE / "src").rglob("*.properties"))
+    paths += list((artifacts.MODULE / "src").rglob("*.xml"))
+    paths += [artifacts.MODULE / "pom.xml"]
     paths += [ROOT / "pom.xml", ROOT / "snowflake-streaming-flink/pom.xml", ROOT / "scripts/capacity.Dockerfile"]
-    paths += list((ROOT / "scripts").glob("demo-*.xml")) + list((ROOT / "scripts").glob("demo-*.md"))
+    paths += list((artifacts.MODULE / "src").rglob("*.md"))
+    paths += list((artifacts.MODULE / "src/main/resources/META-INF/services").glob("*"))
     return {str(path.relative_to(ROOT)): evidence.file_digest(path) for path in sorted(paths)}
 
 
@@ -51,28 +58,29 @@ def require_clean():
         raise ValueError("Live execution requires a clean committed checkout")
 
 
-def make_plan(config, work, image, executor=None):
+def make_plan(config, work, image, executor="flink", runtime=None):
     evidence.validate_workload(work)
     run_id = "capacity-" + uuid.uuid4().hex
     safe = {name: config[name] for name in shared.SAFE_FIELDS}
-    plan = {"format": "CAPACITY_LIVE_V1", "runId": run_id, "codeCommit": revision(),
+    plan = {"format": "CAPACITY_LIVE_V3", "runId": run_id, "codeCommit": revision(),
             "sourceDigests": sources(), "imageId": image, "identity": safe,
             "target": {"database": safe["database"], "schema": safe["schema"],
                        "table": shared.identifier(run_id.replace("-", "_"))},
             "workload": work, "limits": LIMITS,
             "resources": {"workerCpu": 2, "workerMemoryMiB": 2048, "heapMiB": 1024,
                           "coordinatorCpu": 1, "coordinatorMemoryMiB": 2048},
-            "sdkOverrides": {}, "mode": "ELASTIC_AT_LEAST_ONCE", "restarts": 0,
+            "sdkOverrides": dict(SCALE_SDK_OVERRIDES), "mode": "ELASTIC_AT_LEAST_ONCE", "restarts": 0,
             "sourceSinkTaskBoundary": "SEPARATE_TASKS_SAME_SLOT_GROUP",
-            "loadScreenPolicy": screen.POLICY,
             "fault": None, "retainedTable": True, "createdAt": shared.utc()}
-    if executor is not None:
-        plan.update(executor=executor, schedule="BATCHED_10MS_V1", snapshotTiming="MONOTONIC_V1")
+    plan.update(executor=executor, schedule="QUOTA_10MS_V1", snapshotTiming="MONOTONIC_V1",
+                artifactRuntime=artifacts.inspect_runtime(runtime or artifacts.RUNTIME))
+    plan["demandBudget"] = evidence.demand_budget(work)
+    plan["capture"] = dict(diagnostics.POLICY)
     return plan
 
 
 def validate_plan(plan):
-    if plan.get("format") != "CAPACITY_LIVE_V1" or not re.fullmatch(r"capacity-[a-f0-9]{32}", plan.get("runId", "")):
+    if plan.get("format") != "CAPACITY_LIVE_V3" or not re.fullmatch(r"capacity-[a-f0-9]{32}", plan.get("runId", "")):
         raise ValueError("Invalid live manifest")
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", plan.get("imageId", "")):
         raise ValueError("Immutable image ID required")
@@ -90,25 +98,23 @@ def validate_plan(plan):
             "workerCpu": 2, "workerMemoryMiB": 2048, "heapMiB": 1024,
             "coordinatorCpu": 1, "coordinatorMemoryMiB": 2048}:
         raise ValueError("Unapproved resource/deadline changes")
-    if plan["sdkOverrides"] or plan["mode"] != "ELASTIC_AT_LEAST_ONCE" or plan["restarts"] != 0:
+    if (plan["sdkOverrides"] != SCALE_SDK_OVERRIDES
+            or plan["mode"] != "ELASTIC_AT_LEAST_ONCE" or plan["restarts"] != 0):
         raise ValueError("Unsupported SDK/mode controls")
     if plan.get("sourceSinkTaskBoundary") != "SEPARATE_TASKS_SAME_SLOT_GROUP":
         raise ValueError("Explicit separate-task topology required")
-    if plan.get("loadScreenPolicy") != screen.POLICY:
-        raise ValueError("Exact throughput screening policy required")
     if plan.get("fault") not in (None, "PAUSE_WORKER_0_AT_20S_FOR_2S"):
         raise ValueError("Unsupported fault")
     if plan.get("fault") and plan["workload"]["duration"] < 30:
         raise ValueError("Fault needs a 30-second or longer offering interval")
-    if "executor" in plan:
-        work = plan["workload"]
-        if (plan["executor"] not in ("core", "flink") or plan.get("schedule") != "BATCHED_10MS_V1"
-                or plan.get("snapshotTiming") != "MONOTONIC_V1"
-                or work["workers"] not in ((1,) if plan["executor"] == "core" else (1, 2))
-                or work["rate"] < 100 or work["rate"] % 100 or work["profile"] != "steady" or plan["fault"]):
-            raise ValueError("Invalid core/Flink comparison controls")
-    elif "schedule" in plan or "snapshotTiming" in plan:
-        raise ValueError("Comparison controls require explicit executor")
+    work = plan["workload"]
+    if plan.get("demandBudget") != evidence.demand_budget(work):
+        raise ValueError("Demand/data budget identity mismatch")
+    if (plan.get("executor") not in ("core", "flink") or plan.get("schedule") != "QUOTA_10MS_V1"
+            or plan.get("snapshotTiming") != "MONOTONIC_V1" or "artifactRuntime" not in plan
+            or work["workers"] not in ((1,) if plan["executor"] == "core" else (1, 2))
+            or (work["workers"] > 1 and (work["skew"] != "uniform" or work["partitions"] % work["workers"]))):
+        raise ValueError("Unsupported current runtime/scheduling/ordering contract")
     return evidence.validate_workload(plan["workload"])
 
 
@@ -120,6 +126,8 @@ def gate(args):
         raise ValueError("Approved manifest digest mismatch")
     plan = evidence.read_json(args.manifest)
     validate_plan(plan)
+    if plan.get("capture") not in (diagnostics.POLICY, diagnostics.POLICY | {"raw": True}):
+        raise ValueError("Explicit reviewed local capture policy required")
     require_clean()
     if plan["codeCommit"] != revision() or plan["sourceDigests"] != sources():
         raise ValueError("Implementation changed since approval")
@@ -135,10 +143,8 @@ def local_daemon():
 
 
 def build():
-    shared.run_process(["mvn", "-q", "-f", str(ROOT / "pom.xml"), "clean", "test-compile",
-                       "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:copy-dependencies",
-                       "-DincludeScope=test", "-DoutputDirectory=" + str(local.MODULE / "target/capacity/lib")],
-                      local.environment(), LIMITS["buildSeconds"])
+    shared.run_process(["mvn", "-q", "-f", str(ROOT / "pom.xml"), "clean", "package", "-DskipTests"],
+                       local.environment(), LIMITS["buildSeconds"])
 
 
 def packet(key, run_id, digest):
@@ -148,13 +154,14 @@ def packet(key, run_id, digest):
     return struct.pack(">I", len(data)) + data
 
 
-def attach_worker(name, data):
+def attach_worker(name, data, capture):
     process = None
     try:
         with shared.defer_termination():
             process = subprocess.Popen(["docker", "start", "--attach", "--interactive", name],
                                        env=local.environment(), stdin=subprocess.PIPE,
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            capture.attach(process)
         # A dedicated thread avoids blocking the controller on a stopped daemon's stdin pipe.
         def send():
             process.stdin.write(data)
@@ -174,7 +181,10 @@ def attach_worker(name, data):
         return process
     except BaseException:
         if process is not None:
-            shared.stop_process_group(process)
+            try:
+                shared.stop_process_group(process)
+            except Exception as cleanup:
+                diagnostics.failure(capture.folder.parent, capture.origin, "attach-cleanup", cleanup, cleanup=True)
         raise
 
 
@@ -189,19 +199,11 @@ def await_started(name, run_id, deadline):
 
 
 def runtime_directory(plan):
-    return ROOT / plan["artifactRuntime"]["directory"] if "artifactRuntime" in plan else local.MODULE / "target"
+    return ROOT / plan["artifactRuntime"]["directory"]
 
 
 def verify_artifacts(plan):
-    if "artifactRuntime" not in plan:
-        return
-    runtime = plan["artifactRuntime"]
-    folder = runtime_directory(plan).resolve()
-    if not folder.is_relative_to(ROOT.resolve()) or not folder.is_dir():
-        raise ValueError("Artifact runtime must be an existing local bundle")
-    actual = {str(path.relative_to(folder)): evidence.file_digest(path) for path in sorted(folder.rglob("*")) if path.is_file()}
-    if actual != runtime["sha256"]:
-        raise ValueError("Frozen artifact bundle changed")
+    artifacts.verify(plan["artifactRuntime"])
 
 
 def container_check(info, plan, network, alias):
@@ -226,6 +228,7 @@ def launch(plan, digest, directory, key, *, coordinator_class="CapacityLive", of
     network = run_id + "-net"
     egress = run_id + "-egress"
     names, attached = [], []
+    captures = []
     primary = None
     stage = "create"
     workload_deadline = time.monotonic() + LIMITS["workloadSeconds"]
@@ -245,16 +248,21 @@ def launch(plan, digest, directory, key, *, coordinator_class="CapacityLive", of
         for alias in aliases:
             name = run_id + "-" + alias
             names.append(name)
-            (directory / alias).mkdir()
+            diagnostics.private_dir(directory / alias)
             java = ["java", "-Xms1024m", "-Xmx1024m", "-XX:+UseG1GC", "-XX:-HeapDumpOnOutOfMemoryError",
+                    "-Dlog4j.configurationFile=classpath:capacity-log4j2.properties",
+                    "-Dcapacity.raw.level=" + ("ALL" if plan["capture"]["raw"] else "OFF"),
+                    "-DSS_LOG_LEVEL=info", "-DSS_LOG_TARGET=stdout",
                     "-Dcapacity.process=" + alias, "-Dcapacity.evidence=/evidence",
                     "-Dcapacity.live.plan=/evidence/plan.json", "-Dcapacity.live.execute=" + run_id,
-                    "-Dcapacity.live.digest=" + digest, "-cp", "/work/test-classes:/work/classes:/work/capacity/lib/*"]
-            if "artifactRuntime" in plan:
-                java[-1] = "/work/runner.jar:/work/lib/*"
+                    "-Dcapacity.live.digest=" + digest, "-cp", "/work/runner.jar:/work/lib/*"]
+            if offline_probe and coordinator_class != "CapacityHeadroom":
+                java[-1] += ":/work/fixtures/*"
             if offline_probe:
                 java.insert(1, "-Dcapacity.offline=true")
-            entry = [PACKAGE + coordinator_class] if alias == "manager" else [PACKAGE + "CapacityProcess", "1", "2048", "1024", "2"]
+            if coordinator_class == "CapacitySmoke":
+                java.insert(1, "-Dcapacity.packaged.smoke=true")
+            entry = [PACKAGE + coordinator_class] if alias == "manager" else [PACKAGE + ("TestCapacityProcess" if offline_probe and coordinator_class != "CapacityHeadroom" else "CapacityProcess"), "1", "2048", "1024", "2"]
             if core:
                 if offline_probe and coordinator_class != "CapacityCoreProbe":
                     raise ValueError("Offline core launch requires fixed fake-only entry point")
@@ -277,11 +285,11 @@ def launch(plan, digest, directory, key, *, coordinator_class="CapacityLive", of
                                                                        "imageId": info["Image"]})
         # Manager waits for registration; credential receipt precedes each worker's TaskManager.
         stage = "start"
-        if not core:
-            local.docker("start", names[0])
-        for name in (names if core else names[1:]):
+        for name in names:
+            capture = diagnostics.Streams(directory, name[len(run_id) + 1:], plan["capture"]["raw"])
+            captures.append(capture)
             with shared.defer_termination():
-                attached.append(attach_worker(name, packet(key, run_id, digest)))
+                attached.append(attach_worker(name, b"" if name.endswith("-manager") else packet(key, run_id, digest), capture))
         if plan.get("fault"):
             deadline = time.monotonic() + 90
             while True:
@@ -304,27 +312,50 @@ def launch(plan, digest, directory, key, *, coordinator_class="CapacityLive", of
         for name in names:
             await_started(name, run_id, min(workload_deadline, time.monotonic() + 30))
         stage = "workload"
-        for name in names:
-            remaining = workload_deadline - time.monotonic()
-            if remaining <= 0:
+        running = set(names)
+        while running:
+            if time.monotonic() >= workload_deadline:
                 raise TimeoutError("Workload deadline exceeded")
-            local.docker("wait", name, timeout=remaining)
-            info = local.inspect_owned(name, run_id)
-            if info["State"]["ExitCode"] != 0 or info["State"].get("OOMKilled"):
-                raise RuntimeError("Live worker/job failed")
+            for name in list(running):
+                state = local.inspect_owned(name, run_id)["State"]
+                if state["Running"]:
+                    continue
+                if state["ExitCode"] != 0 or state.get("OOMKilled"):
+                    diagnostics.failure(directory, "controller", "container-exit:" + name[len(run_id) + 1:], RuntimeError())
+                    raise RuntimeError("Live worker/job failed")
+                running.remove(name)
+            if running:
+                time.sleep(.1)
     except BaseException as error:
         primary = error
+        diagnostics.failure(directory, "controller", stage, error)
         raise
     finally:
         with shared.protect_cleanup():
             failures = []
+            capture_failures = []
+            try:
+                path = directory / "stop-request.json"
+                if not path.exists():
+                    evidence.write_json(path, {"reason": "BOUNDED_TEARDOWN"})
+                # Give workers a bounded opportunity to close and retain partial evidence.
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if all((directory / f"worker-{worker}/partial-terminal-metrics.json").exists()
+                           for worker in range(plan["workload"]["workers"])):
+                        break
+                    time.sleep(.05)
+            except Exception as error:
+                diagnostics.failure(directory, "controller", "stop-request", error, cleanup=True)
             with ThreadPoolExecutor(max_workers=5) as pool:
-                futures = [pool.submit(local.stop_container, name, run_id) for name in names]
+                futures = [pool.submit(stop_captured_container, name, run_id, directory) for name in names]
                 for future in futures:
                     try:
-                        future.result(timeout=100)
+                        if future.result(timeout=100) is False:
+                            capture_failures.append("exit-state")
                     except BaseException as error:
                         failures.append(type(error).__name__)
+                        diagnostics.failure(directory, "controller", "container-cleanup", error, cleanup=True)
             with ThreadPoolExecutor(max_workers=4) as pool:
                 futures = [pool.submit(shared.stop_process_group, process) for process in attached]
                 for future in futures:
@@ -337,11 +368,57 @@ def launch(plan, digest, directory, key, *, coordinator_class="CapacityLive", of
                     local.remove_network(name, run_id, internal=internal)
                 except BaseException as error:
                     failures.append(type(error).__name__)
-            evidence.write_json(directory / "cleanup.json", {"localComplete": not failures, "failures": failures,
-                                                            "primaryFailureType": type(primary).__name__ if primary else None,
-                                                            "primaryFailureStage": stage if primary else None})
-            if failures and primary is None:
-                raise RuntimeError("Local cleanup incomplete")
+                    diagnostics.failure(directory, "controller", "network-cleanup", error, cleanup=True)
+            for capture in captures:
+                try:
+                    capture.finish()
+                    if (capture.stats["incompleteStreams"] or capture.stats["captureFailures"]
+                            or any(s["captureFailureSentinels"] for s in capture.stats["streams"].values())):
+                        capture_failures.append(capture.origin)
+                except Exception as error:
+                    capture_failures.append(capture.origin + ":" + type(error).__name__)
+                    diagnostics.failure(directory, "controller", "stream-capture", error, cleanup=True)
+            try:
+                evidence.write_json(directory / "cleanup.json", {"localComplete": not failures, "failures": failures,
+                                                                "captureComplete": not capture_failures, "captureFailures": capture_failures,
+                                                                "primaryFailureType": type(primary).__name__ if primary else None,
+                                                                "primaryFailureStage": stage if primary else None})
+            except Exception as error:
+                diagnostics.failure(directory, "controller", "cleanup-report", error, cleanup=True)
+                if primary is None:
+                    raise
+            if (failures or capture_failures) and primary is None:
+                raise RuntimeError("Local cleanup or capture incomplete")
+
+
+def stop_captured_container(name, run_id, directory):
+    """Retain terminal state before owned removal; capture failure cannot skip cleanup."""
+    captured = True
+    try:
+        info = local.inspect_owned(name, run_id)
+        if info:
+            if info["State"].get("Paused"):
+                local.docker("unpause", info["Id"], timeout=10)
+            if info["State"]["Running"]:
+                try:
+                    local.docker("stop", "--time", "30", info["Id"], timeout=35)
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                    local.docker("kill", info["Id"], timeout=10)
+            state = local.inspect_owned(name, run_id)["State"]
+            alias = name[len(run_id) + 1:]
+            folder = diagnostics.private_dir(Path(directory) / alias)
+            path = folder / "exit-state.json"
+            if not path.exists():
+                evidence.write_json(path, {key: state.get(key) for key in ("Status", "ExitCode", "OOMKilled", "StartedAt", "FinishedAt")})
+    except Exception as error:
+        captured = False
+        try:
+            diagnostics.failure(directory, "controller", "exit-capture", error, cleanup=True)
+        except Exception:
+            pass  # Resource cleanup below remains mandatory even with an unavailable filesystem.
+    finally:
+        local.stop_container(name, run_id)
+    return captured
 
 
 def check_table(connection, plan):
@@ -372,13 +449,11 @@ def snapshot(connection, plan, directory, context, sample):
                        (target_name(plan), events * 3 + 1), timeout=30)
         metadata = {"queryId": cursor.sfqid, "context": context, "runId": plan["runId"],
                     "target": plan["target"], "startedAt": started}
-        if plan.get("snapshotTiming") == "MONOTONIC_V1":
-            metadata.update(startedMonotonicNanos=started_mono, clockProcess=os.getpid())
+        metadata.update(startedMonotonicNanos=started_mono, clockProcess=os.getpid())
         evidence.export_snapshot(cursor, directory / sample, metadata, events)
     # Completion timestamps are separate immutable records; index is written only after complete export.
     finished = {"finishedAt": shared.utc()}
-    if plan.get("snapshotTiming") == "MONOTONIC_V1":
-        finished.update(finishedMonotonicNanos=time.monotonic_ns(), clockProcess=os.getpid())
+    finished.update(finishedMonotonicNanos=time.monotonic_ns(), clockProcess=os.getpid())
     evidence.write_json(directory / (sample + "-finished.json"), finished)
 
 
@@ -398,26 +473,19 @@ def verify_snapshot_timing(directory, plan, workload):
     initial = evidence.read_json(directory / "initial/snapshot.json")
     final = evidence.read_json(directory / "final/snapshot.json")
     finishes = [evidence.read_json(directory / (label + "-finished.json")) for label in ("initial", "final")]
-    if plan.get("snapshotTiming") == "MONOTONIC_V1":
-        terminal = evidence.read_json(directory / "workload-finished.json")
-        records = [terminal, initial, final, *finishes]
-        if any(type(item.get("clockProcess")) is not int or item["clockProcess"] != terminal["clockProcess"] for item in records):
-            raise ValueError("Snapshot monotonic clock identity mismatch")
-        times = [terminal.get("finishedMonotonicNanos"), initial.get("startedMonotonicNanos"),
-                 finishes[0].get("finishedMonotonicNanos"), final.get("startedMonotonicNanos"),
-                 finishes[1].get("finishedMonotonicNanos")]
-        if any(type(value) is not int or value < 0 for value in times) or times != sorted(times):
-            raise ValueError("Snapshot monotonic ordering invalid")
-        if times[3] - times[2] < plan["limits"]["snapshotWaitSeconds"] * 10**9:
-            raise ValueError("Final snapshot too early")
-    else:
-        parse = datetime.fromisoformat
-        if parse(initial["startedAt"]) < parse(workload["finishedAt"]):
-            raise ValueError("Snapshot precedes terminal job")
-        if (parse(final["startedAt"]) - parse(finishes[0]["finishedAt"])).total_seconds() < 120:
-            raise ValueError("Final snapshot too early")
-        if any(parse(finish["finishedAt"]) < parse(sample["startedAt"]) for finish, sample in zip(finishes, (initial, final))):
-            raise ValueError("Snapshot timestamps invalid")
+    if plan.get("snapshotTiming") != "MONOTONIC_V1":
+        raise ValueError("Historical timing requires the pinned historical revision")
+    terminal = evidence.read_json(directory / "workload-finished.json")
+    records = [terminal, initial, final, *finishes]
+    if any(type(item.get("clockProcess")) is not int or item["clockProcess"] != terminal["clockProcess"] for item in records):
+        raise ValueError("Snapshot monotonic clock identity mismatch")
+    times = [terminal.get("finishedMonotonicNanos"), initial.get("startedMonotonicNanos"),
+             finishes[0].get("finishedMonotonicNanos"), final.get("startedMonotonicNanos"),
+             finishes[1].get("finishedMonotonicNanos")]
+    if any(type(value) is not int or value < 0 for value in times) or times != sorted(times):
+        raise ValueError("Snapshot monotonic ordering invalid")
+    if times[3] - times[2] < plan["limits"]["snapshotWaitSeconds"] * 10**9:
+        raise ValueError("Final snapshot too early")
 
 
 def reconcile(directory, plan, submitted_count=None):
@@ -425,6 +493,29 @@ def reconcile(directory, plan, submitted_count=None):
     with tempfile.TemporaryDirectory(prefix="capacity-verify-") as scratch:
         return evidence.verify(directory / "truth.db", plan["workload"], plan["runId"],
                                [directory / "initial", directory / "final"], Path(scratch) / "seen.db", submitted_count)
+
+
+def verify_checkpoints(workload, source):
+    checkpoints = workload.get("checkpoints")
+    if (workload.get("checkpointScheduling") != "FLINK_PERIODIC" or not isinstance(checkpoints, list)
+            or len(checkpoints) > 62):
+        raise ValueError("Periodic checkpoint evidence unavailable")
+    expected = []
+    for identity, completed in source["completed"].items():
+        if identity not in source["snapshots"]:
+            continue
+        snapshot = source["snapshots"][identity]
+        if type(snapshot) is not int or type(completed) is not int or completed < snapshot:
+            raise ValueError("Checkpoint evidence invalid")
+        expected.append(dict(id=int(identity), status="COMPLETED",
+            sourceSnapshotElapsedNanos=snapshot - source["startNanos"],
+            completedElapsedNanos=completed - source["startNanos"],
+            sourceSnapshotToNotificationNanos=completed - snapshot,
+            nextSourceIndex=source["offsets"][identity]))
+    expected.sort(key=lambda item: item["sourceSnapshotElapsedNanos"])
+    if checkpoints != expected:
+        raise ValueError("Checkpoint evidence differs from source observations")
+    return checkpoints
 
 
 def verify_run(directory):
@@ -438,20 +529,13 @@ def verify_run(directory):
     source = evidence.read_json(directory / "source.json")
     if source.get("loadScreen") != load:
         raise ValueError("Source/workload load evidence mismatch")
-    planned_checkpoints = list(range(plan["workload"]["checkpoint"], plan["workload"]["warmup"] + plan["workload"]["duration"],
-                                     plan["workload"]["checkpoint"]))
-    checkpoints = workload.get("checkpoints", [])
-    if (len(checkpoints) != len(planned_checkpoints) or any(checkpoint.get("status") not in
-            ("COMPLETED", "MISSED_SCHEDULE_NO_CATCHUP")
-            or checkpoint.get("scheduledElapsedNanos") != second * 10**9
-            for checkpoint, second in zip(checkpoints, planned_checkpoints))):
-        raise ValueError("Required checkpoint evidence incomplete")
+    checkpoints = verify_checkpoints(workload, source)
     if (workload.get("evidence") != "REAL_SDK_EXTERNAL_RECONCILIATION_REQUIRED"
             or workload.get("sourceSinkTaskBoundary") != plan["sourceSinkTaskBoundary"]
             or workload.get("emittedEvents") != load["emittedEvents"]
-            or workload.get("measurementValidity") != "COMPLETE_BOUNDARY_METRICS"
+            or (not load["budgetCensored"] and workload.get("measurementValidity") != "COMPLETE_BOUNDARY_METRICS")
             or workload.get("jobStatus") != "FINISHED"
-            or workload.get("sourceMeasurement", {}).get("sourceFlowBalanceValid") is not True):
+            or (not load["budgetCensored"] and workload.get("sourceMeasurement", {}).get("sourceFlowBalanceValid") is not True)):
         raise ValueError("Source/load/measurement evidence incomplete")
     cleanup = evidence.read_json(directory / "cleanup.json")
     stop_reasons = [] if cleanup["localComplete"] else ["LOCAL_CLEANUP_FAILED"]
@@ -474,13 +558,10 @@ def verify_run(directory):
         identities.add(process["processIdentity"])
         container_ids.add(container["id"])
         metrics = evidence.read_json(folder / "terminal-metrics.json")["flinkMetrics"]
-        if "artifactRuntime" in plan:
-            origins = evidence.read_json(folder / "class-origins.json")
-            if (not origins["connector"].startswith("file:/work/lib/snowflake-streaming-flink-")
-                    or not origins["connector"].endswith(".jar")
-                    or origins["sdk"] != "file:/work/lib/snowpipe-streaming-1.8.1.jar"
-                    or origins["runner"] != "file:/work/runner.jar"):
-                raise ValueError("Demo did not load frozen runtime JARs")
+        origins = evidence.read_json(folder / "class-origins.json")
+        expected_origins = plan["artifactRuntime"]["origins"]
+        if any(origins.get(key) != expected_origins[key] for key in ("connector", "sdk", "runner")):
+            raise ValueError("Worker did not load the pinned runtime JARs")
         worker_counters = {}
         for suffix in ("numRecordsSendErrors", "numIngestLifecycleFailures", "numIngestCleanupErrors", "numIngestStatusReadErrors"):
             values = [value for name, value in metrics.items() if name.endswith("." + suffix)]
@@ -495,7 +576,7 @@ def verify_run(directory):
             raise ValueError("Worker submission count unavailable")
         total_submitted += counts[0]
         samples = done["resourceSamples"]
-        if not 2 <= samples <= 150:
+        if not 1 <= samples <= 150:
             raise ValueError("Memory time-series unavailable")
         series = [evidence.read_json(folder / f"resource-{index}.json") for index in range(samples)]
         for sample in series:
@@ -503,22 +584,20 @@ def verify_run(directory):
                 raise ValueError("Process/container memory unavailable")
         measured = [sample for sample in series if plan["workload"]["warmup"] <=
                     (sample["elapsedNanos"] - start_nanos) / 1e9 <= plan["workload"]["warmup"] + plan["workload"]["duration"]]
-        if len(measured) < max(2, plan["workload"]["duration"] // 5 - 2):
+        if not load["budgetCensored"] and len(measured) < max(2, plan["workload"]["duration"] // 5 - 2):
             raise ValueError("Insufficient measured-window resource samples")
         if any((right["elapsedNanos"] - left["elapsedNanos"]) / 1e9 > 10 for left, right in zip(measured, measured[1:])):
             raise ValueError("Resource observation gap exceeds 10 seconds")
-        span = (measured[-1]["elapsedNanos"] - measured[0]["elapsedNanos"]) / 1e9
-        growth = measured[-1]["containerMemoryBytes"] - measured[0]["containerMemoryBytes"]
+        span = (measured[-1]["elapsedNanos"] - measured[0]["elapsedNanos"]) / 1e9 if measured else 0
+        growth = measured[-1]["containerMemoryBytes"] - measured[0]["containerMemoryBytes"] if measured else None
         resource_reports.append({"worker": worker, "samples": samples, "measuredSamples": len(measured),
                                  "submittedEvents": counts[0], "activeWriter": counts[0] > 0,
                                  "rssFirstBytes": series[0]["processRssBytes"], "rssLastBytes": series[-1]["processRssBytes"],
                                  "containerPeakBytes": max(sample["containerMemoryBytes"] for sample in series),
                                  "measuredContainerGrowthBytes": growth,
                                   "measuredContainerGrowthBytesPerSecond": growth / span if span else None,
-                                  "headroomDiagnostic": "PEAK_AT_OR_ABOVE_85_PERCENT" if max(sample["containerMemoryBytes"] for sample in series) >= .85 * 2048 * 1048576 else "PEAK_BELOW_85_PERCENT",
                                   "sourceSchedulingSamples": source_backlog(series, plan["workload"], plan.get("schedule")),
-                                 "stability": "SHORT_WINDOW_NOT_SUSTAINED" if plan["workload"]["duration"] < 120 else
-                                     "BOUNDED_WINDOW_NO_LARGE_GROWTH" if growth <= 64 * 1048576 else "GROWTH_REVIEW_REQUIRED"})
+                                  "stability": "OBSERVATION_ONLY_NOT_SUSTAINED_QUALIFICATION"})
     if total_submitted != load["emittedEvents"]:
         stop_reasons.append("SUBMITTED_EMITTED_COUNT_MISMATCH")
     initial = evidence.read_json(directory / "initial/snapshot.json")
@@ -538,17 +617,19 @@ def verify_run(directory):
     verdict["measurementAvailability"] = {"ackRate": None, "ackLatency": None, "nativeClientCount": None,
                                            "nativeChannelCount": None, "sdkOutstandingRows": None,
                                            "visibleRate": None, "reason": "NO_VERIFIED_EXPORTED_MEASUREMENT_NO_NEW_OBSERVER"}
-    checkpoint_times = sorted(checkpoint["triggerToCompletionNanos"] / 1e9 for checkpoint in checkpoints if checkpoint["status"] == "COMPLETED")
+    checkpoint_times = sorted(checkpoint["sourceSnapshotToNotificationNanos"] / 1e9 for checkpoint in checkpoints if checkpoint["status"] == "COMPLETED")
     import math
-    verdict["checkpointSeconds"] = {"count": len(checkpoint_times),
+    verdict["checkpointSeconds"] = {"scope": "SOURCE_SNAPSHOT_TO_COMPLETION_NOTIFICATION", "count": len(checkpoint_times),
                                     "p50": checkpoint_times[max(0, math.ceil(len(checkpoint_times) * .5) - 1)] if checkpoint_times else None,
                                     "p95": checkpoint_times[max(0, math.ceil(len(checkpoint_times) * .95) - 1)] if checkpoint_times else None,
                                     "max": max(checkpoint_times) if checkpoint_times else None}
     verdict["scope"] = "LOCAL_MACHINE_TRIAL_NOT_SUSTAINED_CAPACITY_QUALIFICATION"
     verdict["loadAttainment"] = load["loadAttainment"]
-    verdict["checkpointOutcome"] = {"planned": len(planned_checkpoints), "completed": len(checkpoint_times),
-                                     "missedScheduledOpportunities": len(planned_checkpoints) - len(checkpoint_times),
-                                     "records": checkpoints, "jobStatus": workload["jobStatus"]}
+    starts = [item["sourceSnapshotElapsedNanos"] for item in checkpoints]
+    verdict["checkpointOutcome"] = {"scheduling": "FLINK_PERIODIC", "requestedIntervalSeconds": plan["workload"]["checkpoint"],
+        "completed": len(checkpoints), "sourceSnapshotStartIntervalsNanos": [right-left for left,right in zip(starts,starts[1:])],
+        "records": checkpoints, "jobStatus": workload["jobStatus"],
+        "scope": "SOURCE_OBSERVED_CHECKPOINTS_NOT_TRIGGER_REQUEST_TIMES"}
     verdict["ackAndLifecycle"] = {"state": "NO_RECORDED_FAILURE" if not any(reason.startswith("worker-") for reason in stop_reasons) else "FAILED",
                                    "workers": reliability, "ackLatency": None}
     verdict["cleanup"] = cleanup
@@ -558,17 +639,20 @@ def verify_run(directory):
         writers = []
         for worker, resource in enumerate(resource_reports):
             observed = verify_writer(directory / f"worker-{worker}/writer.json", plan, resource["submittedEvents"], worker)
-            if (observed["startNanos"] != start_nanos
-                    or sum(item["kind"] == "periodic" for item in observed["drains"]) != len(checkpoint_times)):
+            if observed["startNanos"] != start_nanos:
                 raise ValueError("Flink writer clock/checkpoint drain mismatch")
             writers.append(observed)
-        verdict["writer"] = {"workers": writers, "measuredReturnedRowsPerSecond": sum(item["measuredReturnedRowsPerSecond"] for item in writers),
-                             "measuredReturnedEvents": sum(item["measuredReturnedEvents"] for item in writers),
-                             "scope": "PRODUCTION_WRITER_CALL_RETURN_NOT_ACK_OR_VISIBILITY"}
+        verdict["writer"] = {"workers": writers, "measuredReturnedRowsPerSecond": None if load["budgetCensored"] else sum(item["measuredReturnedRowsPerSecond"] for item in writers),
+                              "measuredReturnedEvents": sum(item["measuredReturnedEvents"] for item in writers),
+                              "fullWindowObserved": not load["budgetCensored"],
+                              "scope": "PRODUCTION_WRITER_CALL_RETURN_NOT_ACK_OR_VISIBILITY"}
+    verdict["demandBudget"] = plan["demandBudget"]
+    verdict["stopping"] = {"reason": load["stopReason"], "budgetCensored": load["budgetCensored"],
+                            "observedIntakeSeconds": load["observedIntakeSeconds"]}
     return verdict
 
 
-def source_backlog(series, work, schedule=None):
+def source_backlog(series, work, schedule="QUOTA_10MS_V1"):
     """Source scheduling demand, never server/SDK backlog. Samples belong to the source worker only."""
     samples = []
     for item in series:
@@ -579,9 +663,8 @@ def source_backlog(series, work, schedule=None):
         # Independent schedule counting by second/profile, inclusive of the due-at-zero event.
         seconds, remainder = divmod(elapsed, 10**9)
         active_rate = work["rate"] * (2 if work["profile"] == "burst" else 1)
-        in_second = min(work["rate"], remainder * active_rate // 10**9 + 1)
-        if schedule == "BATCHED_10MS_V1":
-            in_second = min(work["rate"], (remainder // 10000000 + 1) * (work["rate"] // 100))
+        tick_end = (remainder // 10000000 + 1) * 10000000
+        in_second = min(work["rate"], (tick_end * active_rate + 10**9 - 1) // 10**9)
         due = min(evidence.validate_workload(work), seconds * work["rate"] + in_second)
         samples.append({"elapsedNanos": elapsed, "due": due, "emitted": item["sourceEmitted"],
                         "schedulingBacklog": max(0, due - item["sourceEmitted"])})
@@ -591,6 +674,15 @@ def source_backlog(series, work, schedule=None):
 def verify_writer(path, plan, submitted, worker=None):
     report = evidence.read_json(path)
     work = plan["workload"]
+    metadata = dict(clock="MONOTONIC_SOURCE_EPOCH_SAME_LINUX_KERNEL",
+                    intervalStartNanos=work["warmup"] * 10**9,
+                    intervalEndExclusiveNanos=(work["warmup"] + work["duration"]) * 10**9,
+                    denominatorSeconds=work["duration"],
+                    cohort="EXCLUDE_WARMUP_IDENTITIES_AND_POST_WINDOW_COMPLETIONS",
+                    requestedCadenceSeconds=work["checkpoint"],
+                    drainScope="WRITER_FLUSH_TO_DURABLE_COMPLETION_NOT_CHECKPOINT_TRIGGER")
+    if any(report.get(key) != value for key, value in metadata.items()):
+        raise ValueError("Writer interval/cadence metadata mismatch")
     buckets = report["returnedPerSecond"]
     cohort = report["measurementCohortPerSecond"]
     post = report["postWindowReturnedEvents"]
@@ -632,13 +724,16 @@ def verify_writer(path, plan, submitted, worker=None):
         previous_count = drain["returnedThroughDrain"]
     if drains[-1]["returnedThroughDrain"] != submitted:
         raise ValueError("Terminal drain did not cover submitted records")
+    starts = [item["enteredElapsedNanos"] for item in drains if item["kind"] == "periodic"]
+    if report.get("periodicStartIntervalsNanos") != [right - left for left, right in zip(starts, starts[1:])]:
+        raise ValueError("Writer periodic start intervals mismatch")
     return report
 
 
 def verify_core(directory, plan):
     work = plan["workload"]
     workload = evidence.read_json(directory / "workload.json")
-    load = screen.verify(work, workload["loadScreen"])
+    load = screen.verify(work, workload["loadScreen"], stage="CORE_APPEND_RETURN")
     count = load["emittedEvents"]
     if workload["jobStatus"] != "FINISHED" or workload["emittedEvents"] != count:
         raise ValueError("Core did not finish")
@@ -652,6 +747,9 @@ def verify_core(directory, plan):
             or sum(item["status"] == "COMPLETED" for item in schedule) != sum(item["kind"] == "periodic" for item in writer["drains"])):
         raise ValueError("Core periodic drain schedule invalid")
     folder = directory / "worker-0"
+    origins = evidence.read_json(folder / "class-origins.json")
+    if any(origins.get(key) != plan["artifactRuntime"]["origins"][key] for key in ("connector", "sdk", "runner")):
+        raise ValueError("Core did not load the pinned runtime JARs")
     process = evidence.read_json(folder / "process.json")
     done = evidence.read_json(folder / "export-complete.json")
     container = evidence.read_json(folder / "container.json")
@@ -667,14 +765,14 @@ def verify_core(directory, plan):
     if metrics["numRecordsSend"] != count:
         stop.append("SUBMITTED_RETURNED_MISMATCH")
     samples = done["resourceSamples"]
-    if type(samples) is not int or not 2 <= samples <= 150:
+    if type(samples) is not int or not 1 <= samples <= 150:
         raise ValueError("Core resources unavailable")
     series = [evidence.read_json(folder / f"resource-{index}.json") for index in range(samples)]
     for item in series:
         if any(type(item.get(field)) is not int or item[field] <= 0 for field in ("processRssBytes", "containerMemoryBytes")):
             raise ValueError("Core memory unavailable")
     measured = [item for item in series if work["warmup"] <= (item["elapsedNanos"] - workload["startNanos"]) / 1e9 <= work["warmup"] + work["duration"]]
-    if len(measured) < max(2, work["duration"] // 5 - 2) or any(
+    if (not load["budgetCensored"] and len(measured) < max(2, work["duration"] // 5 - 2)) or any(
             not 0 < right["elapsedNanos"] - left["elapsedNanos"] <= 10 * 10**9 for left, right in zip(measured, measured[1:])):
         raise ValueError("Core resource observation gap")
     context = evidence.read_json(directory / "context.json")
@@ -688,12 +786,34 @@ def verify_core(directory, plan):
     cleanup = evidence.read_json(directory / "cleanup.json")
     if not cleanup["localComplete"]:
         stop.append("LOCAL_CLEANUP_FAILED")
+    writer = dict(writer, nominalWindowReturnedRowsPerSecond=writer["measuredReturnedRowsPerSecond"],
+                  measuredReturnedRowsPerSecond=None if load["budgetCensored"] else writer["measuredReturnedRowsPerSecond"],
+                  fullWindowObserved=not load["budgetCensored"])
     verdict.update(loadScreen=load, loadAttainment=load["loadAttainment"], writer=writer,
+                   demandBudget=plan["demandBudget"],
+                   stopping={"reason": load["stopReason"], "budgetCensored": load["budgetCensored"],
+                             "observedIntakeSeconds": load["observedIntakeSeconds"]},
                    drainSchedule=schedule, ackAndLifecycle={"counters": metrics}, cleanup=cleanup,
                    resources={"samples": series, "containerPeakBytes": max(item["containerMemoryBytes"] for item in series),
-                              "measuredContainerGrowthBytes": measured[-1]["containerMemoryBytes"] - measured[0]["containerMemoryBytes"]},
+                               "measuredContainerGrowthBytes": measured[-1]["containerMemoryBytes"] - measured[0]["containerMemoryBytes"] if measured else None},
                    continuation={"safe": not stop, "stopReasons": stop},
                    scope="LOCAL_CORE_TRIAL_NOT_ACK_RATE_OR_SUSTAINED_CAPACITY")
+    return verdict
+
+
+def verify_completed_run(directory):
+    """Include the outer supervisor, whose evidence is unavailable inside the live child."""
+    verdict = verify_run(directory)
+    if verdict["cleanup"].get("captureComplete") is not True:
+        verdict["continuation"]["safe"] = False
+        verdict["continuation"]["stopReasons"].append("LOCAL_CAPTURE_FAILED")
+    supervisor = evidence.read_json(Path(directory) / "supervisor-cleanup.json")
+    verdict["cleanup"]["supervisor"] = supervisor
+    for field, reason in (("complete", "SUPERVISOR_CLEANUP_FAILED"),
+                          ("captureComplete", "SUPERVISOR_CAPTURE_FAILED")):
+        if supervisor.get(field) is not True:
+            verdict["continuation"]["safe"] = False
+            verdict["continuation"]["stopReasons"].append(reason)
     return verdict
 
 
@@ -703,10 +823,13 @@ def execute_child(args):
     if {name: config[name] for name in shared.SAFE_FIELDS} != plan["identity"]:
         raise ValueError("Resolved connection differs from approved identity")
     directory = ROOT / ".integration-runs" / plan["runId"]
-    directory.mkdir(mode=0o700, parents=True)
+    # Supervisor may have created only its capture folder; never reuse started account work.
+    if (directory / "plan.json").exists() or (directory / "create-intent.json").exists():
+        raise ValueError("Run identity already used")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     evidence.write_json(directory / "plan.json", plan)
     runtime = runtime_directory(plan)
-    compiled = list(runtime.rglob("*")) if "artifactRuntime" in plan else list((runtime / "classes").rglob("*")) + list((runtime / "test-classes").rglob("*")) + list((runtime / "capacity/lib").glob("*.jar"))
+    compiled = list(runtime.rglob("*"))
     evidence.write_json(directory / "compiled.json", {str(path.relative_to(runtime)): evidence.file_digest(path)
                                                      for path in sorted(compiled) if path.is_file()})
     status = {"state": "INCOMPLETE", "deliveryQualification": "INCONCLUSIVE"}
@@ -724,14 +847,10 @@ def execute_child(args):
             evidence.write_json(directory / "created.json", {"queryId": query_id, "target": target})
             check_table(connection, plan)
             launch(plan, digest, directory, key)
-            if plan.get("snapshotTiming") == "MONOTONIC_V1":
-                evidence.write_json(directory / "workload-finished.json", {
-                    "finishedMonotonicNanos": time.monotonic_ns(), "clockProcess": os.getpid()})
+            evidence.write_json(directory / "workload-finished.json", {
+                "finishedMonotonicNanos": time.monotonic_ns(), "clockProcess": os.getpid()})
             snapshot(connection, plan, directory, context, "initial")
-            if plan.get("snapshotTiming") == "MONOTONIC_V1":
-                wait_snapshot_deadline(directory, LIMITS["snapshotWaitSeconds"])
-            else:
-                time.sleep(120)
+            wait_snapshot_deadline(directory, LIMITS["snapshotWaitSeconds"])
             snapshot(connection, plan, directory, context, "final")
         evidence.write_json(directory / "snapshot-verdict.json", reconcile(directory, plan))
         verdict = verify_run(directory)
@@ -744,6 +863,7 @@ def execute_child(args):
         status["state"] = "MEASURED_" + verdict["loadAttainment"] + "_NOT_CAPACITY_QUALIFIED"
     except BaseException as error:
         status["failureType"] = type(error).__name__
+        diagnostics.failure(directory, "controller", "execute", error)
         raise
     finally:
         shared.write_json(directory / "status.json", status | {"finishedAt": shared.utc()})
@@ -767,10 +887,7 @@ def run(args):
         raise ValueError("Insufficient Docker memory headroom; do not expand infrastructure automatically")
     if shutil.disk_usage(ROOT).free < 6 * 1024**3:
         raise ValueError("At least 6 GiB free artifact space is required before a trial")
-    if "artifactRuntime" in plan:
-        verify_artifacts(plan)
-    else:
-        build()
+    verify_artifacts(plan)
     if sources() != plan["sourceDigests"]:
         raise ValueError("Source changed during preparation")
     # Supervise all native connector calls; only this subprocess receives host connection settings.
@@ -783,21 +900,39 @@ def run(args):
     env = local.environment() | {name: value for name, value in os.environ.items()
                                  if name.startswith("SNOWFLAKE_") and name not in ("SNOWFLAKE_URL", "SNOWFLAKE_LIVE_VALIDATION")}
     primary = None
+    directory = ROOT / ".integration-runs" / plan["runId"]
+    directory.mkdir(mode=0o700, parents=True)
+    capture = diagnostics.Streams(directory, "controller", plan["capture"]["raw"])
+    process = None
     try:
-        shared.run_process(command, env, LIMITS["trialSeconds"])
+        with shared.defer_termination():
+            process = subprocess.Popen(command, env=env, start_new_session=True,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            capture.attach(process)
+        if process.wait(timeout=LIMITS["trialSeconds"]) != 0:
+            raise RuntimeError("Controller failed; use offline diagnose")
     except BaseException as error:
         primary = error
+        diagnostics.failure(directory, "controller", "supervisor", error)
         raise
     finally:
         # Child SIGKILL/native-call stalls cannot bypass owner-checked parent container cleanup.
         with shared.protect_cleanup():
             cleanup_failures = []
+            capture_failures = []
+            if process is not None:
+                try:
+                    shared.stop_process_group(process)
+                except Exception as error:
+                    cleanup_failures.append(type(error).__name__)
+                    diagnostics.failure(directory, "controller", "process-cleanup", error, cleanup=True)
             aliases = ([] if plan.get("executor") == "core" else ["manager"]) + [f"worker-{number}" for number in range(plan["workload"]["workers"])]
             with ThreadPoolExecutor(max_workers=5) as pool:
-                futures = [pool.submit(local.stop_container, plan["runId"] + "-" + alias, plan["runId"]) for alias in aliases]
+                futures = [pool.submit(stop_captured_container, plan["runId"] + "-" + alias, plan["runId"], directory) for alias in aliases]
                 for future in futures:
                     try:
-                        future.result(timeout=100)
+                        if future.result(timeout=100) is False:
+                            capture_failures.append("exit-state")
                     except Exception as error:
                         cleanup_failures.append(type(error).__name__)
             for suffix, internal in (("-net", True), ("-egress", False)):
@@ -805,20 +940,34 @@ def run(args):
                     local.remove_network(plan["runId"] + suffix, plan["runId"], internal=internal)
                 except Exception as error:
                     cleanup_failures.append(type(error).__name__)
+            try:
+                capture.finish()
+                if (capture.stats["incompleteStreams"] or capture.stats["captureFailures"]
+                        or any(s["captureFailureSentinels"] for s in capture.stats["streams"].values())):
+                    capture_failures.append("controller")
+            except Exception as error:
+                capture_failures.append(type(error).__name__)
             directory = ROOT / ".integration-runs" / plan["runId"]
             if directory.exists():
-                shared.write_json(directory / "supervisor-cleanup.json", {"complete": not cleanup_failures, "failures": cleanup_failures})
-                if primary is not None or cleanup_failures:
-                    shared.write_json(directory / "status.json", {"state": "INCOMPLETE", "deliveryQualification": "INCONCLUSIVE",
-                                      "failureType": type(primary).__name__ if primary else None,
-                                      "cleanupFailures": cleanup_failures, "finishedAt": shared.utc()})
-            if cleanup_failures and primary is None:
-                raise RuntimeError("Supervisor cleanup incomplete")
+                try:
+                    shared.write_json(directory / "supervisor-cleanup.json", {"complete": not cleanup_failures, "failures": cleanup_failures,
+                                      "captureComplete": not capture_failures, "captureFailures": capture_failures})
+                    if primary is not None or cleanup_failures or capture_failures:
+                        shared.write_json(directory / "status.json", {"state": "INCOMPLETE", "deliveryQualification": "INCONCLUSIVE",
+                                          "failureType": type(primary).__name__ if primary else None,
+                                          "cleanupFailures": cleanup_failures, "finishedAt": shared.utc()})
+                except Exception as error:
+                    diagnostics.failure(directory, "controller", "supervisor-report", error, cleanup=True)
+                    if primary is None:
+                        raise
+            if (cleanup_failures or capture_failures) and primary is None:
+                raise RuntimeError("Supervisor cleanup or capture incomplete")
 
 
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument("action", choices=("plan", "run", "verify", "_execute"))
+    result.add_argument("action", choices=("plan", "run", "verify", "smoke", "diagnose", "capture-proof", "_execute"))
+    result.add_argument("--restricted-raw", action="store_true", help="Declare raw local retention in a proposal; live use needs separate approval")
     result.add_argument("--connection")
     result.add_argument("--config-file")
     result.add_argument("--manifest")
@@ -826,6 +975,10 @@ def parser():
     result.add_argument("--execute", action="store_true")
     result.add_argument("--approved-sha256")
     result.add_argument("--image")
+    result.add_argument("--runtime", default=str(artifacts.RUNTIME))
+    result.add_argument("--executor", choices=("flink", "core"), default="flink")
+    result.add_argument("--max-records", type=int, default=evidence.MAX_EVENTS)
+    result.add_argument("--max-payload-bytes", type=int, default=evidence.MAX_BYTES)
     for name in ("rate", "payload_bytes", "warmup", "duration", "checkpoint", "seed", "partitions", "workers"):
         result.add_argument("--" + name.replace("_", "-"), type=int, default=DEFAULT_WORK[name])
     result.add_argument("--profile", choices=("steady", "burst"), default="steady")
@@ -840,11 +993,25 @@ def main():
     try:
         if args.action == "plan":
             config = shared.read_config(args.connection, args.config_file)
-            plan = make_plan(config, {name: getattr(args, name) for name in DEFAULT_WORK}, args.image)
+            work = {name: getattr(args, name) for name in DEFAULT_WORK}
+            work.update(max_records=args.max_records, max_payload_bytes=args.max_payload_bytes)
+            plan = make_plan(config, work, args.image, args.executor, args.runtime)
+            plan["capture"]["raw"] = args.restricted_raw
             validate_plan(plan)
             print(json.dumps(plan, indent=2))
         elif args.action == "verify":
-            print(json.dumps(verify_run(args.run_dir), indent=2))
+            print(json.dumps(verify_completed_run(args.run_dir), indent=2))
+        elif args.action == "diagnose":
+            directory = Path(args.run_dir)
+            if not directory.exists() and re.fullmatch(r"capacity-[a-f0-9]{32}", args.run_dir):
+                directory = ROOT / ".integration-runs" / args.run_dir
+            print(diagnostics.diagnose(directory))
+        elif args.action == "capture-proof":
+            import benchmark_capture_proof
+            benchmark_capture_proof.run(args)
+        elif args.action == "smoke":
+            import benchmark_smoke
+            benchmark_smoke.run(args)
         elif args.action == "run":
             run(args)
         else:

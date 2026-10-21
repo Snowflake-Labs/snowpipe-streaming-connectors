@@ -5,8 +5,8 @@ Guidance for AI coding agents and contributors working in this repository.
 ## What this is
 
 Sinks that stream data into Snowflake through Snowpipe Streaming, high-performance architecture,
-using the `com.snowflake:snowpipe-streaming` Java SDK. Today there is one module, an Apache Flink
-sink. Spark and Beam sinks may follow and should reuse the same core.
+using the `com.snowflake:snowpipe-streaming` Java SDK. Today there is one connector, an Apache Flink
+sink, and a separate measurement module. Spark and Beam sinks may follow and should reuse the same core.
 
 ## Layout
 
@@ -19,6 +19,8 @@ snowflake-streaming-flink/       Flink module (directory name = artifactId)
     flink/context/               SnowflakeSinkContext
     flink/serialization/         SnowflakeRowSerializationSchema
   src/test/java/.../core/testing/  in-memory fakes of the SDK client and channel
+tools/connector-benchmark/      internal measurement/test drivers depending on the real connector JAR
+  src/test/                     fake-only probes, manual checkpoint scenarios and harness tests
 ```
 
 ## Build and test
@@ -43,10 +45,20 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
   It has no live action. A local load/reconciliation pass is not Snowflake capacity qualification.
   `--backend isolated` uses run-owned, internal-only Docker networking and separately limited
   TaskManager containers. Never replace its per-worker metrics with coordinator/MiniCluster values.
-- `scripts/capacity_live.py` and `scripts/capacity_campaign.py` are separately approval-gated real-SDK
-  paths. Planning and saved-evidence verification are offline; `run --execute --approved-sha256` is
+- `scripts/capacity_live.py` is the approval-gated real-SDK path. Planning and saved-evidence
+  verification are offline; `run --execute --approved-sha256` is
   not authorized by local-test permission. Preserve the strict fake-only `capacity.py` CLI. See
   `scripts/capacity-live.md` for complete export, credentials, limits and qualification boundaries.
+- Current throughput baseline: `scripts/measurement.md`. Build the benchmark runtime with the reactor's
+  `mvn clean verify`; `capacity_live.py smoke` checks packaged JARs with separate test fixtures and no
+  external networks. Normal distributions must exclude fakes/JUnit. Do not restore test-class allowlist
+  packaging, fixed candidate paths, legacy wall-clock branches or threshold-based throughput policy.
+- `tools/connector-benchmark` is development tooling, not a product module or consumer example.
+  Keep it in the default test reactor, skip its Maven deployment and produce only a local runtime
+  directory. Do not add customer preview packaging or release assets without explicit scope.
+- Keep reliability regressions in the default suite. Core/headroom controls are optional diagnostics,
+  not campaign prerequisites. Retired campaign recipes stay in Git history; do not recreate account-pinned
+  launchers. See `scripts/development-tracks.md` for the retained scope and qualification gaps.
 
 ## Design rules
 
@@ -130,3 +142,6 @@ Do not create duplicate connector issues or another board.
 2. New behaviour has a test. Prefer the fakes in `core/testing`. Add to `SnowflakeSinkIT` when
    the behaviour depends on the real service.
 3. Update the README when user-visible behaviour, configuration or limitations change.
+4. Keep version history out of README. Add user-visible changes to `CHANGELOG.md` under `Unreleased`;
+   assign the version/date only when releasing and use that entry for GitHub release notes. Demo tags
+   do not define normal feature-release boundaries.

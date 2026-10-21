@@ -103,6 +103,16 @@ public final class ElasticWriter implements AutoCloseable {
 
   public void append(Map<String, Object> row) throws IOException, InterruptedException {
     final PendingAppend append;
+    final boolean saturated;
+    synchronized (monitor) {
+      checkHealthy();
+      saturated = pending.size() >= maxInFlight;
+    }
+    // Request SDK progress before blocking intake; never increase the bound or renew deadlines.
+    // Keep the SDK call outside the monitor because completion callbacks acquire it.
+    if (saturated) {
+      initiateFlush();
+    }
     synchronized (monitor) {
       await(() -> pending.size() < maxInFlight);
       append = new PendingAppend(nanoTime.getAsLong());
@@ -128,6 +138,13 @@ public final class ElasticWriter implements AutoCloseable {
     synchronized (monitor) {
       checkHealthy();
     }
+    initiateFlush();
+    synchronized (monitor) {
+      await(pending::isEmpty);
+    }
+  }
+
+  private void initiateFlush() throws IOException {
     try {
       channel.initiateFlush();
     } catch (RuntimeException e) {
@@ -140,9 +157,6 @@ public final class ElasticWriter implements AutoCloseable {
     } catch (Error e) {
       metrics.lifecycleFailed();
       throw e;
-    }
-    synchronized (monitor) {
-      await(pending::isEmpty);
     }
   }
 

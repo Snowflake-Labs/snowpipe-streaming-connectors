@@ -37,6 +37,11 @@ class SnowflakeSinkBuilderTest {
     assertThat(sink.getClientSpec().getTarget().usesDefaultPipe()).isTrue();
     assertThat(sink.getAppId()).isEqualTo("job-1");
     assertThat(sink.getClientSpec().getClientId()).isEqualTo("job-1");
+    assertThat(sink.getClientSpec().getParameterOverrides()).isEmpty();
+    try (var lease = com.snowflake.labs.streaming.core.IngestClientPool.shared().acquire(sink.getClientSpec())) {
+      assertThat(((com.snowflake.labs.streaming.core.testing.FakeIngestClient) lease.client())
+          .parameterOverrides()).isEmpty();
+    }
     assertThat(sink.usesStatefulChannels()).isFalse();
     assertThat(sink.includesConnectorPushTime()).isFalse();
     assertThat(validBuilder().includeConnectorPushTime().build("job").includesConnectorPushTime()).isTrue();

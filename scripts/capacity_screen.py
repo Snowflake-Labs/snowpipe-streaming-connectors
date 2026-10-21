@@ -1,21 +1,18 @@
 """Independent throughput diagnostics from bounded completion buckets, not acceptance criteria."""
+import capacity_evidence as evidence
 
-POLICY = {"id": "THROUGHPUT_DIAGNOSTICS_V2", "windowSeconds": 10,
-          "minimumAttainmentPercent": 95, "backlogDemandSeconds": 1,
-          "persistentBacklogSamples": 10, "sampleSeconds": 1,
-          "heuristicsAreAcceptanceGates": False, "boundary": "HALF_OPEN_COMPLETION_TIME",
-          "measurementCohort": "EXCLUDE_WARMUP_IDENTITIES"}
-
-
-def evaluate(work, counts, emitted, post_window, late_events, max_lateness):
+def evaluate(work, counts, emitted, post_window, late_events, max_lateness, stage="SOURCE_COLLECT_RETURN", last_completed=0):
     rate, warmup, duration = work["rate"], work["warmup"], work["duration"]
     planned = rate * (warmup + duration)
+    cap = min(planned, work.get("max_records", evidence.MAX_EVENTS),
+              work.get("max_payload_bytes", evidence.MAX_BYTES) // work.get("payload_bytes", 256),
+              evidence.MAX_BYTES // (3 * (work.get("payload_bytes", 256) + 256)))
     if (len(counts) != warmup + duration or any(type(count) is not int or count < 0 for count in counts)
             or any(type(value) is not int or value < 0 for value in (emitted, post_window, late_events, max_lateness))
-            or sum(counts) + post_window != emitted or emitted > planned or late_events > emitted):
+            or sum(counts) + post_window != emitted or emitted > cap or late_events > emitted):
         raise ValueError("Invalid completion buckets/counts")
-    cumulative = previous_cohort = streak = longest = 0
-    cohort, backlog, windows = [], [], []
+    cumulative = previous_cohort = 0
+    cohort, backlog = [], []
     for second, count in enumerate(counts):
         cumulative += count
         if cumulative > (second + 1) * rate:
@@ -26,30 +23,28 @@ def evaluate(work, counts, emitted, post_window, late_events, max_lateness):
         if second >= warmup:
             deficit = max(0, (second + 1) * rate - cumulative)
             backlog.append(deficit)
-            streak = streak + 1 if deficit > rate else 0
-            longest = max(longest, streak)
-    for start in range(warmup, warmup + duration, 10):
-        end = min(start + 10, warmup + duration)
-        demand, actual = (end - start) * rate, sum(cohort[start:end])
-        windows.append(dict(startSecond=start, endSecond=end, planned=demand, emitted=actual,
-                            attainment=actual / demand, passed=actual * 100 >= demand * 95))
-    attained = all(window["passed"] for window in windows)
     measured = sum(cohort[warmup:])
-    return dict(policy=POLICY, collectedPerSecond=counts, measurementCohortPerSecond=cohort,
-                measurementBacklogAtSecondEnd=backlog, windows=windows, plannedEvents=planned,
+    censored = cap < planned and emitted == cap and last_completed < (warmup + duration) * 10**9
+    return dict(stage=stage, clock="MONOTONIC_SOURCE_EPOCH_SAME_LINUX_KERNEL",
+                intervalStartNanos=warmup * 10**9, intervalEndExclusiveNanos=(warmup + duration) * 10**9,
+                denominatorSeconds=duration, cohort="EXCLUDE_WARMUP_IDENTITIES_AND_POST_WINDOW_COMPLETIONS",
+                collectedPerSecond=counts, measurementCohortPerSecond=cohort,
+                measurementBacklogAtSecondEnd=backlog, plannedEvents=cap, requestedEvents=planned,
+                lastCompletedElapsedNanos=last_completed, budgetCensored=censored,
+                stopReason="DATA_BUDGET" if censored else "OFFERING_TIME",
+                observedIntakeSeconds=last_completed / 1e9 if censored else warmup + duration,
                 emittedEvents=emitted, inWindowEmittedEvents=sum(counts), postWindowEmittedEvents=post_window,
                 plannedMeasurementEvents=rate * duration, measuredEmittedEvents=measured,
-                measuredEmittedRowsPerSecond=measured / duration, lateBeyondIntervalEvents=late_events,
-                maxCompletionLatenessNanos=max_lateness, longestExcessBacklogSamples=longest,
-                windowAttainmentPassed=attained, persistentBacklogPassed=longest < 10,
+                measuredEmittedRowsPerSecond=None if censored else measured / duration, lateBeyondIntervalEvents=late_events,
+                maxCompletionLatenessNanos=max_lateness,
                 fullDemandCollectedInWindow=sum(counts) == planned and post_window == 0,
-                loadAttainment="ATTAINED" if sum(counts) == planned and post_window == 0 else "UNDERDELIVERED")
+                loadAttainment="BUDGET_CENSORED" if censored else "ATTAINED" if sum(counts) == planned and post_window == 0 else "UNDERDELIVERED")
 
 
-def verify(work, report):
+def verify(work, report, stage="SOURCE_COLLECT_RETURN"):
     recomputed = evaluate(work, report["collectedPerSecond"], report["emittedEvents"],
                           report["postWindowEmittedEvents"], report["lateBeyondIntervalEvents"],
-                          report["maxCompletionLatenessNanos"])
+                          report["maxCompletionLatenessNanos"], stage, report["lastCompletedElapsedNanos"])
     if recomputed != report:
         raise ValueError("Load screen disagrees with independent recomputation")
     return recomputed

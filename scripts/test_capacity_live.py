@@ -14,7 +14,25 @@ CONFIG = dict(account="org-account", host="org-account.snowflakecomputing.com", 
               database="DB", schema="PUBLIC", warehouse="WH")
 
 
+RUNTIME = {"directory": "fixture-runtime", "sha256": {}, "versions": {"connector": "fixture", "flink": "fixture", "sdk": "fixture"},
+           "origins": {"connector": "connector.jar", "sdk": "sdk.jar", "runner": "runner.jar"}}
+
+
+def writer_metadata(work):
+    return dict(clock="MONOTONIC_SOURCE_EPOCH_SAME_LINUX_KERNEL",
+        intervalStartNanos=work["warmup"] * 10**9,
+        intervalEndExclusiveNanos=(work["warmup"] + work["duration"]) * 10**9,
+        denominatorSeconds=work["duration"], cohort="EXCLUDE_WARMUP_IDENTITIES_AND_POST_WINDOW_COMPLETIONS",
+        requestedCadenceSeconds=work["checkpoint"], periodicStartIntervalsNanos=[],
+        drainScope="WRITER_FLUSH_TO_DURABLE_COMPLETION_NOT_CHECKPOINT_TRIGGER")
+
+
 class LiveTests(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.object(live.artifacts, "inspect_runtime", return_value=RUNTIME)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_wait_requires_actual_start_not_created_state(self):
         with patch.object(live.local, "inspect_owned", side_effect=[
                 {"State": {"StartedAt": "0001-01-01T00:00:00Z"}},
@@ -51,13 +69,25 @@ class LiveTests(unittest.TestCase):
     def test_target_and_limits_cannot_change_silently(self):
         for mutate in (lambda p: p["target"].update(table="EXISTING"),
                        lambda p: p.update(sourceSinkTaskBoundary="CHAINING_ALLOWED"),
-                       lambda p: p.update(loadScreenPolicy={}),
+                       lambda p: p.update(schedule="OLD"),
                        lambda p: p.update(sdkOverrides={"tuning": "yes"}),
                        lambda p: p.update(limits={}), lambda p: p.update(mode="EXACTLY_ONCE")):
             plan = self.plan()
             mutate(plan)
             with self.assertRaises(ValueError):
                 live.validate_plan(plan)
+
+    def test_scale_override_provenance_is_exact_for_both_executors(self):
+        for executor in ("flink", "core"):
+            plan = self.plan()
+            plan["executor"] = executor
+            self.assertEqual(plan["sdkOverrides"], {"mem_throttle_by_system": "false"})
+            self.assertEqual(live.validate_plan(plan), 350)
+            self.assertEqual(plan["resources"]["heapMiB"] * 2, plan["resources"]["workerMemoryMiB"])
+            for overrides in ({}, {"mem_throttle_by_system": "true"}, {"mem_throttle_by_system": False},
+                              {"mem_throttle_by_system": "false", "mem_throttle_by_rss": "false"}):
+                with self.subTest(executor=executor, overrides=overrides), self.assertRaises(ValueError):
+                    live.validate_plan(plan | {"sdkOverrides": overrides})
 
     def test_sorted_json_does_not_reorder_target_segments(self):
         import json
@@ -74,9 +104,9 @@ class LiveTests(unittest.TestCase):
         args = Namespace(manifest="unused", connection="test", config_file=None)
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(live, "ROOT", Path(directory)), patch.object(live, "gate", return_value=(plan, "digest")), \
-                    patch.object(live, "local_daemon"), patch.object(live, "build"), patch.object(live, "sources", return_value={}), \
+                    patch.object(live, "local_daemon"), patch.object(live, "verify_artifacts"), patch.object(live, "build"), patch.object(live, "sources", return_value={}), \
                     patch.object(live.local, "docker", side_effect=['[{"Id":"' + plan["imageId"] + '"}]', '{"MemTotal":10000000000}']), \
-                    patch.object(live.shared, "run_process", side_effect=ValueError("original")), \
+                    patch.object(live.subprocess, "Popen", side_effect=ValueError("original")), \
                     patch.object(live.local, "stop_container", side_effect=RuntimeError("cleanup")), \
                     patch.object(live.local, "remove_network"):
                 with self.assertRaisesRegex(ValueError, "original"):
@@ -121,17 +151,24 @@ class LiveTests(unittest.TestCase):
             load = live.screen.evaluate(live.DEFAULT_WORK, [5 if underdelivery else 10] * 35, emitted, 0, 0, 0)
             if post_window:
                 load = live.screen.evaluate(live.DEFAULT_WORK, [10] * 34 + [9], 350, 1, 1, 100000000)
-            evidence.write_json(root / "source.json", {"startNanos": 1, "loadScreen": load})
             workload = {"evidence": "REAL_SDK_EXTERNAL_RECONCILIATION_REQUIRED", "workloadValidity": "VALID_LOCAL_LOAD",
                         "sourceSinkTaskBoundary": "SEPARATE_TASKS_SAME_SLOT_GROUP",
                         "emittedEvents": emitted, "measurementValidity": "COMPLETE_BOUNDARY_METRICS",
-                        "loadScreen": load,
+                        "loadScreen": load, "checkpointScheduling": "FLINK_PERIODIC",
                         "jobStatus": "FINISHED", "sourceMeasurement": {"sourceFlowBalanceValid": True},
                         "lastCollectCompletedElapsedNanos": 34900000000, "finishedAt": "2026-10-16T00:00:00+00:00",
-                        "checkpoints": [{"status": "COMPLETED", "scheduledElapsedNanos": second * 10**9,
-                                         "triggerToCompletionNanos": 10000000} for second in (5, 10, 15, 20, 25, 30)]}
-            if checkpoint_miss or checkpoint_error:
-                workload["checkpoints"][0]["status"] = "FAILED" if checkpoint_error else "MISSED_SCHEDULE_NO_CATCHUP"
+                         "checkpoints": [{"id": second // 5, "nextSourceIndex": second * 10, "status": "COMPLETED",
+                                         "sourceSnapshotElapsedNanos": second * 10**9,
+                                         "completedElapsedNanos": second * 10**9 + 10000000, "sourceSnapshotToNotificationNanos": 10000000} for second in (5, 10, 15, 20, 25, 30)]}
+            if checkpoint_miss:
+                workload["checkpoints"].pop(0)
+            source = dict(startNanos=1, loadScreen=load,
+                snapshots={str(item["id"]): item["sourceSnapshotElapsedNanos"] + 1 for item in workload["checkpoints"]},
+                completed={str(item["id"]): item["completedElapsedNanos"] + 1 for item in workload["checkpoints"]},
+                offsets={str(item["id"]): item["nextSourceIndex"] for item in workload["checkpoints"]})
+            evidence.write_json(root / "source.json", source)
+            if checkpoint_error:
+                workload["checkpoints"][0]["status"] = "FAILED"
             evidence.write_json(root / "workload.json", workload)
             worker = root / "worker-0"
             worker.mkdir()
@@ -144,16 +181,24 @@ class LiveTests(unittest.TestCase):
             if counter_error:
                 metrics["writer.numIngestLifecycleFailures"] = 1
             evidence.write_json(worker / "terminal-metrics.json", {"flinkMetrics": metrics})
+            evidence.write_json(worker / "class-origins.json", RUNTIME["origins"])
+            evidence.write_json(worker / "writer.json", dict(**writer_metadata(plan["workload"]), scope="PRODUCTION_WRITER_CALL_RETURN_NOT_ACK_OR_VISIBILITY", startNanos=1,
+                returnedPerSecond=load["collectedPerSecond"], measurementCohortPerSecond=load["measurementCohortPerSecond"],
+                postWindowReturnedEvents=load["postWindowEmittedEvents"], returnedEvents=emitted,
+                measuredReturnedEvents=load["measuredEmittedEvents"], measuredReturnedRowsPerSecond=load["measuredEmittedRowsPerSecond"],
+                drains=[dict(kind="terminal",enteredElapsedNanos=35000000000,completedElapsedNanos=35000000001,
+                             durationNanos=1,success=True,returnedThroughDrain=emitted)]))
+            evidence.write_json(root / "workload-finished.json", dict(clockProcess=1, finishedMonotonicNanos=0))
             for index in range(8):
                 evidence.write_json(worker / f"resource-{index}.json", {"elapsedNanos": index * 5 * 10**9 + 1,
                                                                      "processRssBytes": 1000, "containerMemoryBytes": 2000})
             for label, minute in (("initial", "00"), ("final", "02")):
                 observed = [[plan["runId"], *row[1:]] for row in list(rows())[:emitted - int(lost)]]
                 evidence.export_snapshot(Cursor(observed), root / label, {"runId": plan["runId"], "target": plan["target"],
-                                          "context": {}, "queryId": label, "startedAt": f"2026-10-16T00:{minute}:01+00:00"}, 350)
-                evidence.write_json(root / (label + "-finished.json"), {"finishedAt": f"2026-10-16T00:{minute}:01+00:00"})
+                                          "context": {}, "queryId": label, "clockProcess": 1, "startedMonotonicNanos": int(minute) * 60 * 10**9 + 1, "startedAt": f"2026-10-16T00:{minute}:01+00:00"}, 350)
+                evidence.write_json(root / (label + "-finished.json"), {"clockProcess": 1, "finishedMonotonicNanos": int(minute) * 60 * 10**9 + 1, "finishedAt": f"2026-10-16T00:{minute}:01+00:00"})
             if checkpoint_error:
-                with self.assertRaisesRegex(ValueError, "checkpoint evidence"):
+                with self.assertRaisesRegex(ValueError, "Checkpoint evidence"):
                     live.verify_run(root)
                 return
             result = live.verify_run(root)
@@ -165,7 +210,7 @@ class LiveTests(unittest.TestCase):
                 self.assertEqual(result["loadScreen"]["measuredEmittedRowsPerSecond"], 299 / 30)
             self.assertEqual(result["continuation"]["safe"], not (lost or counter_error))
             self.assertIn("resources", result)
-            self.assertEqual(result["checkpointOutcome"]["missedScheduledOpportunities"], int(checkpoint_miss))
+            self.assertEqual(result["checkpointOutcome"]["completed"], 6 - int(checkpoint_miss))
             (worker / "resource-1.json").unlink()
             with self.assertRaises(FileNotFoundError):
                 live.verify_run(root)

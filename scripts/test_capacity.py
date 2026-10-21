@@ -10,6 +10,11 @@ import capacity
 
 
 class CapacityTests(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.object(capacity.artifacts, "inspect_runtime", return_value={"versions": capacity.artifacts.source_versions()})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def arguments(self, *values):
         return capacity.parser().parse_args(["plan", *values])
 
@@ -147,9 +152,8 @@ class CapacityTests(unittest.TestCase):
 
     def test_burst_manifest_records_actual_schedule(self):
         manifest = capacity.validate(self.arguments("--profile", "burst"))
-        self.assertIn("2*rate", manifest["pacing"]["schedule"])
-        self.assertEqual(manifest["pacing"]["loadScreenPolicy"]["minimumAttainmentPercent"], 95)
-        self.assertEqual(manifest["pacing"]["minimumSpacingNanos"], 25_000_000)
+        self.assertEqual(manifest["pacing"]["schedule"], "QUOTA_10MS_V1")
+        self.assertNotIn("loadScreenPolicy", manifest["pacing"])
 
     def test_isolated_scale_out_keeps_per_worker_quotas_fixed(self):
         args = self.arguments("--backend", "isolated", "--scenario", "workers", "--points", "1", "2")

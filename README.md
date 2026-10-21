@@ -8,10 +8,14 @@ with the high-performance architecture.
 |---|---|---|
 | [`snowflake-streaming-flink`](snowflake-streaming-flink) | Apache Flink 2.1 | Preview |
 
-> **0.4.2-demo.1 preview candidate.** For bounded demos and experimentation, not a supported product
+> **Community preview.** For experimentation, not a supported product
 > release or general live-service qualification. APIs and configuration may change before 1.0.
 > This is a community project, not an official Snowflake product, and is not covered by
 > Snowflake Support.
+
+See the [changelog](CHANGELOG.md) for changes and upgrade notes, and
+[GitHub Releases](https://github.com/sfc-gh-kgaputis/snowflake-streaming-connectors/releases)
+for published artifacts.
 
 ## Apache Flink sink
 
@@ -29,9 +33,10 @@ with the high-performance architecture.
 ### Requirements
 
 - Apache Flink 2.1, DataStream API. Tested with 2.1.3.
-- Java 11 or later.
-- Linux (x86-64 or ARM64), macOS or Windows. The SDK includes native libraries for these
-  platforms.
+- Use JDK 21 for the build/runtime path. Shared sources target Java 11; source compatibility
+  is not qualification of every Flink/JDK combination.
+- The measured runtime was Linux ARM64, Temurin 21.0.6+7. Other native platforms remain unqualified
+  by the recorded scale campaign.
 - A Snowflake account on AWS, Azure or Google Cloud where the Snowpipe Streaming
   high-performance architecture is available.
 - A Snowflake user with [key-pair authentication](https://docs.snowflake.com/en/user-guide/key-pair-auth),
@@ -46,85 +51,30 @@ with the high-performance architecture.
 
 ### Installation
 
-For the versioned private demo bundle and exact runtime configuration, see
-[Demo reproduction](scripts/demo-README.md). The prerelease supplies the thin connector JAR with
-its required runtime dependencies; do not use the thin JAR alone. Maven Central publication is not
-provided. Do not use the `v0.3.0` tag for these instructions.
+Download the connector JAR and matching POMs from
+[GitHub Releases](https://github.com/sfc-gh-kgaputis/snowflake-streaming-connectors/releases),
+or build from source. The connector is not published on Maven Central. The thin JAR requires the
+SDK and runtime dependencies; release notes include local Maven installation commands.
 
-From the root of the demo source checkout, use JDK 21 and Maven 3.9 or later to verify and install
+From the root of the source checkout, use JDK 21 and Maven 3.9 or later to verify and install
 into your local Maven repository, with real-account tests explicitly disabled:
 
 ```bash
 env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean install
 ```
 
-Then add the dependency to your job:
+Then add the dependency to your job, using the version installed from this checkout's `pom.xml`:
 
 ```xml
 <dependency>
   <groupId>com.snowflake.labs</groupId>
   <artifactId>snowflake-streaming-flink</artifactId>
-  <version>0.4.2-demo.1</version>
+  <version>0.4.2</version>
 </dependency>
 ```
 
 Flink itself (`flink-streaming-java`) is a `provided` dependency. Package the connector, and the
 Snowpipe Streaming SDK it brings in, into your job jar.
-
-### Changes in 0.4.2-demo.1
-
-Compared with `v0.4.1-demo.1`, adds the opt-in `includeConnectorPushTime()` builder method. See
-[Record metadata](#record-metadata). Without it, rows are unchanged. This version is built from
-source only; the `v0.4.1-demo.1` prerelease bundle does not include it.
-
-### Changes in 0.4.0
-
-Compared with the `v0.3.0` source tag:
-
-- Replace `commitTimeout` with `snowflakeAckTimeout` for elastic modes, or
-  `snowflakeCommitTimeout` for `statefulChannels()` and `exactlyOnce(...)`. The old method is
-  removed without an alias. The defaults are ten minutes and two minutes, respectively.
-- Elastic acknowledgement timeouts are now **fixed per append**, starting at submission, not
-  at checkpoint/flush or saturation. Other acknowledgements do not extend the deadline. The
-  sink fails on expiry even during idle input or with `NONE`; late acknowledgements cannot
-  recover that writer. SDK futures are not cancelled or resubmitted in place.
-- Named-channel commit timeout semantics remain per channel, with a five-second SDK-future
-  guard. Source-aligned channels still wait sequentially; this is not an aggregate checkpoint
-  deadline. Timeout diagnostics changed; update any alerts matching the old error text.
-- Delivery guarantees, offset-token formats and channel names are unchanged.
-- Failure diagnostics now omit raw server messages and include safe operation/target context.
-  A failed named-channel status read warns that rejection state is unknown; rejection policy and
-  polling cadence are unchanged. See [Errors](#errors) for the cause-log boundary.
-- Metrics now count record failures at their origin, including serialization and failed elastic
-  acknowledgements, without counting them again when a later operation observes the failure.
-  `numIngestLifecycleFailures` separates initialization/deadline/commit failures from record errors;
-  `numIngestStatusReadErrors` and `numIngestCleanupErrors` report observation and cleanup failures.
-  Counts are writer-attempt-local. Flink's `numRecordsOutErrors` aliases `numRecordsSendErrors`;
-  do not sum them. Submission counts no longer depend on timer scheduling. See [Metrics](#metrics).
-
-Elastic rejection visibility remains unresolved. The SDK exposes a status API, but safe bounded
-observation, freshness and per-writer attribution are not established. No polling or observer client
-is added. Acceptance, durability, committed progress and successful materialization remain distinct;
-restart does not repair rejected rows already passed by committed progress. Retained causes can
-expose raw messages in framework/SDK logs; this is not end-to-end redaction. See [Errors](#errors).
-
-The single-table/pipe, SDK-owned design is unchanged: no runtime warehouse dependency, SQL/JDBC
-monitoring, destination/error-table queries, reconciliation or automatic repair. These changes have
-local fake-SDK and MiniCluster coverage, not live-service qualification.
-
-### Changes in 0.3.0
-
-- Replace `connection(SnowflakeConnection...)` with the sink's `url`, `user`, `role` and
-  `privateKey` settings, or supply authentication in `customizeClient(callback)`.
-- `ClientBuilderCustomizer` is now a serializable functional interface; pass a lambda rather
-  than implementing an `id()` method. There is no two-argument `customizeClient` overload.
-- Use sink-level `clientId` for logical client sharing and SDK name prefixes. It defaults to
-  `build(appId)`, so different applications no longer share by settings alone. Physical SDK
-  names have unique suffixes; recovery channel names still depend on `appId`.
-
-These are breaking changes from the earlier 0.2.0 snapshot. Delivery guarantees and offset-token
-formats are unchanged. The connector still compiles against public SDK 1.8.1; applications own
-compatibility with any alternate SDK they supply.
 
 ### Quick start
 
@@ -263,8 +213,9 @@ combining `exactlyOnce` with `NONE`, in either call order.
 
 Elastic durable acknowledgements mean Snowflake has buffered the data durably, **not** that it is
 queryable or free of row-processing errors. The sink bounds outstanding appends to 10,000 per
-writer and blocks writes at that bound. Acknowledgements may complete out of order; each writer
-waits for all of its own appends, without replacing shared channel callbacks.
+writer, requests an SDK flush when that bound is full, and waits for space before another append.
+The flush request does not release a slot or renew any deadline. Acknowledgements may complete out
+of order; each writer waits for all of its own appends, without replacing shared channel callbacks.
 
 Each elastic append must be durably acknowledged within `snowflakeAckTimeout` of its submission.
 A later acknowledgement never resets an older append's deadline. A single overdue append fails the
@@ -282,8 +233,9 @@ With at-least-once delivery, recovery can replay accepted rows, creating duplica
 stable event identifier for downstream deduplication. Stateful at-least-once uses new sequence
 tokens on replay, so it does not preserve source ordering across failures.
 
-With `NONE`, the SDK flushes on its own schedule and checkpoints don't wait. This gives the
-lowest checkpoint latency. Elastic per-append deadlines still apply, including during idle input.
+With `NONE`, the SDK flushes on its own schedule, with an additional flush request at elastic
+in-flight saturation, and checkpoints don't wait. This gives the lowest checkpoint latency.
+Elastic per-append deadlines still apply, including during idle input.
 Rows buffered when a failure occurs can be lost. End of input still waits for acknowledgements or
 commits in every mode.
 
@@ -511,7 +463,8 @@ not safe customer-facing output.
 ### Metrics
 
 Counters are local to a running writer attempt. They are not durable audit records or counts of
-unique source events across restarts. Version 0.4.0 corrects their earlier narrow scope.
+unique source events across restarts. Flink's `numRecordsOutErrors` aliases `numRecordsSendErrors`;
+do not sum them.
 
 | Counter | Meaning and limits |
 |---|---|
@@ -589,6 +542,11 @@ and verify diagnostic safety, status uncertainty and corrected writer-attempt-lo
 These are deterministic connector tests, not live verification of SDK retry behavior or server
 status freshness.
 
+The [internal connector benchmark](tools/connector-benchmark/README.md) is part of the test reactor,
+not a connector distribution or consumer example. See [Packaged connector measurements](scripts/measurement.md)
+for its commands and benchmark-only memory override, and [Development tracks](scripts/development-tracks.md)
+for maintenance scope and qualification limits.
+
 `DeliveryVerifierTest` checks an independent synthetic source manifest against observed event IDs,
 source positions and SHA-256 payload digests. It detects gaps, unexpected events, duplicates and
 payload corruption, including damaged results with unchanged row counts. Missing observation,
@@ -660,6 +618,7 @@ Issues and pull requests are welcome. Run
 `env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify`
 before opening a pull request. Check that Failsafe reports mark all live tests skipped.
 Keep engine-independent code in `core` and Flink-specific code in `flink`.
+Record user-visible changes under `Unreleased` in [CHANGELOG.md](CHANGELOG.md), not in this README.
 
 ## License
 

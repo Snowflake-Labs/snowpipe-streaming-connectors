@@ -5,6 +5,7 @@ They do **not** establish Snowflake capacity, query visibility or an isolated-wo
 There is no live action, credential loading, account provisioning, SQL or automatic table cleanup.
 The existing separately approved real-service reconciliation IT remains unchanged.
 
+Use [Packaged connector measurements](measurement.md) for the current throughput baseline.
 The opt-in [real-SDK capacity runner](capacity-live.md) reuses this harness's isolated job control,
 pacing and worker lifecycle. It is a separate command and authorization boundary; `plan|local` here
 remain fake-only. The historical evidence in `capacity-evidence.md` is unchanged.
@@ -87,17 +88,18 @@ the experiment. MiniCluster remains available for ordinary load and density diag
 
 ## Absolute pacing and overload
 
-Steady event `i` is due at `start + floor(i * 1e9 / rate)`, independent of previous scheduling delay.
-Burst scheduling uses the explicit half-second profile above. Lateness is diagnostic, not a fatal
-per-event SLA. Actual collections have a minimum half-interval spacing from the previous completion, so catch-up is bounded at 2x the
-active profile rate. No sleeping in the Flink mailbox, skipped identities or uncontrolled catch-up.
+`QUOTA_10MS_V1` rounds each nominal event time down to its 10ms tick. Steady nominal time is
+`start + floor(i * 1e9 / rate)`; burst uses the half-second profile above. Catch-up allows at most
+twice the ceiling of active-rate/100 records per tick. Lateness is diagnostic, not a fatal per-event
+SLA. There is no sleeping in the Flink mailbox, skipped identity or unbounded queue.
 
 Offering stops at the original boundary, not on a transient scheduling delay. Collection completing
 at or after that boundary is recorded as post-window work and never counted as measured throughput.
-The [throughput diagnostics](capacity-screen.md) report 10s window attainment and persistent backlog
-without heuristic acceptance. Incomplete in-window truth records `LOAD_MISS` as a performance result.
+The [measurement contract](measurement.md#current-measurement-contract) retains completion buckets
+and backlog without heuristic thresholds. Incomplete in-window truth records `LOAD_MISS` as a performance result.
 This is load undersupply, **not** proof of a connector limit. Buffered sink work drains under
-a separate deadline. Driver checkpoint requests use an absolute schedule without catch-up/overlap.
+a separate deadline. This test tool retains manually triggered checkpoint requests on an absolute
+schedule without catch-up/overlap; the packaged throughput path uses Flink periodic checkpoints.
 Flink's own final checkpoint may appear as an extra observation, not planned demand.
 
 The optional source stall measures time until the first post-stall emission within 10% of an interval
@@ -187,7 +189,7 @@ Local implementation and commits are authorized; live execution, publication and
 
 | Acceptance criterion | Implementation | Verification / boundary |
 |---|---|---|
-| Independent load, shape, topology, resources, modes, skew/burst | `capacity.py` validation/CLI; `CapacityConfig`, `CapacityWorkload`, `CapacityCluster` | Python bounds/scenario tests; Java all-five-mode tests; separate one/two-process container runs; fixed one destination |
+| Independent load, shape, topology, resources, modes, skew/burst | `capacity.py` validation/CLI; `CapacityConfig`, `TestCapacityWorkload`, `CapacityCluster` | Python bounds/scenario tests; Java all-five-mode tests; separate one/two-process container runs; fixed one destination |
 | Pinned versions, topology, quotas, checkpoints and parameters | Manifest, source digests, compiled-version check, immutable image/resource inspection | Resource tamper tests; actual image and trial manifests; service quotas explicitly unavailable |
 | Distinct rates, backlog, checkpoint/recovery, resources and counts | `CapacityMetrics`, workload boundary deltas, source stall diagnostic, GNU time | Missing-boundary/counter tests; source-stall tests; semantics table above; no native/service proxies |
 | Separate scenarios, warm-up, measurement, repeats/uncertainty | `experiment_points`, `experiment`, `summarize` | Axis-invariant tests; failed/missing-trial uncertainty tests; repeat container evidence |

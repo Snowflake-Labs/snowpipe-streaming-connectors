@@ -1,0 +1,173 @@
+# Packaged connector measurements
+
+Build and run current measurements through the internal `tools/connector-benchmark` Maven module and
+`capacity_live.py`. The production connector is a separate dependency, not copied classes.
+This is a local, single-host measurement tool, not a supported connector release or service benchmark.
+
+## Build and offline smoke
+
+From the repository root, with JDK 21, Maven 3.9+, Python 3.11+ and trusted local Docker:
+
+```bash
+env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify
+python3 -m unittest discover -s scripts -p 'test_*.py'
+java -jar tools/connector-benchmark/target/runtime/runner.jar --check-runtime
+python3 scripts/capacity_live.py smoke --image sha256:YOUR_LOCAL_IMAGE_ID
+```
+
+Build `scripts/capacity.Dockerfile` if the local measurement image is unavailable; pass its inspected
+image ID, not a mutable tag. The image pins Temurin 21.0.6 and includes GNU time. No infrastructure
+resize is performed. Two workers plus coordinator require at least 7 GiB available to Docker.
+
+Maven produces `tools/connector-benchmark/target/runtime/`, not a release archive. The module's
+artifact ID is `connector-benchmark`; Maven deployment is disabled. The
+directory contains `runner.jar`, `lib/` with the connector/SDK/Flink dependencies, and build-derived
+instructions. Versions come from the reactor and built metadata; no candidate-specific directory or
+source edit is needed. `--runtime PATH` selects another local execution bundle inside this checkout.
+The preflight compares connector metadata, Flink's manifest and the SDK's exact Maven-resolved bytes,
+then pins SHA-256 values for all files. The shaded SDK does not embed its own Maven/version metadata;
+keep the matching artifact in the local Maven repository for this check. A stale or mixed build fails
+before any workload, credential loading or account operation. Planning reads local files only.
+
+The fixed smoke uses two isolated workers, 200 records/s, four uniform partitions, 2s warm-up and
+12s measurement, with 2s periodic Flink checkpoints. It calls the same packaged driver and production
+connector with a fake factory from **separate test JARs**, on internal-only networks with a synthetic
+credential packet. It checks all submitted identities, positions and payloads with the independent
+disk oracle, worker class origins, clock identity and owned cleanup. Its two synthetic destination
+observations are not Snowflake snapshots or service latency evidence. The normal runtime directory
+contains no fakes, probes or JUnit dependencies. `--check-runtime` uses no test JARs or credentials.
+
+## Plan a current throughput trial
+
+This example preserves the workload and resources of the delivered 15K-class demo, but uses current
+code and periodic Flink checkpoints. It is a new experiment, not reproduction of the historical result.
+
+```bash
+python3 scripts/capacity_live.py plan --connection YOUR_JWT_CONNECTION \
+  --image sha256:YOUR_LOCAL_IMAGE_ID \
+  --rate 16000 --warmup 10 --duration 60 --payload-bytes 256 \
+  --workers 2 --partitions 4 --checkpoint 10
+```
+
+Save and review the JSON manifest, including code/source/artifact digests, identity, fresh target,
+workload, resource and export bounds. The default executor is Flink. `--executor core` is a one-worker
+production-core control, not a prerequisite. No run is authorized by creating a manifest.
+
+Only after separate explicit live approval:
+
+```bash
+python3 scripts/capacity_live.py run --connection YOUR_JWT_CONNECTION \
+  --manifest /absolute/path/approved.json --execute --approved-sha256 APPROVED_SHA256
+python3 scripts/capacity_live.py verify --run-dir .integration-runs/RUN_ID
+```
+
+The live action never rebuilds after approval. It checks the frozen distribution before authentication
+and again in the child, then uses the existing bounded context/schema checks, one fresh table/default
+pipe, ingestion and two complete external snapshots. Exact identity, approval, row/export/time bounds,
+SDK ownership and run-owned cleanup are unchanged. Tables are retained; no automatic retry or drop.
+See [live safety details](capacity-live.md) and [JWT connection setup](README.md#named-connection).
+For retained failures, use the [local capture and offline diagnosis commands](capacity-capture.md).
+Raw logging requires a separately reviewed capture policy; it is not enabled by ordinary live approval.
+
+## Scale-test memory configuration
+
+Both packaged Flink and standalone-core scale tests use
+`.parameterOverride("mem_throttle_by_system", "false")` in the shared benchmark client builder.
+Run manifests record exactly `"sdkOverrides": {"mem_throttle_by_system": "false"}`; execution rejects
+different or additional overrides. Production connector defaults and other SDK memory settings
+are unchanged. This is a scale-test setting, not a recommendation for production sinks.
+
+Keep the JVM heap at 50% of the container allocation: 1 GiB heap inside each 2 GiB worker, with the
+existing CPU/container limits, sampling, logging, ACK deadlines and delivery semantics. Disabling
+the system-memory guard does not provide graceful container-relative protection through other SDK
+checks: the default absolute RSS check is disabled, and relative process usage uses virtual memory.
+Container memory enforcement remains; it can terminate the process rather than throttle gracefully.
+
+Earlier campaign measurements used no SDK override and remain historical evidence. Compare new
+runs under the declared setting; do not present them as unchanged-configuration repeats. Both completed
+October 20 campaigns are closed. Every new live run requires separate approval and a fresh bounded manifest.
+
+## Current measurement contract
+
+Requested rate is a positive integer up to Java's signed-int representation (2,147,483,647), not a
+capacity or safety ceiling. Products use 64-bit arithmetic. `--max-records` (at most 2,000,000) and
+`--max-payload-bytes` independently cap admitted data; the existing three-copy 2 GiB export estimate
+can impose a lower cap. Truth generation covers only that admissible prefix, never unbounded demand.
+Reports retain requested demand, admissible records, binding budgets and actual intake duration.
+Early data-cap termination is `BUDGET_CENSORED`, with no full-window source or aggregate writer rate;
+raw writer nominal-window ratios and inclusive observed return rates remain labeled diagnostics.
+Time-bounded underdelivery remains distinct from missing submitted data. Do not use censored points
+as full-window scaling baselines.
+
+| Observation | Stage and interpretation |
+|---|---|
+| Intended load | Immutable event IDs, positions, payloads and quota schedule; not evidence of emission. |
+| Source rate | Successful source collect returns for measurement identities in `[warmup, warmup + duration)`, divided by the fixed duration. |
+| Core rate | `CORE_APPEND_RETURN` counts completed core append calls; there is no separate Flink source boundary in this control. |
+| Writer rate | Successful sink write returns in the same interval/cohort, divided by that duration; not ACK or visibility throughput. |
+| Drain | Writer flush entry/completion, duration, consecutive periodic start intervals and cumulative returned frontier covered by a successful drain. Report terminal drain separately. |
+| Flink checkpoint | Requested periodic interval and observed source snapshot/completion notifications. Snapshot-to-notification duration is not trigger-to-completion duration. Snapshot start intervals are not writer drain intervals. |
+| Core drain | Driver-requested periodic durable drain; no Flink barrier, checkpoint state or recovery inference. |
+| Destination | Two complete observations checked independently by ID, partition, offset and payload digest; neither continuous visible throughput nor remote quiescence. |
+| Resources | Process CPU/heap/GC/RSS and container memory with observed timestamps; no automatic stability/leak classification. |
+| Safety/evidence | Actual data/lifecycle/time/resource/approval failures and missing required evidence, separate from poor throughput. |
+
+Reports expose interval endpoints, denominator, clock and cohort next to rates. Warm-up identities
+returning late and completions after the interval do not earn measured credit. Asynchronous sampled
+counter deltas remain explicitly diagnostic; they do not replace fixed writer-return buckets.
+
+`QUOTA_10MS_V1` places each nominal scheduled event into its 10ms tick. At 16K/s this is 160 rows/tick.
+For 3/s the ticks start at 0, 330 and 660ms; for 101/s the first tick contains two rows, and all 101
+fit in the second. The burst profile places each second's records in its first half, leaving the second
+half without new demand. Catch-up is capped at twice the ceiling of active-rate/100 per tick; no
+unbounded queue or per-record sleep is added. Offering ends at the original deadline or an earlier data cap.
+
+Elapsed durations use monotonic clocks. Cross-worker timestamps are comparable **only on the same
+Linux kernel**, checked by boot identity. Current throughput evidence supports one source, zero
+restarts and one writer per worker; multiple workers require uniform, evenly routed partitions.
+Prefix/cohort inference must not be reused for restarts, reassignment or arbitrary interleaving.
+At-least-once duplicates are reported and allowed; missing submitted, corrupt or foreign data fails.
+Planned-but-unemitted records remain a load shortfall, not submitted-data loss.
+
+The host waits at least the declared 120 monotonic seconds between the first export finish and second
+query start, rechecking early wake-ups. UTC is correlation metadata only. Old manifest/timing formats
+are rejected; interpret historical evidence with its pinned revision. No old evidence is rewritten.
+There is no 95% window gate, persistent-backlog threshold or memory-growth heuristic acceptance policy.
+
+## Retained test and historical paths
+
+- `capacity.py`: bounded fake correctness, topology/density and mode scenarios using benchmark test
+  classes. Versions are checked against the built artifact before launch. Not the throughput baseline.
+- `capacity_local_check.py` and `capacity_checkpoint_probe.py`: explicit test-fixture lifecycle,
+  interruption and manual ACK/checkpoint controls. The latter retains all five slower comparisons.
+- `capacity_headroom.py`: optional credential-free generator/serialization control; no prerequisite
+  rate selection or automatic live follow-up. Build first; pass the verified local image ID.
+- `reconciliation_it.py`: the distinct 512-row normal/restart integration path remains unchanged.
+- `TestCapacityWorkload` and `CapacityCheckpointTest`: deterministic manually triggered checkpoint
+  experiments, retained in benchmark test sources. They are not periodic-cadence qualification.
+
+The normal `mvn clean verify` still includes slower tests; no grouping or coverage was silently removed.
+For a focused loop: `mvn clean package -Dtest=CapacityQuotaTest,CapacityComparisonTest,CapacityRuntimeIsolationTest
+-Dsurefire.failIfNoSpecifiedTests=false`, with the same three live gates unset. The full command above
+remains the required completion check.
+
+The delivered `v0.4.1-demo.1` release, its runtime directory, and all saved runs are historical evidence.
+Use that tag and its bundled instructions to reproduce its interpretation; do not rebuild or replace its
+assets using current main. The later scale campaign qualifies only the configuration reported below.
+
+## Development scope
+
+The account-pinned `high_demand.py` and fixed-recipe `capacity_campaign.py` launchers were retired.
+Historical revisions and evidence retain their original interpretation. Current live execution uses
+one explicit manifest per trial, with any multi-trial budget separately approved and recorded; the
+single-trial runner does not enforce a cumulative campaign budget. No campaign is currently authorized.
+Do not replace the retired recipes with a generic campaign framework or move slow reliability tests
+out of the default suite merely to improve test duration. See [Development tracks](development-tracks.md).
+
+The [October 20 high-demand investigation](high-demand-results.md) exercised this path under a separate
+bounded approval. It established a repeated single-worker point, reduced measured write blocking and
+stopped at an unresolved two-worker failure. It did not establish sustained capacity or scaling efficiency.
+
+The subsequent [live scale campaign with the benchmark memory override](scale-results-2026-10-20.md)
+completed twelve trials and repeated matched one/two-worker measurements. Its short-window results,
+higher-load shortfalls, reconciliation and preservation checks are reported separately from the old campaign.

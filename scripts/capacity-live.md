@@ -1,9 +1,9 @@
 # Real-SDK capacity trials
 
-For the core-first high-rate comparison, see [Standalone core versus Flink](capacity-core-comparison.md).
-Its explicit scheduling/timing modes do not reinterpret the historical low-rate campaign below.
+Start with [Packaged connector measurements](measurement.md) for the current build, packaged smoke
+and single-trial baseline. This page provides live safety details.
 
-This is an opt-in, test-classpath extension of the merged isolated harness. It defaults to elastic
+This is an opt-in packaged runner depending on the real connector JAR. It defaults to elastic
 `AT_LEAST_ONCE`, one writer per worker and one fixed, fresh table/default pipe per trial. It does not
 change production runtime code or establish a service scaling envelope from offline tests.
 
@@ -21,13 +21,14 @@ is a substitute for human approval. Code must be committed and clean, and source
 Every run gets a fresh table/run identity; existing run directories prevent resubmission.
 
 ```bash
+# Build the runtime first using measurement.md.
 # Offline: reads connection configuration but does not decrypt keys or contact Snowflake.
-.venv-it/bin/python scripts/capacity_campaign.py plan --connection my_jwt_connection \
-  --image sha256:<verified-image-id>
+.venv-it/bin/python scripts/capacity_live.py plan --connection my_jwt_connection \
+  --image sha256:YOUR_LOCAL_IMAGE_ID --rate 100 --duration 30
 
 # Only after separate approval of the saved manifest and its exact external effects:
-.venv-it/bin/python scripts/capacity_campaign.py run --connection my_jwt_connection \
-  --manifest /absolute/path/approved-campaign.json --execute --approved-sha256 <digest>
+.venv-it/bin/python scripts/capacity_live.py run --connection my_jwt_connection \
+  --manifest /absolute/path/approved-trial.json --execute --approved-sha256 APPROVED_SHA256
 
 # Credential-free verification of existing complete trial evidence:
 python3 scripts/capacity_live.py verify --run-dir .integration-runs/capacity-<run>
@@ -36,7 +37,8 @@ python3 scripts/capacity_live.py verify --run-dir .integration-runs/capacity-<ru
 Save command output using the caller's normal file-capture facility. The `plan` output is JSON, not
 an executable shell script. `capacity_live.py plan` produces one trial with explicit `--rate`,
 `--duration`, `--warmup`, `--payload-bytes`, `--workers`, `--partitions`, `--checkpoint`, `--seed`,
-`--profile` and `--skew`. The campaign predeclares all candidate trials and selects a bounded branch.
+`--profile` and `--skew`. Repeated trials require an explicitly approved cumulative execution envelope;
+this single-trial runner does not enforce campaign totals.
 The internal `_execute` action retains the same approval checks; do not invoke it directly because
 `run` supplies the outer native-call watchdog and parent cleanup.
 
@@ -53,8 +55,11 @@ are provisioned. The query warehouse is used only by the host verifier.
 - Each worker receives one length-prefixed packet through attached stdin, at most 32 KiB in 30s.
   The packet is bound to run ID and approved plan digest. The worker's runtime customizer consumes
   the process-local key; the coordinator and serialized graph never receive it.
-- No Docker credential environment, argv, profile, key mount, TTY, persistent raw container logs,
-  heap dump or core dump. Raw SDK/Flink output is discarded; structured failure types remain.
+- No Docker credential environment, argv, profile, key mount, TTY, heap dump or core dump.
+  Docker retains no logs. Supervised stdout/stderr is drained continuously; raw bytes are discarded
+  by default and counted. Structured origin failures and sanitized JVM logs remain. A separately
+  approved restricted-raw manifest can retain bounded local streams; ordinary live approval does
+  not authorize this. See [capture policy](capacity-capture.md) for bounds, permissions and gaps.
 - Only a trusted local Unix-socket Docker daemon is supported. Host/daemon administrators can still
   inspect memory and transport; no hostile-host security or complete JVM zeroization claim is made.
 - The coordinator uses an internal network. Workers also attach to a run-owned egress bridge. No
@@ -70,7 +75,8 @@ OFFSET paging or count-only correctness verdict. The entire dedicated table is c
 
 Every returned row is exported to a hashed, ordered page with at most 128 rows/1 MiB. Indexes are
 also bounded. Each snapshot has a 2-GiB byte cap; incomplete/overflowing exports never get a complete
-index. Two snapshots are taken after successful job termination, with one 120s delay between them.
+index. Two snapshots are taken after successful job termination, with at least 120 monotonic seconds
+between the initial export finish and final query start.
 No adaptive visibility polling or extra samples. The Python connector uses 30s statement/network and
 15s queue limits; the parent process supervises native calls and export within the whole-trial budget.
 Connector-internal result-chunk allocation is library-owned; fetch size is not a claim of a strict
@@ -96,67 +102,49 @@ rejection history and remote quiescence are unknown. This does not close sustain
 
 | Control | Bound |
 |---|---|
-| Load | 1..20,000 events/s; 32..4,096 payload bytes; 0..60s warm-up; 1..300s measurement |
+| Load | Positive signed-int requested events/s (representation only); 32..4,096 payload bytes; 0..60s warm-up; 1..300s measurement |
 | Truth/export | <=2,000,000 events, additionally bounded by estimated three-copy export <=2 GiB |
-| Topology | 1, 2 or 4 workers; one writer/slot each; 1..16 source partitions, at least one per worker |
-| Source | One reader; absolute schedule, half-interval catch-up spacing; fixed-window screen, no window extension |
-| Checkpoints | <=60 planned boundaries, 120s waits, no catch-up/overlap; missed opportunities reported separately |
-| SDK | 1.8.1; no overrides; default per-append ACK deadline remains 600s |
+| Topology | 1 or 2 workers; one writer/slot each; 1..16 partitions; multiple workers require uniform even routing |
+| Source | One reader; `QUOTA_10MS_V1`, bounded tick catch-up; fixed offering window |
+| Checkpoints | Periodic Flink lifecycle, one concurrent checkpoint, 120s timeout; source snapshot/notification records, not a manual schedule |
+| SDK | 1.8.1; scale tests set `mem_throttle_by_system="false"` only; default per-append ACK deadline remains 600s; see [memory configuration](measurement.md#scale-test-memory-configuration) |
 | Resources | Worker 2 CPU/2 GiB/1 GiB heap; coordinator 1 CPU/2 GiB/1 GiB heap |
 | Container | 512 PIDs, 512-MiB tmpfs, read-only root/classes, no additional swap |
-| Preparation | Maven clean build <=300s before authentication/DDL |
+| Preparation | Build before planning; verify pinned runtime bytes before authentication/DDL; never rebuild after approval |
 | Trial | 1,500s supervised live phase; workload/worker lifetime <=720s; drain 120s; export 20s |
 | Cleanup | Stop grace 30s then kill/wait; concurrent owned container/process cleanup; allowance 240s |
-| Campaign | <=12 attempts, 4 hours, 1 GiB planned payload; one job at a time |
+| Campaign | No current campaign; cumulative attempts/time/payload require separate approval and accounting |
 
 Five-second worker samples record actual `/proc/self/status` RSS, cgroup memory consumption, CPU,
 heap/GC and existing Flink counters. Missing process/container measurements invalidate the evidence.
 Measured-window samples must cover the interval without >10s gaps. Reports include memory growth,
-checkpoint p50/p95/max, full source backlog/phase evidence and append-returned rate. A 120s window
-with <=64 MiB endpoint growth is a diagnostic, not proof of indefinite stability;
-review the raw series for monotonic growth and GC cycles. Container peak >=85% is a warning, not a stop gate.
+source-snapshot-to-notification p50/p95/max, source backlog and fixed-window writer-return rate.
+Review the raw series for growth and garbage-collection cycles; no stability or headroom threshold
+classification is emitted.
 
 Submission is not ACK or visibility. Existing checkpoint/end-of-input behavior waits for durable ACKs,
 but no per-row ACK time series, native client/channel count, outstanding SDK count, server backlog or
 visibility throughput is invented. Fake counters/row exports are excluded from live evidence.
 
-The manifest pins [THROUGHPUT_DIAGNOSTICS_V2](capacity-screen.md). The existing 95%/10s and
-backlog heuristics are diagnostics only, never product acceptance or campaign continuation gates.
-Per-event lateness is reported without terminating the source. `loadScreen` contains fixed-duration
+The [measurement contract](measurement.md#current-measurement-contract) defines raw observations,
+without percentage/backlog heuristic policy. Per-event lateness does not terminate the source. `loadScreen` contains fixed-duration
 measured emission rate; asynchronous `measurement.submittedRowsPerSecond` remains diagnostic only
 and may include drain. Planned, emitted, post-window and externally reconciled counts are separate.
 
-## Bounded matched campaign
+## Interpreting repeated trials
 
-1. Smoke: 350 events at 10/s, 5s warm-up +30s measurement. Delivery/lifecycle/safety failure stops;
-   underdelivery alone remains a negative performance measurement without blocking the matched points.
-2. Paired points: one worker at 100/500/1,000/2,500 events/s, each immediately followed by two workers
-   at twice that rate. Every point has 5+60s, 256-byte payload and four partitions. Keep per-worker
-   resources unchanged. Underdelivery is a negative measurement, but does not skip safe comparisons.
-3. Report one/two-worker fixed-window rates, delivery, checkpoint/ACK and resource outcomes separately.
-   One observation per pair is descriptive; do not claim confidence intervals or a sustainable limit.
-4. Stop on actual safety/correctness/lifecycle/evidence failure, not diagnostic heuristic flags.
-5. Moderate-load 1,024-byte burst/hot-skew check, then one 2s pause/resume of worker zero after source
-   startup plus 20s. The pause is measured like any other trial: record bounded recovery, missed
-   windows, backlog, incomplete demand and missed checkpoint opportunities separately. Always unpause and clean
-   up. It is **not** checkpoint replay, process restart or recovery qualification. Saved snapshots
-   remain independent. There is no special waiver for a pause-caused shortfall.
-
-Any corruption/foreign/unsubmitted row, missing submitted identity, unknown cleanup, ACK/job failure
-or invalid/incomplete evidence stops the campaign. Full planned truth is always reconciled; unoffered
-identities remain a performance shortfall, not submitted-data loss. Submitted-prefix matching is only
-valid for the graceful zero-restart sequential source with append-return totals equal to emission.
-The declared eleven trials run in order while safe within the unchanged outer bounds. No automatic
-capacity acceptance or cause attribution is made. See [matched controls](capacity-diagnosis.md).
-
-The initial campaign excludes four workers: the inspected Docker allocation is only about 7.75 GiB,
-less than the 10 GiB container limits plus headroom needed. The runner independently checks current
-Docker memory before execution. Do not resize Docker, provision cloud compute or seek 1 GB/s+ results.
+Fixed campaign recipes have been retired; their results remain in historical reports and Git history.
+Choose a control only to answer a stated question. Keep per-worker resources and measurement windows
+matched, report underdelivery, and never label write-return rate as ACK or query-visible throughput.
+Corruption/foreign/unsubmitted rows, missing submitted identities, unknown cleanup, ACK/job failure
+or incomplete evidence are failures, not throughput observations to waive. Submitted-prefix matching
+only applies to the graceful zero-restart sequential source with append returns equal to emission.
+The runner supports at most two workers and checks current Docker memory; no resize is implied.
 
 ## Failure and cleanup ownership
 
-No dollar cap is enforced. Cost is not a qualification or stop gate for the current investigation;
-correctness, resource/time bounds and explicit live approval remain mandatory. SDK retries, retained
+No dollar cap is enforced. Correctness, resource/time bounds and explicit live approval remain
+mandatory. SDK retries, retained
 storage and warehouse idle time can outlive local execution. This runner provisions no billing controls.
 
 Signals terminate owned process groups; parent cleanup covers a stalled/killed query child, unpauses
@@ -194,7 +182,8 @@ never-ACK waits and terminal failure after late completion without cancelling SD
 MiniCluster never-ACK case uses an 8s test-only timeout; normal probes and live runs retain 600s.
 See [checkpoint experiment evidence](capacity-checkpoint-evidence.md) for the controlled results.
 
-Untested service scope: actual throughput/ACK latency, server rejection history, sustained memory over
-long durations, native retries under outage, process-loss/checkpoint replay, savepoint restore/rescale,
+The [completed scale campaign](scale-results-2026-10-20.md) measured short-window write-return throughput.
+Remaining service scope: ACK latency, server rejection history, sustained memory over long durations,
+native retries under outage, process-loss/checkpoint replay, savepoint restore/rescale,
 exactly-once/NONE/stateful modes, multi-host/cloud deployment and 1 GB/s+ throughput. No performance
 fix is authorized without measured evidence and an agreed before/after experiment.

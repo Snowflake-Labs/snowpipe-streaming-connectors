@@ -81,7 +81,7 @@ def main():
     assert live.local.docker("image", "inspect", "--format", "{{.Id}}", args.image).strip() == args.image
     live.build()
     compiled = {str(path.relative_to(live.local.MODULE / "target")): evidence.file_digest(path)
-                for suffix in ("classes", "test-classes", "capacity/lib")
+                for suffix in ("classes", "test-classes", "test-lib")
                 for path in (live.local.MODULE / "target" / suffix).rglob("*") if path.is_file()}
     sources = live.sources()
     # Non-secret dummy identity; launch never uses a Snowflake connection in offline_probe mode.
@@ -97,6 +97,7 @@ def main():
         live.validate_plan(plan)
         directory = live.ROOT / ".integration-runs" / plan["runId"]
         directory.mkdir(mode=0o700)
+        plan["artifactRuntime"] = live.artifacts.with_test_fixtures(directory)
         evidence.write_json(directory / "plan.json", plan)
         evidence.write_json(directory / "compiled-digests.json", compiled)
         evidence.prepare_truth(directory / "truth.sqlite", plan["workload"])
