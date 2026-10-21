@@ -69,21 +69,38 @@ class ElasticWriterTest {
       fake().holdAcks = true;
       writer.append(Collections.singletonMap("ID", 1));
       CountDownLatch started = new CountDownLatch(1);
+      var flush = fake().observeNextFlush();
       Future<?> blocked = executor.submit(() -> {
         started.countDown();
         writer.append(Collections.singletonMap("ID", 2));
         return null;
       });
       assertThat(started.await(1, TimeUnit.SECONDS)).isTrue();
+      flush.get(1, TimeUnit.SECONDS);
       assertThatThrownBy(() -> blocked.get(50, TimeUnit.MILLISECONDS))
           .isInstanceOf(TimeoutException.class);
       assertThat(fake().appendedCount()).isEqualTo(1);
+      assertThat(fake().ack(0)).isNotDone().isNotCancelled();
       fake().acknowledge(0);
       blocked.get(1, TimeUnit.SECONDS);
       fake().acknowledge(1);
       writer.flushAndAwaitAck();
     } finally {
       executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void saturatedFlushFailureDoesNotReleaseOrResubmitPendingRows() throws Exception {
+    try (ElasticWriter writer = ElasticWriter.open(pool, spec, 1, Duration.ofSeconds(5))) {
+      fake().holdAcks = true;
+      writer.append(Collections.singletonMap("ID", 1));
+      fake().flushFailure = new IllegalStateException("flush failed");
+      assertThatThrownBy(() -> writer.append(Collections.singletonMap("ID", 2)))
+          .isInstanceOf(IOException.class).hasCause(fake().flushFailure);
+      assertThat(fake().appendedCount()).isEqualTo(1);
+      assertThat(writer.outstanding()).isEqualTo(1);
+      assertThat(fake().ack(0)).isNotDone().isNotCancelled();
     }
   }
 
