@@ -3,9 +3,9 @@
 ## Decision
 
 Maintain one production connector, one internal measurement tool and independent reliability tests.
-The customer-preview bundle and example are removed; no release is planned by this change. Keep
-production changes on the unmerged feature branch and preserve evidence as history rather than
-turning every completed investigation into a supported execution workflow.
+The customer-preview bundle and example are removed. Normal connector releases do not include
+the internal benchmark. Preserve evidence as history rather than turning every completed
+investigation into a supported execution workflow.
 
 ## What the recent work established
 

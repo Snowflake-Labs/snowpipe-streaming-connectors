@@ -6,6 +6,10 @@ notes are on [GitHub Releases](https://github.com/sfc-gh-kgaputis/snowflake-stre
 
 ## Unreleased
 
+No changes yet.
+
+## 0.4.2 - 2026-10-21
+
 ### Added
 
 - Optional `includeConnectorPushTime()` adds `RECORD_METADATA.SnowflakeConnectorPushTime` after

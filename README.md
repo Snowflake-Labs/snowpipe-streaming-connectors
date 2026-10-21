@@ -51,8 +51,10 @@ for published artifacts.
 
 ### Installation
 
-Build from source; the connector is not published on Maven Central. The thin JAR requires the
-SDK and runtime dependencies.
+Download the connector JAR and matching POMs from
+[GitHub Releases](https://github.com/sfc-gh-kgaputis/snowflake-streaming-connectors/releases),
+or build from source. The connector is not published on Maven Central. The thin JAR requires the
+SDK and runtime dependencies; release notes include local Maven installation commands.
 
 From the root of the source checkout, use JDK 21 and Maven 3.9 or later to verify and install
 into your local Maven repository, with real-account tests explicitly disabled:
@@ -67,7 +69,7 @@ Then add the dependency to your job, using the version installed from this check
 <dependency>
   <groupId>com.snowflake.labs</groupId>
   <artifactId>snowflake-streaming-flink</artifactId>
-  <version>0.4.2-demo.1</version>
+  <version>0.4.2</version>
 </dependency>
 ```
 
