@@ -56,6 +56,18 @@ class QuickstartJobTest {
   }
 
   @Test
+  void acceptsOrgAccountUrlsWithUnderscores() {
+    for (String url : new String[] {"https://myorg-my_account.snowflakecomputing.com",
+        "HTTPS://MyOrg-My_Account.snowflakecomputing.com:443/"}) {
+      var values = configuration();
+      values.put("SNOWFLAKE_URL", url);
+      var properties = QuickstartJob.Settings.from(values).clientProperties();
+      assertEquals("myorg-my_account.snowflakecomputing.com", properties.getProperty("host"));
+      assertEquals("myorg-my_account", properties.getProperty("account"));
+    }
+  }
+
+  @Test
   void rejectsQuotedOrAmbiguousExampleIdentifiers() {
     for (String key : new String[] {"SNOWFLAKE_DATABASE", "SNOWFLAKE_SCHEMA", "SNOWFLAKE_TABLE"}) {
       var values = configuration();

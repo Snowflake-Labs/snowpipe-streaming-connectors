@@ -9,7 +9,8 @@ notes are on [GitHub Releases](https://github.com/sfc-gh-kgaputis/snowflake-stre
 ### Added
 
 - A [runnable Flink quickstart](examples/flink-quickstart/README.md) sends 10,000 synthetic events
-  through the released 0.4.2 connector on local Docker Flink, with manual setup and verification SQL.
+  through the released 0.4.2 connector on local Docker Flink. Its SQL creates a dedicated database, role
+  and key-pair service user, verifies every expected row and removes those objects afterwards.
 
 ## 0.4.2 - 2026-10-21
 

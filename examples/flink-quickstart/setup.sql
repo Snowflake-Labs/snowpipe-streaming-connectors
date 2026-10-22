@@ -1,20 +1,31 @@
--- Run as an administrator in your chosen existing development database/schema.
--- Match these identifiers to quickstart.env. The ingest user/key must already exist.
-USE DATABASE MY_DB;
-USE SCHEMA PUBLIC;
+-- Run once in Snowsight as an administrator who can create databases, roles and users
+-- (for example ACCOUNTADMIN, or SYSADMIN plus SECURITYADMIN).
+-- Replace only <public key> with the output of the key step in README.md.
+-- Plain CREATE statements fail if a name is taken; they never replace an existing object.
 
--- Deliberately not CREATE OR REPLACE: do not overwrite an existing table.
-CREATE TABLE FLINK_QUICKSTART_EVENTS (
+CREATE DATABASE FLINK_QUICKSTART_DB;
+CREATE TABLE FLINK_QUICKSTART_DB.PUBLIC.FLINK_QUICKSTART_EVENTS (
     RUN_ID VARCHAR,
     EVENT_ID NUMBER(38, 0),
     EVENT_TYPE VARCHAR,
     PAYLOAD VARIANT
 );
 
--- Use an existing dedicated ingest role and user. This script creates neither.
-GRANT USAGE ON DATABASE MY_DB TO ROLE QUICKSTART_INGEST;
-GRANT USAGE ON SCHEMA MY_DB.PUBLIC TO ROLE QUICKSTART_INGEST;
-GRANT INSERT ON TABLE MY_DB.PUBLIC.FLINK_QUICKSTART_EVENTS TO ROLE QUICKSTART_INGEST;
+CREATE ROLE FLINK_QUICKSTART_INGEST;
+GRANT USAGE ON DATABASE FLINK_QUICKSTART_DB TO ROLE FLINK_QUICKSTART_INGEST;
+GRANT USAGE ON SCHEMA FLINK_QUICKSTART_DB.PUBLIC TO ROLE FLINK_QUICKSTART_INGEST;
+GRANT INSERT ON TABLE FLINK_QUICKSTART_DB.PUBLIC.FLINK_QUICKSTART_EVENTS
+    TO ROLE FLINK_QUICKSTART_INGEST;
 
--- Verification is separate: use a reader with SELECT and warehouse USAGE in Snowsight.
--- No warehouse is used by the ingest job.
+-- A service user signs in only with the key pair; it has no password.
+CREATE USER FLINK_QUICKSTART_USER
+    TYPE = SERVICE
+    RSA_PUBLIC_KEY = '<public key>'
+    DEFAULT_ROLE = FLINK_QUICKSTART_INGEST;
+GRANT ROLE FLINK_QUICKSTART_INGEST TO USER FLINK_QUICKSTART_USER;
+
+-- Ingestion uses no warehouse. verify.sql runs as you, with your own query warehouse.
+
+-- Copy this value into SNOWFLAKE_URL in quickstart.env.
+SELECT 'https://' || LOWER(CURRENT_ORGANIZATION_NAME() || '-' || CURRENT_ACCOUNT_NAME())
+    || '.snowflakecomputing.com' AS snowflake_url;

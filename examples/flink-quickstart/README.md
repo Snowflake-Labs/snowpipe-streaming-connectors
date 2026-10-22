@@ -6,20 +6,15 @@ It starts one local JobManager and one TaskManager. It is not a performance or r
 
 ## Before you start
 
-- Install Docker with Compose, JDK 21, Maven 3.9+ and the GitHub CLI (`gh`). Give Docker at least
-  4 GiB of memory. The official Flink image provides Linux ARM64 and AMD64 variants.
+- Install Docker with Compose, JDK 21, Maven 3.9+, OpenSSL and the GitHub CLI (`gh`). Give Docker
+  at least 4 GiB of memory. The official Flink image provides Linux ARM64 and AMD64 variants.
 - Obtain approved access to this private repository and its release assets. This guide does not
   grant access or authorize distribution outside that audience.
-- Use a development Snowflake account with Snowpipe Streaming high-performance architecture,
-  an existing database/schema, and an existing dedicated role/service user with key-pair authentication.
-  Have your administrator register the public key; keep the existing private key outside this checkout.
-- This first example uses an **unencrypted PKCS#8 RSA key** supplied through a protected read-only file
-  mount. If your policy requires encrypted keys or a secret manager, use the connector's
-  [worker-side credential customizer](../../snowflake-streaming-flink/docs/reference.md#authentication)
-  in your own job rather than decrypting a key for this example.
+- Use a development Snowflake account where you can sign in to Snowsight as an administrator who
+  can create a database, a role and a user, and use a query warehouse. Setup creates its own
+  database, role and key-pair service user; cleanup removes them.
 - Allow the Docker containers to reach your Snowflake account and its ingestion endpoints. Connect
-  your VPN if the account requires it. The verification reader also needs SELECT access and an
-  existing query warehouse; ingestion itself does not use a warehouse.
+  your VPN if the account requires it.
 
 Run the commands below from `examples/flink-quickstart/` in your checkout.
 
@@ -45,23 +40,45 @@ dependency, preserving SDK native resources and service descriptors. Flink and l
 come from the container. No benchmark code or test fixtures are included. There is no Maven Central
 publication of the connector, so do not skip the local installation commands.
 
-## 2. Configure the development target
+## 2. Create the key pair and Snowflake objects
 
-Copy `quickstart.env.example` to `quickstart.env` and edit its **non-secret settings**: account URL,
-user, role, database, schema, table and the absolute path to your existing key file. Do not put key
-contents, passwords or tokens in this file. Use uppercase unquoted database/schema/table names for
-this example. Keep the existing key's access restricted to the tester and the container process.
+Create a dedicated key pair outside this checkout and print its public key on one line:
 
-In Snowsight, have an administrator edit and run [setup.sql](setup.sql) for that database/schema and
-dedicated role. It creates only the example table and grants that role database/schema usage and
-table INSERT. Use the same identifiers in `quickstart.env`. It does not create users, keys, databases
-or warehouses. The chosen user must already have the role assigned. The table name must be unused;
-the script will not replace an existing table.
+```bash
+mkdir -m 700 ~/flink-quickstart-key
+openssl genrsa 2048 | openssl pkcs8 -topk8 -inform PEM -nocrypt -out ~/flink-quickstart-key/rsa_key.p8
+chmod 600 ~/flink-quickstart-key/rsa_key.p8
+openssl rsa -in ~/flink-quickstart-key/rsa_key.p8 -pubout | grep -v -- '-----' | tr -d '\n'; echo
+```
 
-Have a reader with SELECT access and warehouse USAGE available for step 4. Do not give the ingest
-user ACCOUNTADMIN just to run the example. Using Snowflake incurs normal ingestion/query/storage usage.
+This example uses an **unencrypted PKCS#8 key** that only you and the TaskManager container can read.
+If your policy requires encrypted keys or a secret manager, use the connector's
+[worker-side credential customizer](../../snowflake-streaming-flink/docs/reference.md#authentication)
+in your own job instead.
 
-## 3. Start Flink and submit
+In Snowsight, open a SQL worksheet as an administrator. Paste [setup.sql](setup.sql), replace
+`<public key>` with the printed line, and run all statements. It creates database
+`FLINK_QUICKSTART_DB`, table `PUBLIC.FLINK_QUICKSTART_EVENTS`, role `FLINK_QUICKSTART_INGEST` with
+INSERT on that table only, and service user `FLINK_QUICKSTART_USER` with the key. If a statement
+fails because a name already exists, stop and see [Troubleshooting](#troubleshooting).
+Using Snowflake incurs normal ingestion, query and storage usage.
+
+## 3. Configure the job
+
+```bash
+cp quickstart.env.example quickstart.env
+```
+
+Edit `quickstart.env`:
+
+- Set `SNOWFLAKE_URL` to the `SNOWFLAKE_URL` value that `setup.sql` printed last.
+- Set `SNOWFLAKE_KEY_FILE` to the absolute path of `rsa_key.p8`, for example
+  `/Users/<you>/flink-quickstart-key/rsa_key.p8`. Docker does not expand `~` here.
+- Leave the other values unless you changed names in `setup.sql`.
+
+The file holds only non-secret settings. Never put key contents, passwords or tokens in it.
+
+## 4. Start Flink and submit
 
 ```bash
 docker compose --env-file quickstart.env up -d
@@ -84,10 +101,11 @@ travels in the job graph. The JobManager does not mount the key. The TaskManager
 limit and a 1 GiB JVM heap, leaving room for native/off-heap allocations. SDK memory checks and
 connector defaults are unchanged. Automatic job restarts are disabled for this first-run example.
 
-## 4. Verify the rows
+## 5. Verify the rows
 
-In Snowsight, select your query warehouse, open [verify.sql](verify.sql), adjust the database/schema
-and table to match setup, and paste the printed run ID into its `SET` statement. Run the script.
+In Snowsight, open a new worksheet as the same administrator and select any query warehouse. Paste
+[verify.sql](verify.sql), replace `PASTE_RUN_ID_FROM_JOB_OUTPUT` with the printed run ID, and run all
+statements. The result is the last statement's single row.
 
 Expected result for a fresh run:
 
@@ -106,24 +124,29 @@ the job. If the count remains incomplete, inspect Flink logs and Snowflake rejec
 Do not report a passing run until expected IDs and payloads match. Checkpoints are enabled, but
 this small job may finish before a periodic checkpoint; it does not prove recovery or exactly-once.
 
-## 5. Stop the local cluster
+## 6. Clean up
 
 ```bash
 docker compose --env-file quickstart.env down
 ```
 
-This removes this Compose project's containers/network, not the Snowflake table or your key file.
-If you no longer need the dedicated example table, have its owner explicitly drop that table in
-Snowsight after checking the database/schema/name. Keep it while troubleshooting; cleanup is not
-automatic. Do not drop an existing shared database, schema, user or role.
+This removes this Compose project's containers and network. When you no longer need the rows, run
+[cleanup.sql](cleanup.sql) in Snowsight as the administrator. It drops the user, role and database that
+setup created; keep them while troubleshooting. Then delete the local key and settings:
+
+```bash
+rm -r ~/flink-quickstart-key quickstart.env
+```
 
 ## Troubleshooting
 
 | Symptom | Action |
 |---|---|
 | Maven cannot resolve connector `0.4.2` | Install both downloaded POMs and the connector JAR from step 1. |
+| `setup.sql` reports an object already exists | Someone else may be using that name. Do not drop it. Rename that object consistently in `setup.sql`, `verify.sql`, `cleanup.sql` and `quickstart.env`, using uppercase letters, digits and underscores. Remove anything setup created before the failure with the matching lines of `cleanup.sql`, then rerun setup. |
 | No TaskManager/slot in the UI | Run `docker compose --env-file quickstart.env logs --tail=100 taskmanager`; check Docker memory and startup errors. |
-| Key not readable | Check the existing file path, Docker file sharing, and permissions for the image's `flink` user. On Linux, coordinate owner/group or ACL access; do not make the key world-readable. |
+| `Set SNOWFLAKE_KEY_FILE` or key not readable | Use an absolute `SNOWFLAKE_KEY_FILE` path and check Docker file sharing. On Linux, give the container's `flink` user (uid 9999) access with an owner/group change or ACL; do not make the key world-readable. |
+| `SNOWFLAKE_URL must be an HTTPS account URL` | Use only `https://<host>`, with no path, query string or credentials. |
 | Authentication/network failure | Check URL, user, assigned role, registered public key, container network/VPN and account network policy. Never paste key contents or tokens into an issue. |
 | Native library or class-loading error | Use the pinned image and `target/flink-quickstart.jar`, not `original-flink-quickstart.jar`. Do not minimize or strip the SDK's native resources. |
 | Memory-throttling error | Check Docker VM memory as well as the TaskManager. Free unrelated load or increase Docker's available memory; this quickstart does not disable SDK guards. |

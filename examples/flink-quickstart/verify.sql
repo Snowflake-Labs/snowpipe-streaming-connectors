@@ -1,6 +1,5 @@
--- Run in Snowsight with SELECT access and a query warehouse. Match your setup.sql context.
-USE DATABASE MY_DB;
-USE SCHEMA PUBLIC;
+-- Run in Snowsight as the administrator who ran setup.sql, with any query warehouse selected.
+-- Paste the RUN_ID printed by the job; change nothing else unless you changed setup.sql.
 SET quickstart_run_id = 'PASTE_RUN_ID_FROM_JOB_OUTPUT';
 
 -- One observation, not a claim of quiescence. Run again if table processing is still catching up.
@@ -9,7 +8,7 @@ WITH expected AS (
     FROM TABLE(GENERATOR(ROWCOUNT => 10000))
 ), observed AS (
     SELECT event_id, event_type, payload
-    FROM FLINK_QUICKSTART_EVENTS
+    FROM FLINK_QUICKSTART_DB.PUBLIC.FLINK_QUICKSTART_EVENTS
     WHERE run_id = $quickstart_run_id
 ), checked AS (
     SELECT observed.*,

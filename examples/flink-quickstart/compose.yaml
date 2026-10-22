@@ -62,4 +62,4 @@ services:
 
 secrets:
   snowflake_key:
-    file: ${SNOWFLAKE_KEY_FILE:?Set the existing key file path in quickstart.env}
+    file: ${SNOWFLAKE_KEY_FILE:?Set SNOWFLAKE_KEY_FILE in quickstart.env}

@@ -3,14 +3,15 @@ package com.snowflake.labs.streaming.examples;
 import com.snowflake.labs.streaming.core.ClientBuilderCustomizer;
 import com.snowflake.labs.streaming.flink.SnowflakeSink;
 import java.io.Serializable;
-import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
-import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.apache.flink.api.common.RuntimeExecutionMode;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 
@@ -80,29 +81,25 @@ public final class QuickstartJob {
 
   record Settings(String url, String user, String role, String database, String schema, String table)
       implements Serializable {
+    private static final Pattern ACCOUNT_URL = Pattern.compile(
+        "(?i)https://([a-z0-9][a-z0-9_-]*(?:\\.[a-z0-9][a-z0-9_-]*)+)(?::443)?/?");
+
     static Settings from(Map<String, String> values) {
       String url = required(values, "SNOWFLAKE_URL");
-      URI endpoint;
-      try {
-        endpoint = URI.create(url);
-      } catch (IllegalArgumentException error) {
-        throw new IllegalArgumentException("SNOWFLAKE_URL must be an HTTPS account URL.");
-      }
-      if (!"https".equalsIgnoreCase(endpoint.getScheme()) || endpoint.getHost() == null
-          || endpoint.getHost().indexOf('.') < 1 || endpoint.getUserInfo() != null
-          || endpoint.getQuery() != null || endpoint.getFragment() != null
-          || (endpoint.getPort() != -1 && endpoint.getPort() != 443)
-          || !Set.of("", "/").contains(endpoint.getPath())) {
+      // Not java.net.URI: it reports no host for org-account_name URLs, which contain underscores.
+      Matcher endpoint = ACCOUNT_URL.matcher(url);
+      if (!endpoint.matches()) {
         throw new IllegalArgumentException("SNOWFLAKE_URL must be an HTTPS account URL "
             + "without credentials, query parameters or a path.");
       }
-      return new Settings(url, required(values, "SNOWFLAKE_USER"),
+      return new Settings("https://" + endpoint.group(1).toLowerCase(Locale.ROOT),
+          required(values, "SNOWFLAKE_USER"),
           required(values, "SNOWFLAKE_ROLE"), identifier(values, "SNOWFLAKE_DATABASE"),
           identifier(values, "SNOWFLAKE_SCHEMA"), identifier(values, "SNOWFLAKE_TABLE"));
     }
 
     Properties clientProperties() {
-      String host = URI.create(url).getHost();
+      String host = url.substring("https://".length());
       Properties properties = new Properties();
       properties.setProperty("host", host);
       properties.setProperty("account", host.substring(0, host.indexOf('.')));
