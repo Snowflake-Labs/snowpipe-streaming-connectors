@@ -1,14 +1,15 @@
 # Flink to Snowflake quickstart
 
 Run a complete Flink job that sends 10,000 synthetic events to Snowflake, then verify them in
-Snowsight. This example uses the released **0.4.2** connector, **Flink 2.1.3** and **Java 21**.
+Snowsight. Build the connector and example from the latest `main` source. The current connector
+version is **0.4.2**; the example uses **Flink 2.1.3** and **Java 21**.
 It starts one local JobManager and one TaskManager. It is not a performance or recovery test.
 
 ## Before you start
 
-- Install Docker with Compose, JDK 21, Maven 3.9+, OpenSSL and the GitHub CLI (`gh`). Give Docker
+- Install Git, Docker with Compose, JDK 21, Maven 3.9+ and OpenSSL. Give Docker
   at least 4 GiB of memory. The official Flink image provides Linux ARM64 and AMD64 variants.
-- Obtain approved access to this private repository and its release assets. This guide does not
+- Obtain approved Git access to this private repository. This guide does not
   grant access or authorize distribution outside that audience.
 - Use a development Snowflake account where you can sign in to Snowsight as an administrator who
   can create a database, a role and a user, and use a query warehouse. Setup creates its own
@@ -16,29 +17,26 @@ It starts one local JobManager and one TaskManager. It is not a performance or r
 - Allow the Docker containers to reach your Snowflake account and its ingestion endpoints. Connect
   your VPN if the account requires it.
 
-Run the commands below from `examples/flink-quickstart/` in your checkout.
+## 1. Clone the source and build the job
 
-## 1. Obtain the connector and build the job
-
-Download the existing release, verify its checksums, and install its JAR and POMs locally:
+Clone the latest `main`, then build and install the connector into your local Maven repository.
+The environment flags disable real-account tests; this build does not connect to Snowflake.
 
 ```bash
-gh release download v0.4.2 --repo Snowflake-Labs/snowflake-streaming-connectors --dir downloads
-(cd downloads && shasum -a 256 -c SHA256SUMS)
-mvn org.apache.maven.plugins:maven-install-plugin:3.1.4:install-file \
-  -Dfile=downloads/snowflake-streaming-connectors-parent-0.4.2.pom \
-  -DgroupId=com.snowflake.labs -DartifactId=snowflake-streaming-connectors-parent \
-  -Dversion=0.4.2 -Dpackaging=pom -DgeneratePom=false
-mvn org.apache.maven.plugins:maven-install-plugin:3.1.4:install-file \
-  -Dfile=downloads/snowflake-streaming-flink-0.4.2.jar \
-  -DpomFile=downloads/snowflake-streaming-flink-0.4.2.pom
+git clone --branch main https://github.com/Snowflake-Labs/snowflake-streaming-connectors.git
+cd snowflake-streaming-connectors
+env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean install
+cd examples/flink-quickstart
 mvn clean verify
 ```
+
+Run the remaining commands from `examples/flink-quickstart/`.
 
 The output is `target/flink-quickstart.jar`. It includes the connector, SDK and connector-base
 dependency, preserving SDK native resources and service descriptors. Flink and logging libraries
 come from the container. No benchmark code or test fixtures are included. There is no Maven Central
-publication of the connector, so do not skip the local installation commands.
+publication of the connector, so do not skip the root Maven installation step. The example's
+LICENSE and NOTICE are packaged from the source checkout; no release downloads are needed.
 
 ## 2. Create the key pair and Snowflake objects
 
@@ -142,7 +140,7 @@ rm -r ~/flink-quickstart-key quickstart.env
 
 | Symptom | Action |
 |---|---|
-| Maven cannot resolve connector `0.4.2` | Install both downloaded POMs and the connector JAR from step 1. |
+| Maven cannot resolve connector `0.4.2` | Run the root `mvn clean install` command from step 1 with all three live-test environment flags unset, then rebuild the example. |
 | `setup.sql` reports an object already exists | Someone else may be using that name. Do not drop it. Rename that object consistently in `setup.sql`, `verify.sql`, `cleanup.sql` and `quickstart.env`, using uppercase letters, digits and underscores. Remove anything setup created before the failure with the matching lines of `cleanup.sql`, then rerun setup. |
 | No TaskManager/slot in the UI | Run `docker compose --env-file quickstart.env logs --tail=100 taskmanager`; check Docker memory and startup errors. |
 | `Set SNOWFLAKE_KEY_FILE` or key not readable | Use an absolute `SNOWFLAKE_KEY_FILE` path and check Docker file sharing. On Linux, give the container's `flink` user (uid 9999) access with an owner/group change or ACL; do not make the key world-readable. |
