@@ -24,6 +24,7 @@
   <modules>
     <module>snowflake-streaming-flink</module>
     <module>tools/connector-benchmark</module>
+    <module>examples/flink-quickstart</module>
   </modules>
 
   <properties>

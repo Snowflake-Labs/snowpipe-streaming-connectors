@@ -9,8 +9,8 @@ notes are on [GitHub Releases](https://github.com/sfc-gh-kgaputis/snowflake-stre
 ### Added
 
 - A [runnable Flink quickstart](examples/flink-quickstart/README.md) sends 10,000 synthetic events
-  through the source-built connector on local Docker Flink. Clone the latest `main`, install the
-  connector with Maven, and build the example without the GitHub CLI or release downloads. Its SQL
+  through the source-built connector on local Docker Flink. A single Maven reactor command builds
+  the connector and example together, inheriting repository versions without release downloads. Its SQL
   creates a dedicated database, role and key-pair service user, verifies every expected row and
   removes those objects afterwards.
 

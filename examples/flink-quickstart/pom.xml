@@ -3,20 +3,24 @@
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
-  <!-- Standalone consumer of the locally installed connector; not part of the parent reactor. -->
+  <parent>
+    <groupId>com.snowflake.labs</groupId>
+    <artifactId>snowflake-streaming-connectors-parent</artifactId>
+    <version>0.4.2</version>
+    <relativePath>../../pom.xml</relativePath>
+  </parent>
+
   <groupId>com.snowflake.labs.examples</groupId>
   <artifactId>flink-quickstart</artifactId>
-  <version>1.0-SNAPSHOT</version>
+  <name>Examples :: Flink quickstart</name>
   <properties>
-    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <maven.compiler.release>21</maven.compiler.release>
-    <flink.version>2.1.3</flink.version>
   </properties>
   <dependencies>
     <dependency>
       <groupId>com.snowflake.labs</groupId>
       <artifactId>snowflake-streaming-flink</artifactId>
-      <version>0.4.2</version>
+      <version>${project.version}</version>
     </dependency>
     <dependency>
       <groupId>org.apache.flink</groupId>
@@ -27,13 +31,11 @@
     <dependency>
       <groupId>org.slf4j</groupId>
       <artifactId>slf4j-api</artifactId>
-      <version>2.0.17</version>
       <scope>provided</scope>
     </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
-      <version>5.14.4</version>
       <scope>test</scope>
     </dependency>
   </dependencies>
@@ -55,12 +57,23 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-compiler-plugin</artifactId>
-        <version>3.14.1</version>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-surefire-plugin</artifactId>
-        <version>3.5.4</version>
+        <configuration>
+          <systemPropertyVariables>
+            <quickstart.basedir>${project.basedir}</quickstart.basedir>
+            <quickstart.connector.version>${project.version}</quickstart.connector.version>
+            <quickstart.flink.version>${flink.version}</quickstart.flink.version>
+          </systemPropertyVariables>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-deploy-plugin</artifactId>
+        <version>3.1.4</version>
+        <configuration><skip>true</skip></configuration>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>

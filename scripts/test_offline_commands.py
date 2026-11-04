@@ -15,7 +15,8 @@ GATES = ("SNOWFLAKE_URL", "SNOWFLAKE_LIVE_VALIDATION", "RECON_LIVE_APPROVED")
 class OfflineCommandTests(unittest.TestCase):
     def test_all_canonical_offline_commands_remove_every_live_gate(self):
         commands = []
-        for name in ("AGENTS.md", "README.md", "scripts/README.md"):
+        for name in ("AGENTS.md", "CONTRIBUTING.md", "snowflake-streaming-flink/README.md",
+                     "scripts/README.md"):
             for line in (ROOT / name).read_text().splitlines():
                 if "env -u SNOWFLAKE_URL" in line and "mvn clean" in line:
                     command = line[line.index("env -u"):].split("`", 1)[0]
