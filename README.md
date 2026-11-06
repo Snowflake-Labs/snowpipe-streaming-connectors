@@ -16,12 +16,13 @@ high-performance architecture of
 
 See each connector's documentation for installation, supported versions, delivery guarantees and
 operational limits. Download published artifacts from
-[GitHub Releases](https://github.com/sfc-gh-kgaputis/snowflake-streaming-connectors/releases);
+[GitHub Releases](https://github.com/Snowflake-Labs/snowflake-streaming-connectors/releases);
 see the [changelog](CHANGELOG.md) for changes and upgrade notes.
 
 All published connectors share one project release version, independent of the engine versions they
 support. Install only the connector you need. See [Versioning and releases](RELEASING.md) for the
-shared compatibility policy and planned release process.
+shared compatibility policy and automated release process. Publication remains disabled until an
+administrator completes the activation prerequisites in that guide.
 
 ## Development
 

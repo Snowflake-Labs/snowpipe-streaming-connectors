@@ -107,14 +107,14 @@ public final class SnowflakeSinkBuilder<IN> {
 
   /**
    * Customizes each SDK client on the task manager, just before it is built. Use it to supply
-   * authentication the sink has no setting for, such as an OAuth token provider; {@link #privateKey}
-   * is then not needed. {@link #url}, {@link #user} and {@link #role} still apply.
+   * supported SDK properties or worker-local key loading instead of {@link #privateKey(String)}.
+   * {@link #url(String)}, {@link #user(String)} and {@link #role(String)} still apply.
    *
    * <p>The callback may be a lambda with arbitrary setup logic. Capture serializable settings, not
    * live clients. Repeated calls replace the previous customization; they do not accumulate.
    *
    * @param customizer runs after properties and overrides, before the SDK client is built
-   * @see #clientId
+   * @see #clientId(String)
    */
   public SnowflakeSinkBuilder<IN> customizeClient(ClientBuilderCustomizer customizer) {
     this.customizer = Objects.requireNonNull(customizer, "customizer");
@@ -147,7 +147,7 @@ public final class SnowflakeSinkBuilder<IN> {
   }
 
   /**
-   * Selects the guarantee. EXACTLY_ONCE requires {@link #exactlyOnce}; NONE cannot be combined
+   * Selects the guarantee. EXACTLY_ONCE requires {@link #exactlyOnce(SourcePositionExtractor)}; NONE cannot be combined
    * with an extractor. The default is AT_LEAST_ONCE.
    */
   public SnowflakeSinkBuilder<IN> deliveryGuarantee(DeliveryGuarantee deliveryGuarantee) {
@@ -178,7 +178,7 @@ public final class SnowflakeSinkBuilder<IN> {
 
   /**
    * Named-channel modes only: fixed deadline for each channel's commit wait (default two minutes).
-   * Neither this nor {@link #snowflakeAckTimeout} is Flink's whole-checkpoint timeout.
+   * Neither this nor {@link #snowflakeAckTimeout(Duration)} is Flink's whole-checkpoint timeout.
    */
   public SnowflakeSinkBuilder<IN> snowflakeCommitTimeout(Duration timeout) {
     this.snowflakeCommitTimeout = Objects.requireNonNull(timeout, "snowflakeCommitTimeout");

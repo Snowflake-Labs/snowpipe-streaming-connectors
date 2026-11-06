@@ -1,20 +1,19 @@
 # Versioning and releases
 
-All published connectors share one project version. Customers install the connector they need;
-they do not need every connector. Project versions are independent of engine, Java and SDK versions.
+All published connectors share one project version. Install only the connector you need;
+project versions are independent of engine, Java and SDK versions.
 
 ## Status
 
-The shared-version policy below is adopted. The release lifecycle and additional automation are a
-design to implement, not a working publisher or permission to release. Existing distribution uses
-GitHub Releases. Maven Central publication and namespace access are not configured or verified.
+The shared-version policy is adopted and the Actions-driven release process is implemented.
+**Publication is disabled until an administrator completes [activation](#administrator-activation).**
+Hosted publishing, Central namespace access and repository protection enforcement have not been
+exercised or verified. Workflow files alone do not establish release readiness.
 
-The [CI workflow](.github/workflows/ci.yml) defines credential-free Java and Python checks. It does
-not validate tags, build a Central bundle, sign artifacts or publish releases. Hosted execution and
-required-check enforcement must be verified separately from the workflow's presence in Git.
-
-Historical releases and demo/source tags retain their original artifacts and scope. Do not rewrite
-them or claim they were validated by this process.
+The first working development version is `0.5.0-SNAPSHOT`, not a release commitment. Historical
+releases and demo/source tags retain their original artifacts and scope; do not rewrite them or
+claim this process validated them. Use the canonical
+[Snowflake Labs repository](https://github.com/Snowflake-Labs/snowflake-streaming-connectors).
 
 ## Shared-version policy
 
@@ -74,170 +73,172 @@ exact tested combinations, maturity and qualification limitations. Keep SDK vers
 the project version. A release snapshot preserves this table so later documentation changes do not
 silently extend an older release's compatibility claims.
 
-## Proposed version and tag lifecycle
+## Version and tag lifecycle
 
-Keep the root POM as the version authority. Children inherit that version, and inter-module
-dependencies use `${project.version}`. Update explicit parent references together with Maven's
-Versions plugin and validate reactor convergence. Do not add an independent `VERSION` file.
+Keep the root POM as the version authority. Children inherit that version; inter-module dependencies
+use `${project.version}`. Preparation updates explicit parent references with the pinned Maven
+Versions plugin and checks reactor convergence. Do not add a separate `VERSION` file or independently
+version future connectors.
 
-The existing literal-version model also works with the artifact inspector. Changing to `${revision}`
-would require adapting that reader and, on Maven 3, flattening published POMs. It is not needed for
-shared versioning. See [Maven CI-friendly versions](https://maven.apache.org/guides/mini/guide-maven-ci-friendly.html).
-
-| Build | Example coordinate version | Git tag |
+| Build | Example version | Tag |
 |---|---|---|
 | Development | `0.5.0-SNAPSHOT` | None |
 | Release candidate | `0.5.0-rc.1` | `v0.5.0-rc.1` |
 | Normal release | `0.5.0` | `v0.5.0` |
 
-These are examples, not published or scheduled versions. Moving development off the already released
-`0.4.2` coordinate is an implementation follow-up; `0.5.0-SNAPSHOT` is the proposed working target.
-It can change when the accumulated release impact warrants it.
+Ordinary development uses a snapshot. A reviewed preparation PR commits the selected non-snapshot
+version, notes and `release/prepared.json`. Its changelog heading uses `Prepared YYYY-MM-DD`;
+that date records preparation, not publication. Merging the PR creates neither a tag nor a release.
 
-Ordinary development stays on a snapshot. A reviewed release-preparation PR is the explicit exception:
-it commits the exact non-snapshot version and finalized release notes. Tag its approved merge commit,
-then advance development to the next snapshot in a follow-up change. No bot chooses a version from
-commit prefixes, creates a release for every merge or modifies POMs only inside a publishing runner.
+Publication creates a signed annotated tag at that PR's exact merge SHA, not the current `main`
+head. The tag must equal `v` plus the POM version and verify against the configured full signing
+fingerprint. Candidates are immutable prereleases, not latest stable releases. Build a final version
+from its own reviewed commit; never rename candidate JARs or move an existing tag.
 
-Use signed annotated `vX.Y.Z` tags, or `vX.Y.Z-rc.N` for candidates. The tag must resolve to the exact
-reviewed commit and equal `v` plus the POM version. Do not publish from moving `latest`/`v1` aliases,
-arbitrary branch heads, or a different commit that happens to have the same version. Verify signatures
-against the approved maintainer identities, not merely the existence of a signature.
+## Administrator activation
 
-A candidate is immutable too. Build the final version separately from its final-version commit;
-never rename candidate JARs. Preserve old tags if a candidate is rejected and use a new candidate
-identifier. Existing historical tags are not relabelled to fit this naming policy.
+Complete these steps before enabling publication:
 
-## Proposed artifact contract
+1. Confirm public release and OSS/legal approval for the canonical Snowflake Labs repository, make
+   it public, and verify Central publishing permission for `com.snowflake.labs`. Confirm signing-key
+   custody and public-key availability for signature verification.
+2. Enable Actions and allow GitHub Actions to create pull requests with `GITHUB_TOKEN`. Protect
+    `main` with required reviews and CI checks. Verify those rules as an administrator. The workflow
+    checks the branch's protected status and environment settings using read-only API permissions.
+3. Create the `maven-central` environment with **required reviewers** and **Prevent self-review**
+   (`prevent_self_review`) enabled. Restrict deployment to the approved release workflow on `main`.
+4. Configure the repository variable `RELEASE_SIGNING_FINGERPRINT` with the approved full fingerprint.
+   Store `RELEASE_GPG_PRIVATE_KEY`, `RELEASE_GPG_PASSPHRASE`, `CENTRAL_TOKEN_USERNAME` and
+   `CENTRAL_TOKEN_PASSWORD` as secrets in `maven-central`, using the approved secret-management
+   process. Never put values in source, workflow inputs, logs or chat; PR CI must receive no release secrets.
+5. Set the repository variable `RELEASE_PUBLISH_ENABLED` to exactly `true` only after these prerequisites
+   are verified. Leave it unset or false to keep publication disabled.
 
-Classify every reactor module explicitly as published or development-only in a small
-`release/artifacts.json` inventory when this automation is implemented. Store module paths and
-classification there; derive coordinates/version from POMs rather than copying them into another
-version authority. Fail validation for unclassified new modules.
+Preflight checks activation, public visibility, environment reviewers, self-review prevention and
+`main` protected status before validation and again after environment approval. Administrators
+must verify the required-review/check configuration; preflight does not certify its completeness.
+Bot-created PR checks may need approval or an explicit CI run before merge. Do not bypass required
+checks or substitute a passing check from another SHA.
 
-| Module | Intended delivery |
+## Maintainer sequence
+
+Use Actions for normal releases; do not run manual Maven deployment or create release tags locally.
+
+1. Run **Prepare release** from `main`. Choose `current` to remove `-SNAPSHOT`, or `patch`, `minor`
+   or `major` to increment the latest normal changelog release. Use `explicit` with `version` for an
+   exact version or candidate. Optionally supply `next_version` ending in `-SNAPSHOT`; the default is
+   the next patch snapshot for a normal release, or the same base snapshot for a candidate.
+2. Review the generated `release/v<version>` PR: selected version, all parent references, affected
+   connectors, migration notes, compatibility table and next-development target. Keep code changes
+   outside this metadata-only PR. Approve any pending checks, then merge through normal review.
+   **Merge does not publish.** Other PRs may continue integrating.
+3. Run **Publish release** from `main` with `release_pr` set to that merged preparation PR's number.
+   The resolver checks the same-repository PR, allowed paths, prepared metadata, POM versions and
+   `main` ancestry. It selects the immutable merge SHA even if `main` has advanced.
+4. Inspect the reusable CI results for that SHA. Both Java and Python checks must pass. Release CI
+   uses `release-artifacts,release-validation` and produces the unsigned `release-validation`
+   artifact without release credentials or Maven caches.
+5. A required reviewer approves the `maven-central` environment job after checking version, SHA,
+   compatibility notes and validation output. The job downloads only the same run's validated
+   artifacts, rechecks protections, signs the parent/connector artifacts and creates the signed tag.
+   It preserves the validated bytes rather than rebuilding them.
+6. The publisher uploads the complete Central bundle as `USER_MANAGED`, waits for `VALIDATED`, then
+   requests publication. After `PUBLISHED`, it downloads every parent/connector POM and JAR from
+   Central and checks its SHA-256 against the original stage. This is one approved automated sequence,
+   not a separate manual Central approval step.
+7. The publisher creates a draft GitHub Release with the matching artifacts and notes, verifies the
+   complete uploaded asset set and bytes, then makes it public. Only after this succeeds does the
+   workflow open the next-snapshot PR. Review and merge that PR; it is not auto-merged.
+
+Workflow definitions: [Prepare release](.github/workflows/prepare-release.yml),
+[Publish release](.github/workflows/publish-release.yml) and [reusable CI](.github/workflows/ci.yml).
+The helpers are `scripts/release.py`, `scripts/release_pr.py`, `scripts/release_artifacts.py` and
+`scripts/release_publish.py`. They use Python's standard library with no new Python dependencies.
+
+## Artifact contract
+
+[release/artifacts.json](release/artifacts.json) classifies every reactor module. Coordinates and
+versions come from POMs; unclassified modules, version drift and public dependencies on internal
+modules fail validation.
+
+| Module | Release output |
 |---|---|
 | Root parent | Matching `snowflake-streaming-connectors-parent` POM |
 | `snowflake-streaming-flink` | Thin JAR, POM, sources JAR and Javadoc JAR |
-| `tools/connector-benchmark` | Local/CI test tooling only; no published runtime bundle |
+| `tools/connector-benchmark` | Local/CI tooling only; no release bundle |
 | `examples/flink-quickstart` | Source example and local runnable JAR only; no registry artifact |
-| Future connectors/core | Add explicitly when implemented and ready; same project version |
 
-Keep the connector's attached test JAR available to benchmark tests. Exclude it from the publication
-set instead of removing a reactor dependency. Do not assemble releases from `**/target/*.jar`.
-Existing Maven-deploy skip settings do not prove that a future Central publisher excludes these
-modules or classifiers; inspect the actual staged bundle and fail on any unexpected file.
+Keep the attached test JAR for benchmark tests, but exclude it from publication. Staging uses an
+explicit artifact allowlist, not a `target/*.jar` glob, and rejects missing artifacts, leaked test
+content, mismatched coordinates and unexpected staged files. Adding a connector requires an inventory
+entry, a standalone consumer fixture and packaging configuration; do not create placeholder modules.
 
-Do not extract core or create placeholder Spark/Beam modules for release tooling. A BOM becomes useful
-when consumers need to select several public modules together; it is not required for one connector.
+`release-artifacts` generates unsigned sources/Javadoc and a CycloneDX software bill of materials
+(SBOM) in JSON and XML. The SBOM covers compile/runtime dependencies, excluding test, provided and
+system scopes. It is not an inventory of everything embedded in SDK native or shaded binaries.
 
-| Location | What belongs there |
-|---|---|
-| Git | Source, tests, POMs, wrapper, workflows, artifact inventory, compatibility declarations, changelog and maintainer docs |
-| Ignored `target/` | Classes, packaged JARs, reports and generated staging output |
-| PR/main workflow artifacts | Short-lived reports and labelled unsigned validation outputs, not official releases |
-| Maven Central | Explicit public artifact set, required signatures and checksums |
-| GitHub Releases | Release/upgrade notes, compatibility summary, identical public artifacts, LICENSE/NOTICE, SHA-256 checksums, SBOM and release manifest |
+The unsigned stage contains a Maven-layout directory, flat GitHub assets, LICENSE/NOTICE,
+`SHA256SUMS` and a manifest recording version, full source SHA, dirty-checkout status, Java/Maven versions, coordinates and
+hashes. Generated output stays under ignored `target/`, never in Git. GitHub-generated source archives
+are source snapshots, not substitutes for Maven sources JARs.
 
-Do not commit generated JARs, runtime bundles, credentials or generated release manifests. The
-script-only Maven wrapper remains source-controlled build tooling. GitHub-generated source archives
-are source snapshots, not substitutes for Maven sources JARs or a binary distribution.
+Central receives only the parent/connector POMs and JARs with signatures and checksum sidecars.
+GitHub receives the identical public originals and signatures, plus SBOMs, LICENSE/NOTICE, manifest
+and checksums. Auxiliary assets receive checksums; the current helper does not separately sign them.
 
-Generate the release manifest from validated artifacts: project version, tag, full commit SHA,
-actual build-tool versions, coordinates, hashes and evidence links. Describe distributed dependencies
-in the SBOM; do not present the entire test/build dependency graph as shipped runtime content. Shaded
-or native dependency coverage requires separate verification. Neither an SBOM nor Central validation
-replaces legal clearance.
+## CI checks and limits
 
-## Proposed CI and release gates
+PR/main CI builds the complete reactor with `release-artifacts`, checks that live tests were skipped,
+checks packaged runtime loading, validates the inventory and stages unsigned artifacts. It then tests
+an isolated consumer outside the reactor with a fresh local Maven repository, staged public artifacts
+and public external dependencies. See [local commands](CONTRIBUTING.md#continuous-integration).
 
-Extend the existing checks rather than maintaining unrelated PR and release test suites. The full
-reactor remains the baseline; any future engine/JDK matrix must reflect that connector's declared
-support. Add new modules to report and live-test inventories when they arrive. Do not infer that a
-single JDK 21/Flink build tests a future Spark connector.
+Exact-SHA release CI adds `release-validation`: Maven Enforcer rejects snapshot project versions and
+resolved transitive snapshot dependencies. Release CI restores no PR Maven caches, accepts no
+executable PR artifacts and receives no signing or Central secrets. The publishing job consumes only
+its own run's validation artifact. PR/main reports and unsigned artifacts have seven-day retention;
+unsigned outputs are not official releases.
 
-| Stage | Checks and output | Authority |
-|---|---|---|
-| PR/main | Existing offline tests, live-test skip assertions and runtime check; add shared-version convergence, module classification, unsigned source/Javadoc generation, POM metadata and artifact-content checks | Read-only repository token; no service credentials |
-| Release preparation | Reviewed change impact, exact version, per-connector notes/migration instructions and compatibility table; validate public-artifact consumption outside the reactor | Maintainer-reviewed PR; no publication |
-| Tag validation | Exact tag/POM/commit identity, trusted signature and reviewed main ancestry, same tests, complete release set, no snapshot dependencies, hashes and repeatability checks | Credential-free build; no publication |
-| Publication | Exact approved tag/commit, trusted isolated build, complete signed bundle, Central validation, post-publish coordinate checks and matching GitHub assets | Separate release approval and scoped credentials |
+Workflows pin official actions to full commit SHAs. Release Maven plugins are version-pinned; the
+wrapper verifies its Maven distribution checksum, and builds and consumer checks use strict checksum
+verification. These controls do not establish reproducible builds or assurance against known
+vulnerabilities (CVEs).
 
-Generate sources/Javadoc and validate unsigned artifacts without enabling a publisher. Use standard
-Maven plugins for version changes, convergence and snapshot-dependency checks. The release gate must
-check full dependency resolution; POM text checks alone cannot establish the transitive graph.
+Review dependency and workflow changes before merging, including transitive dependencies and new
+repositories or plugin executions. Dependabot proposes updates; it does not auto-merge them. Enable
+dependency alerts and dependency review where the repository's GitHub plan supports them. Those
+services are not assumed enabled by these workflows. Keep release credentials out of build steps,
+and do not add downloaded shell scripts or unpinned third-party actions to bypass these controls.
 
-Consumer validation must run outside the reactor with a fresh local repository, supplied only with
-the staged public artifacts and public external dependencies. It must not succeed because a parent,
-test JAR or unrelated module was already installed on the maintainer's machine.
+Java API diff/japicmp enforcement is **not implemented**. Introduce an explicit declared-API baseline
+once a prior public artifact is retrievable; never count a missing baseline as a passing comparison.
+API comparisons cannot replace review of configuration, delivery or runtime compatibility. Native and
+shaded dependency SBOM coverage and license review remain gaps. An SBOM or Central validation does
+not establish legal clearance. Hosted publication has not been exercised, and these checks do not
+qualify additional Java/engine combinations or real-service behavior.
 
-Once a retrievable prior public release exists, compare the declared Java API with an explicit
-baseline using japicmp. A missing required baseline is an error, not a successful compatibility check.
-The first Central release establishes that public baseline; a prior private-release comparison can
-be performed separately by maintainers. API checks do not detect every configuration, delivery or
-runtime break. Keep behavioral tests and human change-impact review alongside them.
+## Interrupted publication
 
-Use a stable build timestamp and record the build environment. Verify repeated builds before claiming
-reproducibility; pinning Maven alone is insufficient. Release builds must not consume executable PR
-artifacts or PR-controlled caches. After validation, signing, Central upload and GitHub asset upload
-must preserve the validated artifact bytes rather than rebuilding them independently at each stage.
+Do not rerun **Publish release** as recovery after a partial external mutation. A fresh runner does
+not restore the original signing and deployment state. An existing release tag blocks a new release
+attempt; recover using the preserved evidence instead. Central publication and GitHub finalization
+are separate operations.
 
-## Proposed maintainer sequence
+1. Preserve the original run's entire `signed-release-evidence` artifact, including the unsigned stage
+   and `_publish/` directory. Keep `bundle.zip`, `bundle.json` and the deployment `receipt.json`
+    together. The workflow attempts to retain this evidence for 30 days even on failure or cancellation;
+    runner loss or forced cancellation can leave evidence unavailable. Do not assume it was saved.
+2. Inspect Central's deployment state, the receipt, exact tag and GitHub asset inventory before any
+   further mutation. Preserve the original run identity, release SHA, version and hashes. If upload
+   succeeded without a recorded deployment ID, stop for manual investigation; do not guess or reupload.
+3. For a known matching deployment ID and intact original evidence, an authorized recovery operator
+   can use `scripts/release_publish.py resume --stage <preserved-stage> --deployment-id <id>` in the
+   approved protected context. The helper validates the preserved bundle and receipt before resuming
+   that deployment. It refuses an ambiguous repeat publication request and does not reupload.
+4. Finalize GitHub only after Central is published and byte-verified. Partial or mismatched GitHub
+   assets require manual investigation; the helper will not overwrite them. If only the next-snapshot
+   PR failed, recover that PR separately rather than repeating publication.
 
-1. Prepare the release PR: select the shared version, update all POM references, finalize changelog
-   entries grouped by connector/shared core and record compatibility/migration information.
-2. Review and merge the PR. Verify checks on the actual merge commit; a green check on its earlier
-   branch head is not proof for a different commit.
-3. Explicitly create and push the signed annotated release tag at that commit. The tag identifies
-   source; it is not permission to publish. Continue development on the next snapshot.
-4. Run tag validation and inspect its outputs. A green tag build establishes publication readiness
-   evidence, not a published release or real-service qualification.
-5. Explicitly approve publication for that tag and resolved SHA. Recheck tag identity, build in a
-   trusted isolated environment, validate/sign the artifact set, then stage it through Central Portal.
-6. Inspect the staged deployment before making it public. Verify every expected coordinate directly
-   on Central, then finalize the GitHub Release with matching bytes and release notes. Mark candidates
-   as prereleases, not latest stable releases.
-
-Keep Central credentials and signing material outside PR CI, in the approved release environment or
-organizational release service. GitHub release write permissions belong only to the release job.
-Namespace access, OSS/legal approval and release protection/signing custody remain prerequisites;
-none is established by this design. A future maintenance branch requires an explicit support decision
-and the same checks rather than automatic perpetual support for every major version.
-
-Until Central publication is available and approved, use the existing GitHub-only release path with
-explicit distribution status. Do not advertise Central coordinates before they exist. A GitHub release
-and Central deployment are separate operations; do not assume they are atomic.
-
-On failure, inspect deployment state before retrying. A transient failure may allow resuming the
-same validated deployment. Changed source requires a new tag/version; already published bytes cannot
-be replaced. Never silently omit a connector, overwrite an artifact, move a tag, or announce a complete
-release while part of the declared artifact set is missing.
-
-## Implementation sequence
-
-This document records policy and design only. Implement in reviewable increments:
-
-1. Snapshot/version discipline, declared application API and artifact inventory with regression tests.
-2. Unsigned sources/Javadoc packaging, consumer validation and credential-free tag/release checks.
-3. Authorized signing, Central publishing and GitHub release finalization after access/approval setup.
-
-Negative tests should reject version drift, unclassified modules, malformed or mismatched tags,
-snapshots in releases, missing public artifacts, leaked fixtures, duplicate coordinates and incomplete
-publication. Preserve the source-built latest-main quickstart and the existing reliability tests.
-Repository settings, tag creation and publishing require their own approval; completing these tests
-does not authorize them.
-
-## Tool references
-
-- [Versions plugin: set the reactor version](https://www.mojohaus.org/versions/versions-maven-plugin/set-mojo.html)
-- [Maven reactor convergence](https://maven.apache.org/enforcer/enforcer-rules/reactorModuleConvergence.html)
-- [Reject snapshot dependencies](https://maven.apache.org/enforcer/enforcer-rules/requireReleaseDeps.html)
-- [Maven reproducible builds](https://maven.apache.org/guides/mini/guide-reproducible-builds.html)
-- [Central requirements](https://central.sonatype.org/publish/requirements/)
-- [Central Portal Maven publishing](https://central.sonatype.org/publish/publish-portal-maven/)
-- [japicmp API comparison](https://github.com/siom79/japicmp)
-
-Central's `skipUpload` prepares a bundle without upload; `skipPublishing` excludes a module entirely.
-`autoPublish=false` still uploads for validation and is not an offline mode. Source/Javadoc generation,
-signing and exact artifact selection are separate concerns. Validate these boundaries when configuring
-the publisher, including the exclusion of attached test JARs.
+Never re-sign, reupload, overwrite artifacts, silently omit a connector or move a tag to repair a
+partial release. Changed source requires a new reviewed version and tag. Do not announce completion
+while any declared artifact is missing or unverified.

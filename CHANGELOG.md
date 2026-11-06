@@ -2,7 +2,7 @@
 
 User-visible changes and upgrade notes. `Unreleased` describes changes in this source branch,
 not a published version or a release-date commitment. Published artifacts and their version-specific
-notes are on [GitHub Releases](https://github.com/sfc-gh-kgaputis/snowflake-streaming-connectors/releases).
+notes are on [GitHub Releases](https://github.com/Snowflake-Labs/snowflake-streaming-connectors/releases).
 
 ## Unreleased
 
@@ -13,6 +13,15 @@ notes are on [GitHub Releases](https://github.com/sfc-gh-kgaputis/snowflake-stre
   the connector and example together, inheriting repository versions without release downloads. Its SQL
   creates a dedicated database, role and key-pair service user, verifies every expected row and
   removes those objects afterwards.
+
+### Development
+
+- Add Actions-driven release preparation, exact-SHA credential-free validation, protected signing
+  and Central/GitHub publication, and a follow-up next-snapshot PR. Validation builds unsigned
+  sources/Javadoc and compile/runtime CycloneDX SBOMs and tests staged public artifacts in an isolated
+  consumer. Publication remains disabled pending [administrator activation](RELEASING.md#administrator-activation);
+  hosted publishing has not been exercised. `0.5.0-SNAPSHOT` is the first working development version,
+  not a published release or release commitment.
 
 ## 0.4.2 - 2026-10-21
 
@@ -85,8 +94,9 @@ Delivery guarantees and offset-token formats are unchanged. The connector compil
 
 ## Maintaining release notes
 
-Add user-visible changes to `Unreleased`, grouped by impact. At release time, assign the approved
-version and date and use that section as the source for the GitHub release notes. Keep detailed
-usage and setup in each connector's documentation, upgrade actions here, and investigation evidence
-in the development reports.
-Do not infer a feature release from a demo tag or assign a future version before it is selected.
+Add user-visible changes to `Unreleased`, grouped by impact. **Prepare release** assigns the selected
+version and `Prepared YYYY-MM-DD` heading. This records the preparation date, not publication;
+the reviewed section supplies the GitHub release notes. Merging the preparation PR does not publish.
+Keep usage and setup in each connector's documentation, upgrade actions here, and investigation
+evidence in the development reports. Do not infer a feature release from a demo tag or assign a
+future version before it is selected.

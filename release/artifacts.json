@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "modules": [
+    {
+      "path": ".",
+      "publish": true,
+      "display_name": "Snowflake Streaming Connectors parent"
+    },
+    {
+      "path": "snowflake-streaming-flink",
+      "publish": true,
+      "display_name": "Apache Flink connector",
+      "consumer_fixture": "release/consumer"
+    },
+    {
+      "path": "tools/connector-benchmark",
+      "publish": false
+    },
+    {
+      "path": "examples/flink-quickstart",
+      "publish": false
+    }
+  ]
+}
