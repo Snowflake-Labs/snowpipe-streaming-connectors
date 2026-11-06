@@ -18,15 +18,16 @@ class OfflineCommandTests(unittest.TestCase):
         for name in ("AGENTS.md", "CONTRIBUTING.md", "snowflake-streaming-flink/README.md",
                      "scripts/README.md"):
             for line in (ROOT / name).read_text().splitlines():
-                if "env -u SNOWFLAKE_URL" in line and "mvn clean" in line:
+                if "env -u SNOWFLAKE_URL" in line and ("mvn clean" in line or "./mvnw" in line):
                     command = line[line.index("env -u"):].split("`", 1)[0]
                     tokens = shlex.split(command)
-                    prefix = tokens[:tokens.index("mvn")]
+                    executable = next(index for index, token in enumerate(tokens) if token in ("mvn", "./mvnw"))
+                    prefix = tokens[:executable]
                     for gate in GATES:
                         self.assertIn(["-u", gate], [prefix[index:index + 2]
                                                      for index in range(len(prefix) - 1)], name)
                     commands.append(prefix)
-        self.assertEqual(len(commands), 6, "Review added/removed canonical verification commands")
+        self.assertEqual(len(commands), 7, "Review added/removed canonical verification commands")
         for prefix in commands:
             checked = subprocess.run(prefix + [sys.executable, "-c",
                 "import os; assert all(name not in os.environ for name in " + repr(GATES) + ")"],

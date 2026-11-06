@@ -7,6 +7,7 @@ Build and test changes from the repository root. Choose a connector from the
 
 - [Code and test organization](#code-and-test-organization)
 - [Build and verify offline](#build-and-verify-offline)
+- [Continuous integration](#continuous-integration)
 - [Flink test coverage and evidence](#flink-test-coverage-and-evidence)
 - [Flink real-service tests](#flink-real-service-tests)
 - [Submitting changes](#submitting-changes)
@@ -41,6 +42,42 @@ compilation target; this does not establish Java 11 runtime qualification.
 ```bash
 env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify
 ```
+
+The checked-in Maven wrapper pins the CI Maven version. Substitute `./mvnw` for `mvn` to use it;
+its first run downloads and checksum-verifies Maven. A separately installed Maven remains supported.
+
+## Continuous integration
+
+[CI](.github/workflows/ci.yml) defines two checks for pull requests and pushes to `main`, and can also
+be run manually. Both use GitHub-hosted Ubuntu runners, read-only repository permissions and no
+service credentials. An administrator must enable Actions and configure the required checks.
+
+| Check | What it verifies |
+|---|---|
+| Java verification | JDK 21 runs the complete reactor's `clean verify`, including fake MiniCluster, benchmark and quickstart tests. The report check requires every live integration test to be skipped. The packaged benchmark runtime must then load its classes successfully. |
+| Python tooling tests | Python 3.12 runs the repository's `unittest` suite for experiment controllers, evidence checks, packaging safeguards and process cleanup. It uses only the standard library and repository modules. |
+
+Run the same checks locally from the repository root:
+
+```bash
+env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED ./mvnw --batch-mode --no-transfer-progress clean verify
+python3 scripts/check_ci_reports.py
+java -jar tools/connector-benchmark/target/runtime/runner.jar --check-runtime
+python3 -m unittest discover -s scripts -p 'test_*.py' -v
+```
+
+Use Python 3.11 or later for these local commands. Do not install `scripts/requirements-it.txt` for
+offline CI; those dependencies are for separately approved real-service runs. Missing, malformed or
+unexpected Failsafe reports fail the skip check. When live test cases change, review the inventory in
+`scripts/check_ci_reports.py` as part of that change.
+
+CI retains Java test reports for seven days, including failed runs. It does not publish connector
+artifacts, run Docker workloads, connect to Snowflake, or qualify additional Java/Flink versions.
+Dependency downloads and local Flink sockets are expected; "offline" means no live service access.
+
+Dependabot proposes weekly Maven and GitHub Actions updates. Review and test these changes before
+merging; a newer dependency is not automatically compatible. When updating the Maven wrapper's
+distribution URL, update its SHA-256 checksum from the verified Apache distribution as well.
 
 ## Flink test coverage and evidence
 
