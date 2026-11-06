@@ -25,6 +25,10 @@ Build and test changes from the repository root. Choose a connector from the
   and [`scripts/`](scripts/measurement.md) exercise the production connector and core with workload
   generation, bounded capture and independent reconciliation. The current adapters and workloads are
   specific to Flink and the core; this is not a general-purpose multi-engine harness API.
+- **Runnable example.** [`examples/flink-quickstart/`](examples/flink-quickstart/README.md) builds with
+  the reactor and inherits its connector and dependency versions. Maven deployment is disabled.
+  Its build tests check that both Compose services match the repository's Flink version; update the
+  image tags when changing that version.
 
 Keep connector usage and engine-specific guarantees with the connector module. Root documentation
 covers the project, build and shared development practices; tooling instructions stay with the tools.

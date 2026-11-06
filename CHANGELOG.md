@@ -6,7 +6,13 @@ notes are on [GitHub Releases](https://github.com/sfc-gh-kgaputis/snowflake-stre
 
 ## Unreleased
 
-No changes yet.
+### Added
+
+- A [runnable Flink quickstart](examples/flink-quickstart/README.md) sends 10,000 synthetic events
+  through the source-built connector on local Docker Flink. A single Maven reactor command builds
+  the connector and example together, inheriting repository versions without release downloads. Its SQL
+  creates a dedicated database, role and key-pair service user, verifies every expected row and
+  removes those objects afterwards.
 
 ## 0.4.2 - 2026-10-21
 

@@ -68,6 +68,10 @@ Snowpipe Streaming SDK it brings in, into your job jar.
 
 ## Quick start
 
+For a complete synthetic job on local Docker Flink, use the
+[runnable quickstart](../examples/flink-quickstart/README.md). It builds the connector from source,
+not the internal benchmark. The integration snippets below are for an existing application.
+
 Have an account administrator create the role, service user and target table. Replace `MY_DB` and
 `<public key>` with your database and the public half of your key pair:
 

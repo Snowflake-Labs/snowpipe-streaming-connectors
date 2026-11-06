@@ -21,6 +21,7 @@ snowflake-streaming-flink/       Flink module (directory name = artifactId)
   src/test/java/.../core/testing/  in-memory fakes of the SDK client and channel
 tools/connector-benchmark/      internal measurement/test drivers depending on the real connector JAR
   src/test/                     fake-only probes, manual checkpoint scenarios and harness tests
+examples/flink-quickstart/       reactor-built consumer example; Maven deployment disabled
 ```
 
 ## Build and test

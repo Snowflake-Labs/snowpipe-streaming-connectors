@@ -1,0 +1,65 @@
+name: snowflake-flink-quickstart
+
+services:
+  jobmanager:
+    image: flink:2.1.3-scala_2.12-java21
+    command: jobmanager
+    ports:
+      - "127.0.0.1:8081:8081"
+    mem_limit: 1536m
+    cpus: 1
+    env_file: quickstart.env
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: jobmanager
+        rest.address: jobmanager
+        jobmanager.memory.process.size: 1280m
+        parallelism.default: 1
+        restart-strategy.type: none
+    volumes:
+      - type: bind
+        source: ./target
+        target: /opt/quickstart
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  taskmanager:
+    image: flink:2.1.3-scala_2.12-java21
+    command: taskmanager
+    depends_on:
+      - jobmanager
+    mem_limit: 2g
+    cpus: 2
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: jobmanager
+        taskmanager.numberOfTaskSlots: 1
+        parallelism.default: 1
+        taskmanager.memory.process.size: 2048m
+        taskmanager.memory.framework.heap.size: 128m
+        taskmanager.memory.task.heap.size: 896m
+        taskmanager.memory.managed.size: 0m
+        taskmanager.memory.framework.off-heap.size: 128m
+        taskmanager.memory.task.off-heap.size: 384m
+        taskmanager.memory.network.min: 64m
+        taskmanager.memory.network.max: 64m
+        taskmanager.memory.jvm-metaspace.size: 256m
+        taskmanager.memory.jvm-overhead.min: 192m
+        taskmanager.memory.jvm-overhead.max: 192m
+    secrets:
+      - snowflake_key
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+secrets:
+  snowflake_key:
+    file: ${SNOWFLAKE_KEY_FILE:?Set SNOWFLAKE_KEY_FILE in quickstart.env}
