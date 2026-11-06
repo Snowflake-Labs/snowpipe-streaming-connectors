@@ -11,6 +11,7 @@ Build and test changes from the repository root. Choose a connector from the
 - [Flink test coverage and evidence](#flink-test-coverage-and-evidence)
 - [Flink real-service tests](#flink-real-service-tests)
 - [Submitting changes](#submitting-changes)
+- [Versioning and releases](RELEASING.md)
 
 ## Code and test organization
 
@@ -168,3 +169,8 @@ Issues and pull requests are welcome. Run
 before opening a pull request. Check that Failsafe reports mark all live tests skipped.
 Keep engine-independent code in `core` and Flink-specific code in `flink`.
 Record user-visible changes under `Unreleased` in [CHANGELOG.md](CHANGELOG.md), not in the README.
+
+For user-visible changes, identify affected connectors, compatibility impact and migration steps.
+The [shared-version policy](RELEASING.md#shared-version-policy) applies across published connectors;
+maintainers select the release version from the accumulated changes. Do not bump versions or create
+tags automatically for each PR. Release automation described in that guide is proposed, not active CI.
