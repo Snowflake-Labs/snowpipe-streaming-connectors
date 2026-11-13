@@ -11,6 +11,7 @@ Build and test changes from the repository root. Choose a connector from the
 - [Flink test coverage and evidence](#flink-test-coverage-and-evidence)
 - [Flink real-service tests](#flink-real-service-tests)
 - [Submitting changes](#submitting-changes)
+- [Versioning and releases](RELEASING.md)
 
 ## Code and test organization
 
@@ -40,7 +41,7 @@ Use JDK 21 for local verification and Maven 3.9 or later. Connector sources reta
 compilation target; this does not establish Java 11 runtime qualification.
 
 ```bash
-env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify
+env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify -Prelease-artifacts --strict-checksums
 ```
 
 The checked-in Maven wrapper pins the CI Maven version. Substitute `./mvnw` for `mvn` to use it;
@@ -48,21 +49,25 @@ its first run downloads and checksum-verifies Maven. A separately installed Mave
 
 ## Continuous integration
 
-[CI](.github/workflows/ci.yml) defines two checks for pull requests and pushes to `main`, and can also
-be run manually. Both use GitHub-hosted Ubuntu runners, read-only repository permissions and no
-service credentials. An administrator must enable Actions and configure the required checks.
+[CI](.github/workflows/ci.yml) defines two checks for pull requests and pushes to `main`, manual runs
+and exact-SHA release validation. Both use GitHub-hosted Ubuntu runners, read-only repository
+permissions and no service credentials. An administrator must enable Actions and configure required
+checks. Bot-created version PRs may need check approval or an explicit CI run before merge.
 
 | Check | What it verifies |
 |---|---|
-| Java verification | JDK 21 runs the complete reactor's `clean verify`, including fake MiniCluster, benchmark and quickstart tests. The report check requires every live integration test to be skipped. The packaged benchmark runtime must then load its classes successfully. |
+| Java verification | JDK 21 runs the complete reactor's `clean verify` with `release-artifacts`, including fake MiniCluster, benchmark and quickstart tests, version convergence, sources/Javadoc and compile/runtime CycloneDX SBOMs. It checks live-test skips, packaged runtime loading, the public artifact inventory and an isolated staged-artifact consumer. |
 | Python tooling tests | Python 3.12 runs the repository's `unittest` suite for experiment controllers, evidence checks, packaging safeguards and process cleanup. It uses only the standard library and repository modules. |
 
 Run the same checks locally from the repository root:
 
 ```bash
-env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED ./mvnw --batch-mode --no-transfer-progress clean verify
+env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED ./mvnw --batch-mode --no-transfer-progress --strict-checksums --show-version -Prelease-artifacts clean verify
 python3 scripts/check_ci_reports.py
 java -jar tools/connector-benchmark/target/runtime/runner.jar --check-runtime
+python3 scripts/release_artifacts.py check
+python3 scripts/release_artifacts.py stage --output target/release
+python3 scripts/release_artifacts.py consumer --stage target/release
 python3 -m unittest discover -s scripts -p 'test_*.py' -v
 ```
 
@@ -71,9 +76,20 @@ offline CI; those dependencies are for separately approved real-service runs. Mi
 unexpected Failsafe reports fail the skip check. When live test cases change, review the inventory in
 `scripts/check_ci_reports.py` as part of that change.
 
-CI retains Java test reports for seven days, including failed runs. It does not publish connector
-artifacts, run Docker workloads, connect to Snowflake, or qualify additional Java/Flink versions.
-Dependency downloads and local Flink sockets are expected; "offline" means no live service access.
+Run `release-artifacts` against the full reactor, not a selected module. Staging requires an absent
+or empty output directory; the clean build removes the previous `target/release`. The consumer runs
+outside the reactor with a fresh local Maven repository, staged public artifacts and public external
+dependencies. It cannot use a previously installed parent, connector test JAR or internal module.
+
+Exact-SHA release validation adds `release-validation` to reject snapshot project versions and
+resolved transitive snapshot dependencies. Do not enable that profile on a development snapshot.
+Release validation restores no PR Maven caches and receives no signing or publishing secrets.
+
+CI retains Java reports, including failures, and successful unsigned `release-validation` outputs
+for seven days. It does not publish releases, run Docker workloads, connect to Snowflake, or qualify
+additional Java/Flink versions. Dependency downloads and local Flink sockets are expected;
+"offline" means no live service access. The SBOM excludes test/provided/system scopes; native and
+shaded dependency coverage and license review remain gaps. See [release limits](RELEASING.md#ci-checks-and-limits).
 
 Dependabot proposes weekly Maven and GitHub Actions updates. Review and test these changes before
 merging; a newer dependency is not automatically compatible. When updating the Maven wrapper's
@@ -164,7 +180,15 @@ rejection visibility or service quiescence; full qualification remains explicitl
 ## Submitting changes
 
 Issues and pull requests are welcome. Run
-`env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify`
+`env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify -Prelease-artifacts --strict-checksums`
 before opening a pull request. Check that Failsafe reports mark all live tests skipped.
 Keep engine-independent code in `core` and Flink-specific code in `flink`.
 Record user-visible changes under `Unreleased` in [CHANGELOG.md](CHANGELOG.md), not in the README.
+
+For user-visible changes, identify affected connectors, compatibility impact and migration steps.
+The [shared-version policy](RELEASING.md#shared-version-policy) applies across published connectors;
+maintainers select the release version from the accumulated changes. Do not bump versions or create
+tags automatically for each PR. Maintainers use **Prepare release**, review and merge its PR, then
+manually dispatch **Publish release** with that PR number. Merge alone does not publish. Publication
+remains disabled until the [administrator activation](RELEASING.md#administrator-activation) is complete;
+normal release operation requires no manual Maven deployment.

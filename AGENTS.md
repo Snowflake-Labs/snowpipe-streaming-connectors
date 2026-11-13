@@ -27,11 +27,15 @@ examples/flink-quickstart/       reactor-built consumer example; Maven deploymen
 ## Build and test
 
 ```bash
-env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify
+env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify -Prelease-artifacts --strict-checksums
 ```
 
 - Always build with `clean`. IDE builds that write into `target/` can leave stale classes that
   cause misleading compile or JUnit errors.
+- Run `release-artifacts` on the full reactor for version convergence, sources/Javadoc and unsigned
+  compile/runtime SBOMs. Use the staging and isolated consumer checks in
+  [Contributing](CONTRIBUTING.md#continuous-integration). `release-validation` additionally rejects
+  snapshots and belongs only on prepared release versions. Neither profile publishes artifacts.
 - Unit tests and `SnowflakeSinkMiniClusterTest` run against fakes and need no credentials.
 - Disable real-account tests explicitly with all three gates unset as above. Running `SnowflakeSinkIT`,
   `SnowflakeSinkLiveValidationIT` or `SnowflakeSinkReconciliationIT` requires separate approval, even
@@ -139,7 +143,7 @@ Do not create duplicate connector issues or another board.
 
 ## Change checklist
 
-1. `env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify` passes;
+1. `env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify -Prelease-artifacts --strict-checksums` passes;
    verify Failsafe reports show every live test skipped.
 2. New behaviour has a test. Prefer the fakes in `core/testing`. Add to `SnowflakeSinkIT` when
    the behaviour depends on the real service.
@@ -147,6 +151,11 @@ Do not create duplicate connector issues or another board.
    Update the [Flink reference](snowflake-streaming-flink/docs/reference.md) and
    [Flink setup guide](snowflake-streaming-flink/README.md) when that connector's behaviour, configuration
    or limitations change. Shared build and test guidance belongs in CONTRIBUTING.md.
-4. Keep version history out of README. Add user-visible changes to `CHANGELOG.md` under `Unreleased`;
-   assign the version/date only when releasing and use that entry for GitHub release notes. Demo tags
-   do not define normal feature-release boundaries.
+4. Keep version history out of README. Add user-visible changes to `CHANGELOG.md` under `Unreleased`.
+   **Prepare release** assigns the selected version and `Prepared YYYY-MM-DD` heading; that date is
+   not a publication claim. The reviewed entry supplies GitHub release notes. Demo tags do not define
+   normal feature-release boundaries.
+5. Follow [Versioning and releases](RELEASING.md) for Actions-driven preparation and publication.
+   Merging a preparation PR does not publish. Keep publication disabled until administrator activation;
+   do not create tags or run Maven deployment as a substitute. After partial publication, preserve
+   same-run signed evidence and the deployment receipt; a fresh workflow rerun is not safe recovery.

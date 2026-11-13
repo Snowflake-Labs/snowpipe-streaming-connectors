@@ -4,14 +4,28 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
 
-  <!-- Placeholder coordinates: the publishing namespace is not decided yet. -->
   <groupId>com.snowflake.labs</groupId>
   <artifactId>snowflake-streaming-connectors-parent</artifactId>
-  <version>0.4.2</version>
+  <version>0.5.0-SNAPSHOT</version>
   <packaging>pom</packaging>
 
   <name>Snowflake Streaming Connectors</name>
   <description>Stream-processing sinks for Snowpipe Streaming (high-performance architecture).</description>
+  <url>https://github.com/Snowflake-Labs/snowflake-streaming-connectors</url>
+
+  <scm>
+    <connection>scm:git:https://github.com/Snowflake-Labs/snowflake-streaming-connectors.git</connection>
+    <developerConnection>scm:git:ssh://git@github.com/Snowflake-Labs/snowflake-streaming-connectors.git</developerConnection>
+    <url>https://github.com/Snowflake-Labs/snowflake-streaming-connectors</url>
+    <tag>HEAD</tag>
+  </scm>
+  <developers>
+    <developer>
+      <id>contributors</id>
+      <name>Snowflake Streaming Connectors contributors</name>
+      <url>https://github.com/Snowflake-Labs/snowflake-streaming-connectors/graphs/contributors</url>
+    </developer>
+  </developers>
 
   <licenses>
     <license>
@@ -76,6 +90,16 @@
     <pluginManagement>
       <plugins>
         <plugin>
+          <groupId>org.codehaus.mojo</groupId>
+          <artifactId>versions-maven-plugin</artifactId>
+          <version>2.23.0</version>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-enforcer-plugin</artifactId>
+          <version>3.7.0</version>
+        </plugin>
+        <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-compiler-plugin</artifactId>
           <version>3.14.1</version>
@@ -93,4 +117,49 @@
       </plugins>
     </pluginManagement>
   </build>
+  <profiles>
+    <profile>
+      <id>release-validation</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-enforcer-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>release-dependencies</id>
+                <goals><goal>enforce</goal></goals>
+                <configuration>
+                  <rules>
+                    <requireReleaseVersion/>
+                    <requireReleaseDeps><searchTransitive>true</searchTransitive></requireReleaseDeps>
+                  </rules>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <profile>
+      <id>release-artifacts</id>
+      <!-- reactorModuleConvergence needs the complete reactor, not selected-module builds. -->
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-enforcer-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>release-reactor-convergence</id>
+                <inherited>false</inherited>
+                <goals><goal>enforce</goal></goals>
+                <configuration><rules><reactorModuleConvergence/></rules></configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>
