@@ -1,13 +1,13 @@
 # Optional measurement controls
 
 Start with [Packaged connector measurements](measurement.md). Neither control below is a
-prerequisite for a Flink measurement, and neither authorizes a live run or follow-up campaign.
+prerequisite for a Flink measurement.
 
 ## Production core without Flink
 
 Use `capacity_live.py plan --executor core` with an explicit workload and the usual named connection
 and image arguments. This calls the same production `ElasticWriter` and client pool in one worker,
-without a Flink coordinator. Approve and execute its manifest through the normal single-trial path.
+without a Flink coordinator. Review and execute its manifest through the normal single-trial path.
 The shared benchmark memory override applies to core as well as Flink.
 
 Core pauses submission during driver-timed durable drains. Flink uses periodic checkpoints and separate
@@ -34,6 +34,4 @@ internal-only networking and synthetic credentials. A Flink discard sink replace
 client or account operation is created. It stops at ten seconds or one million records. Actual elapsed
 time and cap censoring remain explicit; this is not sustained capacity or SDK throughput.
 
-The fixed core-first rate-selection campaign was removed. Its historical recipes and results are
-available at their pinned revisions, not compatibility modes in the current runner. Independent
-cohort, corrupted-data, snapshot-clock and drain tests remain in `test_capacity_comparison.py`.
+Independent cohort, corrupted-data, snapshot-clock and drain tests remain in `test_capacity_comparison.py`.

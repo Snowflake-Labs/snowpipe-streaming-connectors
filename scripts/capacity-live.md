@@ -13,11 +13,11 @@ It adds no worker, slot, heap allowance or application queue: records cross Flin
 network buffers. Backpressure can still reach the source; underdelivery is a negative performance
 result with cause unknown without independent evidence. The manifest declares this topology.
 
-## Approval and execution
+## Review and execution
 
-Local implementation/testing does not authorize Snowflake work. Review the exact generated JSON
-before approving its SHA-256. `--execute` plus the digest prevents accidental plan drift; neither
-is a substitute for human approval. Code must be committed and clean, and source digests must match.
+Planning and local tests contact no account. Review the exact generated JSON before passing its
+SHA-256. `--execute` plus the digest prevents accidental plan drift; neither replaces reviewing
+the manifest's external effects. Code must be committed and clean, and source digests must match.
 Every run gets a fresh table/run identity; existing run directories prevent resubmission.
 
 ```bash
@@ -26,7 +26,7 @@ Every run gets a fresh table/run identity; existing run directories prevent resu
 .venv-it/bin/python scripts/capacity_live.py plan --connection my_jwt_connection \
   --image sha256:YOUR_LOCAL_IMAGE_ID --rate 100 --duration 30
 
-# Only after separate approval of the saved manifest and its exact external effects:
+# Only after reviewing the saved manifest and its exact external effects:
 .venv-it/bin/python scripts/capacity_live.py run --connection my_jwt_connection \
   --manifest /absolute/path/approved-trial.json --execute --approved-sha256 APPROVED_SHA256
 
@@ -37,9 +37,9 @@ python3 scripts/capacity_live.py verify --run-dir .integration-runs/capacity-<ru
 Save command output using the caller's normal file-capture facility. The `plan` output is JSON, not
 an executable shell script. `capacity_live.py plan` produces one trial with explicit `--rate`,
 `--duration`, `--warmup`, `--payload-bytes`, `--workers`, `--partitions`, `--checkpoint`, `--seed`,
-`--profile` and `--skew`. Repeated trials require an explicitly approved cumulative execution envelope;
-this single-trial runner does not enforce campaign totals.
-The internal `_execute` action retains the same approval checks; do not invoke it directly because
+`--profile` and `--skew`. This single-trial runner does not enforce cumulative totals across repeated
+trials; track attempts, time and payload yourself.
+The internal `_execute` action retains the same digest checks; do not invoke it directly because
 `run` supplies the outer native-call watchdog and parent cleanup.
 
 Use the existing JWT/RSA named-connection rules in `README.md`. The selected identity includes exact
@@ -53,13 +53,12 @@ are provisioned. The query warehouse is used only by the host verifier.
 
 - Existing external RSA key material is normalized in host memory. No generated credential file.
 - Each worker receives one length-prefixed packet through attached stdin, at most 32 KiB in 30s.
-  The packet is bound to run ID and approved plan digest. The worker's runtime customizer consumes
+  The packet is bound to run ID and reviewed plan digest. The worker's runtime customizer consumes
   the process-local key; the coordinator and serialized graph never receive it.
 - No Docker credential environment, argv, profile, key mount, TTY, heap dump or core dump.
   Docker retains no logs. Supervised stdout/stderr is drained continuously; raw bytes are discarded
-  by default and counted. Structured origin failures and sanitized JVM logs remain. A separately
-  approved restricted-raw manifest can retain bounded local streams; ordinary live approval does
-  not authorize this. See [capture policy](capacity-capture.md) for bounds, permissions and gaps.
+  by default and counted. Structured origin failures and sanitized JVM logs remain. Only an
+  explicit restricted-raw manifest retains bounded local streams. See [capture policy](capacity-capture.md) for bounds, permissions and gaps.
 - Only a trusted local Unix-socket Docker daemon is supported. Host/daemon administrators can still
   inspect memory and transport; no hostile-host security or complete JVM zeroization claim is made.
 - The coordinator uses an internal network. Workers also attach to a run-owned egress bridge. No
@@ -110,10 +109,10 @@ rejection history and remote quiescence are unknown. This does not close sustain
 | SDK | 1.8.1; scale tests set `mem_throttle_by_system="false"` only; default per-append ACK deadline remains 600s; see [memory configuration](measurement.md#scale-test-memory-configuration) |
 | Resources | Worker 2 CPU/2 GiB/1 GiB heap; coordinator 1 CPU/2 GiB/1 GiB heap |
 | Container | 512 PIDs, 512-MiB tmpfs, read-only root/classes, no additional swap |
-| Preparation | Build before planning; verify pinned runtime bytes before authentication/DDL; never rebuild after approval |
+| Preparation | Build before planning; verify pinned runtime bytes before authentication/DDL; never rebuild after review |
 | Trial | 1,500s supervised live phase; workload/worker lifetime <=720s; drain 120s; export 20s |
 | Cleanup | Stop grace 30s then kill/wait; concurrent owned container/process cleanup; allowance 240s |
-| Campaign | No current campaign; cumulative attempts/time/payload require separate approval and accounting |
+| Repeated trials | Not bounded by the runner; account for cumulative attempts, time and payload yourself |
 
 Five-second worker samples record actual `/proc/self/status` RSS, cgroup memory consumption, CPU,
 heap/GC and existing Flink counters. Missing process/container measurements invalidate the evidence.
@@ -133,7 +132,6 @@ and may include drain. Planned, emitted, post-window and externally reconciled c
 
 ## Interpreting repeated trials
 
-Fixed campaign recipes have been retired; their results remain in historical reports and Git history.
 Choose a control only to answer a stated question. Keep per-worker resources and measurement windows
 matched, report underdelivery, and never label write-return rate as ACK or query-visible throughput.
 Corruption/foreign/unsubmitted rows, missing submitted identities, unknown cleanup, ACK/job failure
@@ -143,15 +141,14 @@ The runner supports at most two workers and checks current Docker memory; no res
 
 ## Failure and cleanup ownership
 
-No dollar cap is enforced. Correctness, resource/time bounds and explicit live approval remain
+No dollar cap is enforced. Correctness, resource/time bounds and a reviewed manifest remain
 mandatory. SDK retries, retained
 storage and warehouse idle time can outlive local execution. This runner provisions no billing controls.
 
 Signals terminate owned process groups; parent cleanup covers a stalled/killed query child, unpauses
 owned paused workers, then stops/removes exact labeled containers and empty networks. Original and
 cleanup failures are separate. SIGKILL of the controller/host/daemon failure still needs external
-supervision. No table is dropped automatically. Keith owns retained-table/artifact cleanup under a
-separate approval. Local exit is not remote cancellation or proof of service quiescence.
+supervision. No table is dropped automatically. The operator owns retained-table and artifact cleanup. Local exit is not remote cancellation or proof of service quiescence.
 
 ## Offline validation
 
@@ -180,10 +177,8 @@ case retains missed checkpoint opportunities separately even when all rows event
 The existing core fake-clock tests cover T-1, T and T+1 from append submission (T itself times out),
 never-ACK waits and terminal failure after late completion without cancelling SDK futures. A paced
 MiniCluster never-ACK case uses an 8s test-only timeout; normal probes and live runs retain 600s.
-See [checkpoint experiment evidence](capacity-checkpoint-evidence.md) for the controlled results.
-
-The [completed scale campaign](scale-results-2026-10-20.md) measured short-window write-return throughput.
+See [recorded results](measurement.md#recorded-results) for short-window write-return measurements.
 Remaining service scope: ACK latency, server rejection history, sustained memory over long durations,
 native retries under outage, process-loss/checkpoint replay, savepoint restore/rescale,
-exactly-once/NONE/stateful modes, multi-host/cloud deployment and 1 GB/s+ throughput. No performance
-fix is authorized without measured evidence and an agreed before/after experiment.
+exactly-once/NONE/stateful modes, multi-host/cloud deployment and 1 GB/s+ throughput. Support a
+performance fix with measured evidence and a matched before/after experiment.

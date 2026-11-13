@@ -15,5 +15,5 @@ the accumulated changes; before 1.0, features and breaks use a minor increment.
 ## Verification
 
 - Tests run:
-- Live service tests: not run / separately approved (describe scope)
+- Live service tests: not run / run (describe account-independent scope)
 - User-visible changes recorded under `Unreleased` in `CHANGELOG.md`:

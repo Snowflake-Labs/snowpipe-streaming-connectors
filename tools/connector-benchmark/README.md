@@ -1,4 +1,4 @@
-# Internal connector benchmark
+# Connector benchmark
 
 Development tooling for measuring and testing this repository's Flink connector and shared core.
 It is not a connector, consumer example, release artifact or general-purpose benchmark library.
@@ -27,5 +27,4 @@ is still available for development. Java package names remain shared with connec
 package-private access; that does not make these classes part of the connector artifact.
 
 Use [Packaged connector measurements](../../scripts/measurement.md) for the canonical controller,
-offline smoke, explicit live approvals and benchmark-only memory setting. See
-[Development tracks](../../scripts/development-tracks.md) for retained coverage and qualification limits.
+offline smoke, reviewed live manifests, benchmark-only memory setting, recorded results and limits.
