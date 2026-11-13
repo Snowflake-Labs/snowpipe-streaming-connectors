@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.ObjectOutputStream;
 import java.util.HashMap;
 import java.util.Map;
+import org.apache.flink.api.connector.source.Boundedness;
 import org.junit.jupiter.api.Test;
 
 class QuickstartJobTest {
@@ -41,6 +42,24 @@ class QuickstartJobTest {
       var error = assertThrows(IllegalArgumentException.class, () -> QuickstartJob.Settings.from(values));
       assertTrue(error.getMessage().contains(key));
     }
+  }
+
+  @Test
+  void statefulChannelsAreOptInAndStrictlyParsed() {
+    assertFalse(QuickstartJob.Settings.from(configuration()).statefulChannels());
+    var values = configuration();
+    values.put("QUICKSTART_STATEFUL_CHANNELS", "true");
+    assertTrue(QuickstartJob.Settings.from(values).statefulChannels());
+    values.put("QUICKSTART_STATEFUL_CHANNELS", "yes");
+    var error = assertThrows(IllegalArgumentException.class, () -> QuickstartJob.Settings.from(values));
+    assertTrue(error.getMessage().contains("QUICKSTART_STATEFUL_CHANNELS"));
+  }
+
+  @Test
+  void pacedInputSpansSeveralCheckpoints() {
+    double inputMillis = QuickstartJob.EVENT_COUNT / QuickstartJob.EVENTS_PER_SECOND * 1_000;
+    assertTrue(inputMillis >= 4 * QuickstartJob.CHECKPOINT_INTERVAL_MS);
+    assertEquals(Boundedness.BOUNDED, QuickstartJob.source().getBoundedness());
   }
 
   @Test

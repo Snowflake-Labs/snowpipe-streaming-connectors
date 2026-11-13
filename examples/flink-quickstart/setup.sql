@@ -1,4 +1,4 @@
--- Run once in Snowsight as an administrator who can create databases, roles and users
+-- Run once in Snowsight as an administrator who can create databases, warehouses, roles and users
 -- (for example ACCOUNTADMIN, or SYSADMIN plus SECURITYADMIN).
 -- Replace only <public key> with the output of the key step in README.md.
 -- Plain CREATE statements fail if a name is taken; they never replace an existing object.
@@ -24,7 +24,12 @@ CREATE USER FLINK_QUICKSTART_USER
     DEFAULT_ROLE = FLINK_QUICKSTART_INGEST;
 GRANT ROLE FLINK_QUICKSTART_INGEST TO USER FLINK_QUICKSTART_USER;
 
--- Ingestion uses no warehouse. verify.sql runs as you, with your own query warehouse.
+-- Ingestion uses no warehouse. verify.sql uses this one, and it suspends itself when idle.
+CREATE WAREHOUSE FLINK_QUICKSTART_WH
+    WAREHOUSE_SIZE = XSMALL
+    AUTO_SUSPEND = 60
+    AUTO_RESUME = TRUE
+    INITIALLY_SUSPENDED = TRUE;
 
 -- Copy this value into SNOWFLAKE_URL in quickstart.env.
 SELECT 'https://' || LOWER(CURRENT_ORGANIZATION_NAME() || '-' || CURRENT_ACCOUNT_NAME())

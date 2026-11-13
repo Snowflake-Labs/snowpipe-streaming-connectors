@@ -1,5 +1,6 @@
--- Run in Snowsight as the administrator who ran setup.sql, with any query warehouse selected.
+-- Run in Snowsight as the administrator who ran setup.sql.
 -- Paste the RUN_ID printed by the job; change nothing else unless you changed setup.sql.
+USE WAREHOUSE FLINK_QUICKSTART_WH;
 SET quickstart_run_id = 'PASTE_RUN_ID_FROM_JOB_OUTPUT';
 
 -- One observation, not a claim of quiescence. Run again if table processing is still catching up.

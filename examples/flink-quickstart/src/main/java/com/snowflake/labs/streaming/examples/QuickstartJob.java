@@ -2,6 +2,7 @@ package com.snowflake.labs.streaming.examples;
 
 import com.snowflake.labs.streaming.core.ClientBuilderCustomizer;
 import com.snowflake.labs.streaming.flink.SnowflakeSink;
+import com.snowflake.labs.streaming.flink.SnowflakeSinkBuilder;
 import java.io.Serializable;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -13,11 +14,18 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.apache.flink.api.common.RuntimeExecutionMode;
+import org.apache.flink.api.common.eventtime.WatermarkStrategy;
+import org.apache.flink.api.common.typeinfo.Types;
+import org.apache.flink.api.connector.source.util.ratelimit.RateLimiterStrategy;
+import org.apache.flink.connector.datagen.source.DataGeneratorSource;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 
 /** A finite, real-connector example, not a throughput or recovery benchmark. */
 public final class QuickstartJob {
   static final long EVENT_COUNT = 10_000;
+  // Paced so that several periodic checkpoints flush data before the input ends.
+  static final double EVENTS_PER_SECOND = 1_000;
+  static final long CHECKPOINT_INTERVAL_MS = 2_000;
   static final String KEY_FILE = "/run/secrets/snowflake_key";
 
   private QuickstartJob() {}
@@ -27,6 +35,7 @@ public final class QuickstartJob {
       System.out.println("Submit with: flink run /opt/quickstart/flink-quickstart.jar");
       System.out.println("Configure SNOWFLAKE_URL, SNOWFLAKE_USER, SNOWFLAKE_ROLE, "
           + "SNOWFLAKE_DATABASE, SNOWFLAKE_SCHEMA and SNOWFLAKE_TABLE on the submission process.");
+      System.out.println("Optionally set QUICKSTART_STATEFUL_CHANNELS=true for named channels.");
       System.out.println("The TaskManager reads its existing PKCS#8 key from " + KEY_FILE + ".");
       return;
     }
@@ -35,25 +44,34 @@ public final class QuickstartJob {
     }
     Settings settings = Settings.from(System.getenv());
     String runId = "quickstart-" + UUID.randomUUID();
-    SnowflakeSink<Long> sink = SnowflakeSink.<Long>builder()
+    SnowflakeSinkBuilder<Long> builder = SnowflakeSink.<Long>builder()
         .url(settings.url()).user(settings.user()).role(settings.role())
         .database(settings.database()).schema(settings.schema()).table(settings.table())
         .customizeClient(credentials(settings))
-        .serializationSchema((id, context) -> row(id, runId))
-        .build(runId);
+        .serializationSchema((id, context) -> row(id, runId));
+    if (settings.statefulChannels()) {
+      builder.statefulChannels();
+    }
+    SnowflakeSink<Long> sink = builder.build(runId);
 
     StreamExecutionEnvironment environment = StreamExecutionEnvironment.getExecutionEnvironment();
     environment.setRuntimeMode(RuntimeExecutionMode.STREAMING);
     environment.setParallelism(1);
-    environment.enableCheckpointing(5_000);
+    environment.enableCheckpointing(CHECKPOINT_INTERVAL_MS);
     environment.getCheckpointConfig().setCheckpointTimeout(900_000);
-    environment.fromSequence(1, EVENT_COUNT).name("synthetic-events")
+    environment.fromSource(source(), WatermarkStrategy.noWatermarks(), "synthetic-events")
         .sinkTo(sink).name("snowflake");
 
-    System.out.println("RUN_ID=" + runId + " EXPECTED_EVENTS=" + EVENT_COUNT);
+    System.out.println("RUN_ID=" + runId + " EXPECTED_EVENTS=" + EVENT_COUNT
+        + " CHANNELS=" + (settings.statefulChannels() ? "stateful" : "elastic"));
     environment.execute("Snowflake quickstart " + runId);
     System.out.println("JOB_FINISHED RUN_ID=" + runId + " EXPECTED_EVENTS=" + EVENT_COUNT);
     System.out.println("Durable drain completed. Check table visibility separately with verify.sql.");
+  }
+
+  static DataGeneratorSource<Long> source() {
+    return new DataGeneratorSource<>(index -> index + 1, EVENT_COUNT,
+        RateLimiterStrategy.perSecond(EVENTS_PER_SECOND), Types.LONG);
   }
 
   static ClientBuilderCustomizer credentials(Settings settings) {
@@ -79,8 +97,8 @@ public final class QuickstartJob {
     return row;
   }
 
-  record Settings(String url, String user, String role, String database, String schema, String table)
-      implements Serializable {
+  record Settings(String url, String user, String role, String database, String schema, String table,
+      boolean statefulChannels) implements Serializable {
     private static final Pattern ACCOUNT_URL = Pattern.compile(
         "(?i)https://([a-z0-9][a-z0-9_-]*(?:\\.[a-z0-9][a-z0-9_-]*)+)(?::443)?/?");
 
@@ -95,7 +113,8 @@ public final class QuickstartJob {
       return new Settings("https://" + endpoint.group(1).toLowerCase(Locale.ROOT),
           required(values, "SNOWFLAKE_USER"),
           required(values, "SNOWFLAKE_ROLE"), identifier(values, "SNOWFLAKE_DATABASE"),
-          identifier(values, "SNOWFLAKE_SCHEMA"), identifier(values, "SNOWFLAKE_TABLE"));
+          identifier(values, "SNOWFLAKE_SCHEMA"), identifier(values, "SNOWFLAKE_TABLE"),
+          flag(values, "QUICKSTART_STATEFUL_CHANNELS"));
     }
 
     Properties clientProperties() {
@@ -116,6 +135,14 @@ public final class QuickstartJob {
         throw new IllegalArgumentException("Set " + key + " in quickstart.env.");
       }
       return value.trim();
+    }
+
+    private static boolean flag(Map<String, String> values, String key) {
+      String value = values.getOrDefault(key, "false").trim();
+      if (!value.equals("true") && !value.equals("false")) {
+        throw new IllegalArgumentException(key + " must be true or false.");
+      }
+      return Boolean.parseBoolean(value);
     }
 
     private static String identifier(Map<String, String> values, String key) {
