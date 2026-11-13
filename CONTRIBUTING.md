@@ -72,7 +72,7 @@ python3 -m unittest discover -s scripts -p 'test_*.py' -v
 ```
 
 Use Python 3.11 or later for these local commands. Do not install `scripts/requirements-it.txt` for
-offline CI; those dependencies are for separately approved real-service runs. Missing, malformed or
+offline CI; those dependencies are only for real-service runs. Missing, malformed or
 unexpected Failsafe reports fail the skip check. When live test cases change, review the inventory in
 `scripts/check_ci_reports.py` as part of that change.
 
@@ -105,10 +105,9 @@ and verify diagnostic safety, status uncertainty and writer-attempt-local counte
 These are deterministic connector tests, not live verification of SDK retry behavior or server
 status freshness.
 
-The [internal connector benchmark](tools/connector-benchmark/README.md) is part of the test reactor,
-not a connector distribution or consumer example. See [Packaged connector measurements](scripts/measurement.md)
-for its commands and benchmark-only memory override, and [Development tracks](scripts/development-tracks.md)
-for maintenance scope and qualification limits.
+The [connector benchmark](tools/connector-benchmark/README.md) is part of the test reactor, not a
+connector distribution or consumer example. See [Packaged connector measurements](scripts/measurement.md)
+for its commands, benchmark-only memory override, recorded results and qualification limits.
 
 `DeliveryVerifierTest` checks an independent synthetic source manifest against observed event IDs,
 source positions and SHA-256 payload digests. It detects gaps, unexpected events, duplicates and
@@ -152,8 +151,8 @@ restore/rescale remain unverified.
 
 ## Flink real-service tests
 
-The default command explicitly disables real-account tests. Running them requires separate approval,
-even when credentials are available. The integration test, `SnowflakeSinkIT`, streams 10,000 rows
+The default command explicitly disables real-account tests. They create tables and ingest rows in a
+real account, so run them only against an account you are permitted to use for testing. The integration test, `SnowflakeSinkIT`, streams 10,000 rows
 into a real table and runs only when these environment variables are set:
 
 | Variable | Value |

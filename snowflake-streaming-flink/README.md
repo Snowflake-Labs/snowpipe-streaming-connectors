@@ -25,8 +25,8 @@ Part of [Snowflake Streaming Connectors](../README.md).
 - Apache Flink 2.1, DataStream API. Tested with 2.1.3.
 - Use JDK 21 for the build/runtime path. Shared sources target Java 11; source compatibility
   is not qualification of every Flink/JDK combination.
-- The measured runtime was Linux ARM64, Temurin 21.0.6+7. Other native platforms remain unqualified
-  by the recorded scale campaign.
+- The [recorded measurements](../scripts/measurement.md#recorded-results) used Linux ARM64 with
+  Temurin 21.0.6+7. Other native platforms have not been measured.
 - A Snowflake account on AWS, Azure or Google Cloud where the Snowpipe Streaming
   high-performance architecture is available.
 - A Snowflake user with [key-pair authentication](https://docs.snowflake.com/en/user-guide/key-pair-auth),
@@ -42,7 +42,7 @@ Part of [Snowflake Streaming Connectors](../README.md).
 ## Installation
 
 Download the connector JAR and matching POMs from
-[GitHub Releases](https://github.com/sfc-gh-kgaputis/snowflake-streaming-connectors/releases),
+[GitHub Releases](https://github.com/Snowflake-Labs/snowflake-streaming-connectors/releases),
 or build from source. The connector is not published on Maven Central. The thin JAR requires the
 SDK and runtime dependencies; release notes include local Maven installation commands.
 
@@ -164,7 +164,7 @@ platforms. See [limitations](docs/reference.md#limitations) and [test coverage](
 | Migrating from the classic connector | [Migration guide](docs/reference.md#migrating-from-deltastreamincflink-connector-snowflake) |
 | Build, test or contribute a change | [Contributing](../CONTRIBUTING.md) |
 | Change history and upgrade notes | [Changelog](../CHANGELOG.md) |
-| Versioned artifacts | [GitHub Releases](https://github.com/sfc-gh-kgaputis/snowflake-streaming-connectors/releases) |
+| Versioned artifacts | [GitHub Releases](https://github.com/Snowflake-Labs/snowflake-streaming-connectors/releases) |
 
 ## License
 

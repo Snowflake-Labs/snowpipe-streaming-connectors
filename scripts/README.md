@@ -1,9 +1,8 @@
 # Measurement and reconciliation tools
 
 Start with [Packaged connector measurements](measurement.md) for the canonical current build,
-offline packaged smoke, throughput planning and measurement semantics. The guide below describes
-the separate small normal/restart reconciliation IT, not the current throughput runner.
-See [Development tracks](development-tracks.md) for the reliability/performance maintenance boundary.
+offline packaged smoke, throughput planning, measurement semantics and recorded results. The guide
+below describes the separate small normal/restart reconciliation IT, not the current throughput runner.
 
 ## Real-service reconciliation IT
 
@@ -29,8 +28,8 @@ completed-checkpoint restart. Default elastic `AT_LEAST_ONCE` only. This is not 
   pipe, and query it using that warehouse. Optional cleanup also needs authority to drop that table.
   The runner never creates users, grants, warehouses or policies. Account administrators own setup
   of the existing role and its permissions; this runner does not require `ACCOUNTADMIN`.
-- Network access for both the Python connector and streaming SDK. Check required VPN connectivity
-  before a run. Do not disable certificate verification or change policies to bypass failures.
+- Network access to your account for both the Python connector and streaming SDK, including any
+  VPN or private connectivity your account's network policy requires. Do not disable certificate verification or change policies to bypass failures.
 
 Ingestion requires no query warehouse. The Python runner uses the selected warehouse for the
 separate destination queries. There is no JDBC dependency or SQL in the sink runtime.
@@ -76,8 +75,8 @@ CI can omit `--connection` and provide these fields through its protected enviro
 Precedence is explicit named environment overrides (`SNOWFLAKE_CONNECTIONS_<NAME>_<FIELD>`), generic
 environment variables, then the selected TOML entry. This is the harness's documented precedence,
 not a claim that every Snowflake tool uses it. Supply exactly one key source. Keep keys and real
-connection files outside the repository; do not copy credentials into the example. In Cortex Code,
-use `/secrets` for missing credentials. CI should use its protected secret injection mechanism.
+connection files outside the repository; do not copy credentials into the example. CI should use
+its protected secret injection mechanism.
 
 The runner decrypts/normalizes the existing RSA key in memory and passes it to the Java child through
 the environment, never argv or a generated profile. The task-manager customizer resolves it at
@@ -85,8 +84,8 @@ runtime; it does not capture the key in the serialized job graph. Local processe
 privilege can inspect environments. Use trusted CI workers and restrict logs/artifact access; SDK or
 Flink exception causes are not an end-to-end redaction guarantee. Disable shell tracing/debug logs.
 
-No GitHub Actions workflow is installed or automatically triggered. Invoke the same explicit command
-from a separately approved CI job; do not enable live tests on untrusted pull requests.
+The repository's CI does not run this IT. To automate it, invoke the same explicit command from a
+protected CI job with its own credentials; never enable live tests on untrusted pull requests.
 
 ## What the runner does
 

@@ -3,12 +3,11 @@
 This test-only Java Flink workload and Python runner measure the local harness with the fake SDK.
 They do **not** establish Snowflake capacity, query visibility or an isolated-worker scaling envelope.
 There is no live action, credential loading, account provisioning, SQL or automatic table cleanup.
-The existing separately approved real-service reconciliation IT remains unchanged.
+The separate real-service [reconciliation IT](README.md) is unaffected.
 
 Use [Packaged connector measurements](measurement.md) for the current throughput baseline.
 The opt-in [real-SDK capacity runner](capacity-live.md) reuses this harness's isolated job control,
-pacing and worker lifecycle. It is a separate command and authorization boundary; `plan|local` here
-remain fake-only. The historical evidence in `capacity-evidence.md` is unchanged.
+pacing and worker lifecycle. It is a separate command; `plan|local` here remain fake-only.
 
 ## Run
 
@@ -179,26 +178,9 @@ whose exact name and run label match. Cleanup failure stops subsequent trials an
 failure. A Docker CLI exit alone is not cleanup. SIGKILL/host failure requires a supervisor to remove
 the run-labeled container; the harness never cleans unrelated containers or retained service tables.
 
-## Acceptance mapping
-
-See [confirmed implementation and repeat-run evidence](capacity-evidence.md) for exact commits,
-trial directories, image identity, results and acceptance disposition.
-
-Owning tracked work: [Build a repeatable capacity and scale-out harness](https://github.com/snowflake-eng/afe-de-vault/issues/9).
-Local implementation and commits are authorized; live execution, publication and tracker edits are not.
-
-| Acceptance criterion | Implementation | Verification / boundary |
-|---|---|---|
-| Independent load, shape, topology, resources, modes, skew/burst | `capacity.py` validation/CLI; `CapacityConfig`, `TestCapacityWorkload`, `CapacityCluster` | Python bounds/scenario tests; Java all-five-mode tests; separate one/two-process container runs; fixed one destination |
-| Pinned versions, topology, quotas, checkpoints and parameters | Manifest, source digests, compiled-version check, immutable image/resource inspection | Resource tamper tests; actual image and trial manifests; service quotas explicitly unavailable |
-| Distinct rates, backlog, checkpoint/recovery, resources and counts | `CapacityMetrics`, workload boundary deltas, source stall diagnostic, GNU time | Missing-boundary/counter tests; source-stall tests; semantics table above; no native/service proxies |
-| Separate scenarios, warm-up, measurement, repeats/uncertainty | `experiment_points`, `experiment`, `summarize` | Axis-invariant tests; failed/missing-trial uncertainty tests; repeat container evidence |
-| Bounded runtime/failure/teardown; partial-run tests | Existing process-group helpers, owned-container/network cleanup, persisted incomplete artifacts | Real OS signal regression suite plus ownership/escalation/build/partial-experiment tests; retained failed isolated startup trials |
-| Independent oracle before qualifying live runs; missing evidence invalid | Full precomputed truth, bounded parts, `DeliveryVerifier`, independent Python verdict gate | Corruption/missing/shape tests, overload comparison failure, all-default-event reconciliation; live qualification is always inconclusive and live execution cannot be invoked |
+## Limits
 
 The local harness implements these controls, including process-isolated worker experiments, without a
-general benchmark platform. Cross-host deployment and real-service scaling remain unqualified. No live
-check is necessary to verify these offline controls. The parent's live scaling envelope requires a
-separately reviewed real-SDK execution/export path and approved resources, one fixed target and
-independent destination snapshots. The local harness cannot accidentally qualify a live run: it has
-no live execution path and always marks real-service delivery qualification inconclusive.
+general benchmark platform. Cross-host deployment and real-service scaling remain unqualified. It has
+no live execution path and always marks real-service delivery qualification inconclusive; use the
+[real-SDK capacity runner](capacity-live.md) for live trials.

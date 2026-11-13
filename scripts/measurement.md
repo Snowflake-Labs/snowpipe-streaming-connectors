@@ -1,6 +1,6 @@
 # Packaged connector measurements
 
-Build and run current measurements through the internal `tools/connector-benchmark` Maven module and
+Build and run current measurements through the repository's `tools/connector-benchmark` Maven module and
 `capacity_live.py`. The production connector is a separate dependency, not copied classes.
 This is a local, single-host measurement tool, not a supported connector release or service benchmark.
 
@@ -39,8 +39,8 @@ contains no fakes, probes or JUnit dependencies. `--check-runtime` uses no test 
 
 ## Plan a current throughput trial
 
-This example preserves the workload and resources of the delivered 15K-class demo, but uses current
-code and periodic Flink checkpoints. It is a new experiment, not reproduction of the historical result.
+This example uses the workload and resources of the `v0.4.1-demo.1` measurement with current code and
+periodic Flink checkpoints. It is a new experiment, not a reproduction of that result.
 
 ```bash
 python3 scripts/capacity_live.py plan --connection YOUR_JWT_CONNECTION \
@@ -51,9 +51,9 @@ python3 scripts/capacity_live.py plan --connection YOUR_JWT_CONNECTION \
 
 Save and review the JSON manifest, including code/source/artifact digests, identity, fresh target,
 workload, resource and export bounds. The default executor is Flink. `--executor core` is a one-worker
-production-core control, not a prerequisite. No run is authorized by creating a manifest.
+production-core control, not a prerequisite. Creating a manifest contacts no account.
 
-Only after separate explicit live approval:
+After reviewing the manifest, pass its SHA-256 to run it:
 
 ```bash
 python3 scripts/capacity_live.py run --connection YOUR_JWT_CONNECTION \
@@ -61,13 +61,13 @@ python3 scripts/capacity_live.py run --connection YOUR_JWT_CONNECTION \
 python3 scripts/capacity_live.py verify --run-dir .integration-runs/RUN_ID
 ```
 
-The live action never rebuilds after approval. It checks the frozen distribution before authentication
+The live action never rebuilds after the manifest is reviewed. It checks the frozen distribution before authentication
 and again in the child, then uses the existing bounded context/schema checks, one fresh table/default
-pipe, ingestion and two complete external snapshots. Exact identity, approval, row/export/time bounds,
+pipe, ingestion and two complete external snapshots. Exact identity, manifest digest, row/export/time bounds,
 SDK ownership and run-owned cleanup are unchanged. Tables are retained; no automatic retry or drop.
 See [live safety details](capacity-live.md) and [JWT connection setup](README.md#named-connection).
 For retained failures, use the [local capture and offline diagnosis commands](capacity-capture.md).
-Raw logging requires a separately reviewed capture policy; it is not enabled by ordinary live approval.
+Raw logging is off by default and requires an explicit restricted-raw manifest.
 
 ## Scale-test memory configuration
 
@@ -83,9 +83,8 @@ the system-memory guard does not provide graceful container-relative protection 
 checks: the default absolute RSS check is disabled, and relative process usage uses virtual memory.
 Container memory enforcement remains; it can terminate the process rather than throttle gracefully.
 
-Earlier campaign measurements used no SDK override and remain historical evidence. Compare new
-runs under the declared setting; do not present them as unchanged-configuration repeats. Both completed
-October 20 campaigns are closed. Every new live run requires separate approval and a fresh bounded manifest.
+Earlier measurements used no SDK override. Compare new runs under the declared setting; do not present
+them as unchanged-configuration repeats. Every live run uses a fresh bounded manifest.
 
 ## Current measurement contract
 
@@ -151,23 +150,30 @@ For a focused loop: `mvn clean package -Dtest=CapacityQuotaTest,CapacityComparis
 -Dsurefire.failIfNoSpecifiedTests=false`, with the same three live gates unset. The full command above
 remains the required completion check.
 
-The delivered `v0.4.1-demo.1` release, its runtime directory, and all saved runs are historical evidence.
-Use that tag and its bundled instructions to reproduce its interpretation; do not rebuild or replace its
-assets using current main. The later scale campaign qualifies only the configuration reported below.
+The `v0.4.1-demo.1` release and its runtime directory are historical. Use that tag and its bundled
+instructions to reproduce its interpretation; do not rebuild or replace its assets using current main.
 
-## Development scope
+## Recorded results
 
-The account-pinned `high_demand.py` and fixed-recipe `capacity_campaign.py` launchers were retired.
-Historical revisions and evidence retain their original interpretation. Current live execution uses
-one explicit manifest per trial, with any multi-trial budget separately approved and recorded; the
-single-trial runner does not enforce a cumulative campaign budget. No campaign is currently authorized.
-Do not replace the retired recipes with a generic campaign framework or move slow reliability tests
-out of the default suite merely to improve test duration. See [Development tracks](development-tracks.md).
+These short, single-host measurements used Flink 2.1.3, SDK 1.8.1, default elastic at-least-once,
+256-byte payloads, four uniformly routed partitions, 5-second periodic checkpoints and zero restarts.
+Each worker had one writer, 2 CPUs, a 2 GiB container and a 1 GiB heap; the coordinator had 1 CPU and
+2 GiB. Rates are fixed-window writer returns, not acknowledgement or query-visible throughput.
 
-The [October 20 high-demand investigation](high-demand-results.md) exercised this path under a separate
-bounded approval. It established a repeated single-worker point, reduced measured write blocking and
-stopped at an unresolved two-worker failure. It did not establish sustained capacity or scaling efficiency.
+| Measurement (October 2026) | Result |
+|---|---|
+| One worker, 9,000 requested events/s, default SDK memory settings | Repeated 8,929 writer returns/s after the writer requests an SDK flush before waiting at the in-flight bound |
+| One worker, 20,000 requested events/s, [benchmark memory override](#scale-test-memory-configuration) | Mean 19,848 writer returns/s |
+| Two workers, 40,000 requested events/s, same override | Mean 39,695 writer returns/s; ratio to twice the one-worker mean 0.99998 |
+| Higher requested loads, same override | At 22,500 per worker, writer returns averaged about 21,600/s per worker without attaining offered demand; shortfalls grew at 25,000 |
+| Reconciliation | Every final snapshot matched all submitted rows; several initial snapshots lagged, so durable drain and visibility remain separate claims |
 
-The subsequent [live scale campaign with the benchmark memory override](scale-results-2026-10-20.md)
-completed twelve trials and repeated matched one/two-worker measurements. Its short-window results,
-higher-load shortfalls, reconciliation and preservation checks are reported separately from the old campaign.
+These points use 25-second measurement windows. They are not a capacity ceiling, a sustained-load
+result or a default-configuration result above 9,000 events/s.
+
+## Limits
+
+The recorded measurements do not qualify long-duration memory or throughput stability, performance
+with the default SDK memory guard at higher loads, process-loss recovery, savepoint restore or rescale,
+live exactly-once, stateful or `NONE` modes, rejection observability, or multi-host and cloud
+deployment. A new performance claim needs a stated question and a fresh, bounded run.

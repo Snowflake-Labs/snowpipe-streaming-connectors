@@ -19,7 +19,7 @@ snowflake-streaming-flink/       Flink module (directory name = artifactId)
     flink/context/               SnowflakeSinkContext
     flink/serialization/         SnowflakeRowSerializationSchema
   src/test/java/.../core/testing/  in-memory fakes of the SDK client and channel
-tools/connector-benchmark/      internal measurement/test drivers depending on the real connector JAR
+tools/connector-benchmark/      measurement/test drivers depending on the real connector JAR
   src/test/                     fake-only probes, manual checkpoint scenarios and harness tests
 examples/flink-quickstart/       reactor-built consumer example; Maven deployment disabled
 ```
@@ -37,47 +37,47 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
   [Contributing](CONTRIBUTING.md#continuous-integration). `release-validation` additionally rejects
   snapshots and belongs only on prepared release versions. Neither profile publishes artifacts.
 - Unit tests and `SnowflakeSinkMiniClusterTest` run against fakes and need no credentials.
-- Disable real-account tests explicitly with all three gates unset as above. Running `SnowflakeSinkIT`,
-  `SnowflakeSinkLiveValidationIT` or `SnowflakeSinkReconciliationIT` requires separate approval, even
-  when credentials are available.
+- Disable real-account tests explicitly with all three gates unset as above. `SnowflakeSinkIT`,
+  `SnowflakeSinkLiveValidationIT` and `SnowflakeSinkReconciliationIT` create tables and ingest rows in
+  a real account. Agents run them only when the user explicitly asks, even when credentials are available.
   See [Contributing](CONTRIBUTING.md#flink-real-service-tests) for their environment gates.
   Never commit credentials, keys or `profile.json`.
-- `scripts/reconciliation_it.py` is the separately approved, bounded real-service path. It creates
-  one unique table and performs external verification queries; never infer permission to run it from
-  local-test approval. `RECON_LIVE_APPROVED` gates only `SnowflakeSinkReconciliationIT`; unset it as
-  well as the two existing live gates for a credential-free verification run. `.integration-runs/`
-  contains ignored local synthetic evidence, not committed credentials or production payloads.
+- `scripts/reconciliation_it.py` is the bounded real-service path. It creates one unique table and
+  performs external verification queries; a request to run local tests does not cover it.
+  `RECON_LIVE_APPROVED` gates only `SnowflakeSinkReconciliationIT`; unset it as well as the two
+  existing live gates for a credential-free verification run. `.integration-runs/` contains ignored
+  local synthetic evidence, not committed credentials or production payloads.
 - `scripts/capacity.py` runs the separate, test-only fake-SDK load harness; see `scripts/capacity.md`.
   It has no live action. A local load/reconciliation pass is not Snowflake capacity qualification.
   `--backend isolated` uses run-owned, internal-only Docker networking and separately limited
   TaskManager containers. Never replace its per-worker metrics with coordinator/MiniCluster values.
-- `scripts/capacity_live.py` is the approval-gated real-SDK path. Planning and saved-evidence
-  verification are offline; `run --execute --approved-sha256` is
-  not authorized by local-test permission. Preserve the strict fake-only `capacity.py` CLI. See
+- `scripts/capacity_live.py` is - `scripts/capacity_live.py` is the real-SDK measurement path. Planning and saved-evidence
+  verification are offline; `run --execute --approved-sha256` contacts a real account and is not
+  covered by a request to run local tests. Preserve the strict fake-only `capacity.py` CLI. See
   `scripts/capacity-live.md` for complete export, credentials, limits and qualification boundaries.
-- Current throughput baseline: `scripts/measurement.md`. Build the benchmark runtime with the reactor's
+scripts/measurement.md`. Build the benchmark runtime with the reactor's
   `mvn clean verify`; `capacity_live.py smoke` checks packaged JARs with separate test fixtures and no
   external networks. Normal distributions must exclude fakes/JUnit. Do not restore test-class allowlist
   packaging, fixed candidate paths, legacy wall-clock branches or threshold-based throughput policy.
 - `tools/connector-benchmark` is development tooling, not a product module or consumer example.
   Keep it in the default test reactor, skip its Maven deployment and produce only a local runtime
-  directory. Do not add customer preview packaging or release assets without explicit scope.
+  directory. Do not add preview packaging or release assets for it.
 - Keep reliability regressions in the default suite. Core/headroom controls are optional diagnostics,
-  not campaign prerequisites. Retired campaign recipes stay in Git history; do not recreate account-pinned
-  launchers. See `scripts/development-tracks.md` for the retained scope and qualification gaps.
+  not prerequisites. Do not add account-pinned launchers. See
+  [recorded results and limits](scripts/measurement.md#recorded-results) for qualification gaps.
 
 ## Design rules
 
 - **`core` has no Flink imports.** It moves into its own `snowflake-streaming-core` module when a
   second engine arrives. Engine modules adapt it; they don't reimplement client or channel logic.
 - **One fixed table/pipe per sink.** Preserve Flink parallelism and all existing delivery modes.
-  Dynamic destination routing, multi-pipe coordination and channel-scheduler redesign require
-  explicit approval.
+  Dynamic destination routing, multi-pipe coordination and channel-scheduler redesign are out of
+  scope without prior maintainer agreement in an issue.
 - **No warehouse dependency.** Use the SDK for runtime ingestion and status inspection, not
   SQL/JDBC queries of destination tables, error tables or metadata views. Keep reconciliation and
-  rejected-row repair outside the sink; external verification queries require separate approval.
+  rejected-row repair outside the sink.
 - **SDK-owned transport, buffering and retries.** Do not duplicate this machinery. SDK status
-  inspection is distinct from warehouse querying, but does not authorize new polling or an observer
+  inspection is distinct from warehouse querying, but does not justify new polling or an observer
   client. Evaluate blocking, shared-client effects and observation scope before proposing either.
 - **Share SDK clients per pipe and matching configuration within a JVM.** `IngestClientPool`
   keys include logical clientId, connection settings, callback presence, properties and overrides.
@@ -97,13 +97,13 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
   uses lazy per-source-partition channels and fixed-width source tokens. Only initial replay up
   to the open-time committed token is skipped; later non-increasing positions fail the task.
 - **Fail on ingestion errors that escape the SDK.** Handle advisory status-read failures according
-  to the approved [Flink failure matrix](snowflake-streaming-flink/docs/reference.md#errors); do not change that policy implicitly.
+  to the documented [Flink failure matrix](snowflake-streaming-flink/docs/reference.md#errors); do not change that policy implicitly.
   Never reopen channels in place or speculatively resubmit SDK-owned work: preserve buffered rows
   and let the engine's checkpoint replay recover according to the delivery mode. Restart is not
   repair for rejected rows already passed by committed progress.
 - **The public API keeps the DeltaStream user experience.** Class names and builder methods match
   `deltastreaminc/flink-connector-snowflake`, so users migrate by changing imports. Keep that
-  compatibility when you extend the API except for explicitly approved breaking changes: the old
+  compatibility when you extend the API except for agreed breaking changes: the old
   `commitTimeout` is removed in favor of `snowflakeAckTimeout` / `snowflakeCommitTimeout`.
   v2 migration adds `statefulChannels()` to preserve prior channel behavior. Don't copy code from
   that project.
@@ -134,12 +134,6 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
   offset token. `ChannelStatus.getRowsErrorCount()` reports rows the server rejected.
 - **Errors.** `SFException.getErrorCodeName()` returns names like `InvalidChannelError`, not the
   enum constant names.
-
-## Tracking
-
-`snowflake-eng/afe-de-vault` owns this project's work. Before tracker changes, read its latest
-[canonical tracking policy on main](https://github.com/snowflake-eng/afe-de-vault/blob/main/ISSUE_TRACKING.md).
-Do not create duplicate connector issues or another board.
 
 ## Change checklist
 

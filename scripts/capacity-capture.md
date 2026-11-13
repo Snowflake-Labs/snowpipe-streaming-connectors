@@ -2,7 +2,7 @@
 
 Use the packaged runner to retain actionable failures without retaining arbitrary messages by
 default. The same collection path is used by offline proof and live execution. Nothing here
-authorizes a live run or raw capture against a real account.
+runs against a real account.
 
 ## Diagnose after cleanup
 
@@ -38,7 +38,7 @@ This validates native bootstrap stdout capture, not ingestion or every native lo
 
 The manifest contains `capture` with `LOCAL_CAPTURE_V1`. Execution requires an explicitly reviewed
 capture policy in addition to the existing manifest digest gate. `plan --restricted-raw` declares
-raw retention in a proposal; it does not approve it.
+raw retention in the plan; review it before running.
 
 | Output | Default behavior | Bound and meaning |
 |---|---|---|
@@ -48,7 +48,7 @@ raw retention in a proposal; it does not approve it.
 | `jvm-sanitized*.jsonl` | Log4j rolling JSON | 1 MiB threshold, current plus two archives; one event can cross threshold; older routine events may be omitted |
 | `controller-sanitized.log` | Fixed capture lifecycle messages | 64 KiB threshold, current plus one archive |
 | `stream-capture.json` | Stream byte counts, EOF/gaps, errors and rotation | No process output content; includes unretained byte count |
-| `restricted-raw/{stdout,stderr}.log*` | **Disabled** unless explicitly approved | Each stream: 1 MiB threshold, current plus two archives; exact bytes, at most one 8 KiB chunk at a boundary |
+| `restricted-raw/{stdout,stderr}.log*` | **Disabled** unless the manifest enables it | Each stream: 1 MiB threshold, current plus two archives; exact bytes, at most one 8 KiB chunk at a boundary |
 | `partial-writer.json`, `partial-terminal-metrics.json` | Available worker evidence at teardown | Partial only; never substitutes for successful terminal drain/reconciliation |
 | `exit-state.json` | Before owned container removal | Exit code, OOM flag and timestamps; no environment or raw error strings |
 
@@ -75,8 +75,8 @@ accepted by the current CLI.
 
 Pinned SDK 1.8.1 inspection confirms `FFIBootstrap` reads `SS_LOG_LEVEL` and `SS_LOG_TARGET`, with
 system properties preceding environment values. The launcher pins `info` and `stdout`. These are
-native controls, separate from Log4j. Direct stdout/stderr is continuously drained; without raw
-approval its bytes are discarded and counted. No native-file capture is claimed.
+native controls, separate from Log4j. Direct stdout/stderr is continuously drained; without restricted raw
+capture its bytes are discarded and counted. No native-file capture is claimed.
 
 Workers get a bounded stop request before forced teardown and attempt partial exports. Collectors
 remain active through stop/kill and removal. A surviving descendant or unavailable disk produces a
@@ -92,10 +92,9 @@ Task identity is JVM-local, matching this harness's one-writer-per-worker topolo
 capture covers open, append, flush and close; asynchronous engine failures also rely on the thrown
 log-event and manager fallbacks. The packaged proof qualifies the append path, not every failure mode.
 
-The original failed trials remain unchanged. A successful synthetic proof does not establish the
-cause of their real SDK failures or permit a retry.
+A successful synthetic proof does not establish the cause of a real SDK failure.
 
-## Verified example: October 20, 2026
+## Example
 
 ```bash
 python3 scripts/capacity_live.py diagnose --run-dir capacity-661af399feb94ffdbd0b8ab0da325528
@@ -114,50 +113,3 @@ failure, five raw manager-log rotations, sanitized-log rotation and container cl
 reports explicitly count 3,144,673 unretained raw manager-stderr bytes; root failure evidence was
 not in that rolling stream. Native bootstrap emitted 825 stdout bytes without creating a client.
 All process streams reached EOF; both workers retained partial writer evidence.
-
-Default no-raw proof: `capacity-47721b0ad1894087b202197af852331f`. Normal success smoke:
-`capacity-747b97bd00e4421a896c139f97b14efa` (2,800 fake rows). Each proof exercised diagnosis with
-Docker unavailable. Sensitive sentinels were absent from sanitized artifacts and diagnostic output;
-restricted raw sentinel retention was explicitly tested. Full offline verification passed 334 Java
-tests with seven live cases individually skipped, and 99 Python tests. Safe connector-authored
-detail was retained without sentinel text. Tests also cover cyclic/over-depth causes and the
-persistence/logger lock boundary, plus failed-start/report-storage primary-error preservation.
-
-Verified runner SHA-256: `d47975d0af868e9f99b1bf5fbf848da3759c71d93738119773125170d3473e17`.
-Connector SHA-256 remains `349db1fab45e6b8f7dea1871a83f2596e210b2b3366b62144a9c232e761d0621`;
-the repair changed no connector runtime or delivery semantics. Offline fault injection is evidence
-of capture behavior, not of the cause of the earlier live failures.
-
-## Proposed live diagnostic: separate approval required
-
-Propose **one** fresh 18,000 requested records/s, two-worker diagnostic matching attempt 9:
-5s warm-up, 25s measurement, 5s checkpoints, 256-byte payload, four uniform partitions, steady
-profile, seed 1, 600,000 record cap. Admit 540,000 planned rows. Keep at-least-once delivery,
-zero restarts, existing SDK settings and fixed resources: each worker 2 CPUs / 2 GiB / 1 GiB heap;
-coordinator 1 CPU / 2 GiB. Use the same pinned image shown in the saved attempt-09 manifest.
-
-For this one diagnostic, propose `LOCAL_CAPTURE_V1` with **restricted raw enabled** for manager,
-both workers and controller, stdout and stderr only. Each of eight streams retains at most three
-1 MiB files with an 8 KiB boundary allowance: at most 24 MiB plus 192 KiB in aggregate. Keep raw
-files local and ignored, directories 0700/files 0600, until explicit local cleanup; no upload or
-chat printing. Sanitized origin records and rolling logs remain separate. Native level stays
-`info`, target `stdout`; no global DEBUG, new logging service or SDK tuning.
-
-Use `.integration-runs/high-demand-20261020T1358Z/` without resetting its clock or existing ledger:
-
-| Limit | Before proposed attempt | Reservation / afterward |
-|---|---|---|
-| Live attempts | 9 of 12 consumed | Reserve only attempt 10; no automatic attempt 11 |
-| Planned payload | 775,680,000 of 1,073,741,824 bytes | Add 138,240,000; total 913,920,000; remaining 159,821,824 |
-| Campaign clock | Started 2026-10-20 13:58:31.659044 UTC | Expires 17:58:31.659044 UTC, unchanged |
-| Admission | Must fit 1,500s trial + 240s cleanup | Latest admission 17:29:31.659044 UTC |
-
-The workload remains bounded to 720s, snapshot queries to 30s each and exports to the existing
-2 GiB bound, with no more than two snapshots and 120s separation. Use a new run/table identity;
-preserve failed attempts and all tables. Stop on failure and diagnose saved evidence. No second
-repeat, publication, tracker changes, infrastructure expansion or table cleanup is proposed.
-
-Before executing, obtain explicit approval for both the one attempt and this raw-retention scope,
-then recheck time admission and the exact committed source/runtime. This proposal does not reserve
-an attempt or grant permission. If the admission deadline has passed, return the required extension
-`proposedStart + 1740 seconds - originalExpiry` for approval; do not reset `startedEpoch`.
