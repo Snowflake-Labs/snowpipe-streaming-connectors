@@ -36,7 +36,7 @@
         <executions><execution><id>runtime</id><phase>package</phase><goals><goal>single</goal></goals></execution></executions>
       </plugin>
       <plugin>
-        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-dependency-plugin</artifactId><version>3.8.1</version>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-dependency-plugin</artifactId><version>3.11.0</version>
         <executions><execution><id>test-runtime</id><phase>package</phase><goals><goal>copy-dependencies</goal></goals><configuration><includeScope>test</includeScope><outputDirectory>${project.build.directory}/test-lib</outputDirectory></configuration></execution></executions>
       </plugin>
       <plugin>
