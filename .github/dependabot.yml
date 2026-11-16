@@ -10,3 +10,9 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # Flink and the SDK define the supported runtime; minor and major upgrades are deliberate work.
+      - dependency-name: "org.apache.flink:*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "com.snowflake:snowpipe-streaming"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
