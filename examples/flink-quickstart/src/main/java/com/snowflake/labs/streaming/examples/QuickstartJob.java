@@ -60,7 +60,7 @@ public final class QuickstartJob {
     environment.enableCheckpointing(options.checkpointIntervalMs());
     // Named-channel checkpoints wait for Snowflake to commit. The pause guarantees the source runs
     // between checkpoints instead of spending the whole job blocked in back-to-back commit waits.
-    environment.getCheckpointConfig().setMinPauseBetweenCheckpoints(options.checkpointIntervalMs());
+    environment.getCheckpointConfig().setMinPauseBetweenCheckpoints(options.checkpointMinPauseMs());
     environment.getCheckpointConfig().setCheckpointTimeout(900_000);
     environment.fromSource(source(options), WatermarkStrategy.noWatermarks(), "synthetic-events")
         .sinkTo(sink).name("snowflake");
@@ -137,7 +137,7 @@ public final class QuickstartJob {
   }
 
   static ClientBuilderCustomizer credentials(Settings settings) {
-    // Only non-secret settings travel in the job graph; the SDK opens the key on the worker.
+    // Only non-secret settings travel in the job graph; the SDK opens the key on the TaskManager.
     return builder -> {
       if (!Files.isReadable(Path.of(KEY_FILE))) {
         throw new IllegalStateException("TaskManager cannot read its mounted Snowflake key; "
@@ -161,19 +161,21 @@ public final class QuickstartJob {
 
   /** Experiment settings, passed as job arguments so each submission can change them. */
   record Options(String channels, DeliveryGuarantee delivery, long events, double eventsPerSecond,
-      long checkpointIntervalMs) implements Serializable {
+      long checkpointIntervalMs, long checkpointMinPauseMs) implements Serializable {
     static final String HELP = String.join("\n",
         "Submit with: flink run /opt/quickstart/flink-quickstart.jar [options]",
         "  --channels elastic|stateful        default elastic",
         "  --delivery at-least-once|none|exactly-once   default at-least-once;"
             + " exactly-once uses stateful channels",
-        "  --events N                         default 10000; 0 runs until stopped",
+        "  --events N                         default 100000; 0 runs until stopped",
         "  --events-per-second N              default 1000; held on average across checkpoints",
-        "  --checkpoint-interval-ms N         default 5000; also the minimum pause between checkpoints",
+        "  --checkpoint-interval-ms N         default 60000",
+        "  --checkpoint-min-pause-ms N        default 5000; at most the interval",
         "Connection settings come from quickstart.env on the submission process.",
         "The TaskManager reads its existing PKCS#8 key from " + KEY_FILE + ".");
     private static final Set<String> NAMES = Set.of(
-        "channels", "delivery", "events", "events-per-second", "checkpoint-interval-ms");
+        "channels", "delivery", "events", "events-per-second", "checkpoint-interval-ms",
+        "checkpoint-min-pause-ms");
 
     static Options from(ParameterTool parameters) {
       for (String name : parameters.toMap().keySet()) {
@@ -192,10 +194,16 @@ public final class QuickstartJob {
       if (delivery == DeliveryGuarantee.EXACTLY_ONCE && channels.equals("elastic")) {
         throw new IllegalArgumentException("--delivery exactly-once requires stateful channels.");
       }
+      long interval = number(parameters, "checkpoint-interval-ms", 60_000, 100);
+      long minPause = number(parameters, "checkpoint-min-pause-ms", Math.min(5_000, interval), 0);
+      if (minPause > interval) {
+        throw new IllegalArgumentException(
+            "--checkpoint-min-pause-ms must not exceed --checkpoint-interval-ms.");
+      }
       return new Options(channels, delivery,
-          number(parameters, "events", 10_000, 0),
+          number(parameters, "events", 100_000, 0),
           number(parameters, "events-per-second", 1_000, 1),
-          number(parameters, "checkpoint-interval-ms", 5_000, 100));
+          interval, minPause);
     }
 
     boolean statefulChannels() {
@@ -210,7 +218,8 @@ public final class QuickstartJob {
       return "EVENTS=" + (unbounded() ? "unbounded" : Long.toString(events))
           + " CHANNELS=" + channels + " DELIVERY=" + delivery
           + " EVENTS_PER_SECOND=" + (long) eventsPerSecond
-          + " CHECKPOINT_INTERVAL_MS=" + checkpointIntervalMs;
+          + " CHECKPOINT_INTERVAL_MS=" + checkpointIntervalMs
+          + " CHECKPOINT_MIN_PAUSE_MS=" + checkpointMinPauseMs;
     }
 
     private static String choice(ParameterTool parameters, String name, String fallback,

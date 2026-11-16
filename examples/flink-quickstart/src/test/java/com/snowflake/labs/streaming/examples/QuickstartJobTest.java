@@ -44,23 +44,28 @@ class QuickstartJobTest {
     var defaults = options();
     assertEquals("elastic", defaults.channels());
     assertEquals(DeliveryGuarantee.AT_LEAST_ONCE, defaults.delivery());
-    assertEquals(10_000, defaults.events());
+    assertEquals(100_000, defaults.events());
+    assertTrue(defaults.events() / defaults.eventsPerSecond() * 1_000 > defaults.checkpointIntervalMs(),
+        "The default run should outlast one checkpoint interval");
     assertFalse(defaults.unbounded());
     assertEquals(1_000, defaults.eventsPerSecond());
-    assertEquals(5_000, defaults.checkpointIntervalMs());
-    assertTrue(defaults.events() / defaults.eventsPerSecond() * 1_000 >= 2 * defaults.checkpointIntervalMs(),
-        "The default run should span more than one checkpoint");
+    assertEquals(60_000, defaults.checkpointIntervalMs());
+    assertEquals(5_000, defaults.checkpointMinPauseMs());
+    assertEquals(2_000, options("--checkpoint-interval-ms", "2000").checkpointMinPauseMs(),
+        "The default pause never exceeds a shorter interval");
   }
 
   @Test
   void parsesEveryExperimentSetting() {
     var stateful = options("--channels", "stateful", "--delivery", "none", "--events", "0",
-        "--events-per-second", "250", "--checkpoint-interval-ms", "5000");
+        "--events-per-second", "250", "--checkpoint-interval-ms", "5000",
+        "--checkpoint-min-pause-ms", "1000");
     assertTrue(stateful.statefulChannels());
     assertEquals(DeliveryGuarantee.NONE, stateful.delivery());
     assertTrue(stateful.unbounded());
     assertEquals(250, stateful.eventsPerSecond());
     assertEquals(5_000, stateful.checkpointIntervalMs());
+    assertEquals(1_000, stateful.checkpointMinPauseMs());
     assertTrue(stateful.describe().contains("EVENTS=unbounded"));
 
     var exactlyOnce = options("--delivery", "exactly-once");
@@ -73,6 +78,7 @@ class QuickstartJobTest {
     String[][] invalid = {
         {"--channels", "named"}, {"--delivery", "twice"}, {"--events", "-1"}, {"--events", "ten"},
         {"--events-per-second", "0"}, {"--checkpoint-interval-ms", "50"},
+        {"--checkpoint-interval-ms", "1000", "--checkpoint-min-pause-ms", "2000"},
         {"--delivery", "exactly-once", "--channels", "elastic"}, {"--stateful", "true"}};
     for (String[] args : invalid) {
       assertThrows(IllegalArgumentException.class, () -> options(args), String.join(" ", args));

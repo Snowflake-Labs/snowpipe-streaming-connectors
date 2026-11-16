@@ -90,7 +90,7 @@ GRANT ROLE FLINK_INGEST TO USER FLINK_USER;
 
 Build the sink and attach it to your existing `events` DataStream. Here `env` is your Flink execution
 environment, `Event` is your application type, and `privateKeyPem` comes from your secret provider.
-Never put the private key in source control. For worker-side credential resolution, use
+Never put the private key in source control. To resolve credentials on the TaskManager, use
 [`customizeClient`](docs/reference.md#authentication).
 
 ```java
@@ -107,7 +107,8 @@ SnowflakeSink<Event> sink = SnowflakeSink.<Event>builder()
     .serializationSchema(new EventSerializer())
     .build("events-to-snowflake");
 
-env.enableCheckpointing(10_000);
+env.enableCheckpointing(60_000);
+env.getCheckpointConfig().setMinPauseBetweenCheckpoints(5_000);
 events.sinkTo(sink);
 ```
 
@@ -131,15 +132,18 @@ public class EventSerializer implements SnowflakeRowSerializationSchema<Event> {
 
 ## Delivery and operation
 
+- **Checkpointing is required.** Every delivery guarantee depends on Flink checkpoints and a
+  replayable source; without checkpointing, a restart can lose or duplicate rows in any mode.
 - **Default: unordered elastic at-least-once.** Checkpoints wait for each writer's durable acknowledgements,
-  not query visibility or successful row processing. Enable checkpoints with a replayable source;
-  recovery can produce duplicates, so retain a stable event identifier for deduplication.
+  not query visibility or successful row processing. Recovery can produce duplicates, so retain a
+  stable event identifier for deduplication.
 - **Bounded waits.** Each elastic writer tracks at most 10,000 outstanding appends. Its acknowledgement
   deadline is fixed from submission (ten minutes by default), including idle input. A late ACK cannot
   recover a failed writer. Give Flink's whole-checkpoint timeout room for sink waits; see
   [checkpoint sizing](docs/reference.md#checkpoints-and-backpressure).
 - **Other delivery modes.** `statefulChannels()` selects ordered named channels; `exactlyOnce(extractor)`
-  requires stable source positions, ordered routing and replay. `NONE` provides no recovery guarantee.
+  is source-aligned and requires stable source positions, ordered routing and replay. Exactly-once
+  through Flink state is planned. Named-channel checkpoints wait for Snowflake's commit. `NONE` provides no recovery guarantee.
   End of input still waits for acknowledgements or commits in every mode. Read the
   [delivery contract](docs/reference.md#delivery-guarantees) before changing modes.
 - **Memory and credentials.** Allow memory beyond JVM heap for SDK native buffers. Resolve secrets at

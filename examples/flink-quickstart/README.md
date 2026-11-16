@@ -1,6 +1,6 @@
 # Flink to Snowflake quickstart
 
-Run a complete Flink job that sends 10,000 synthetic events to Snowflake, then verify them in
+Run a complete Flink job that sends 100,000 synthetic events to Snowflake, then verify them in
 Snowsight. Build from the latest `main` source and use Docker Compose to start a local Flink cluster.
 After the first run, [experiment](#6-experiment-with-delivery-modes-and-continuous-runs) with channel
 and delivery modes, rates and continuous runs.
@@ -43,7 +43,7 @@ openssl rsa -in ~/flink-quickstart-key/rsa_key.p8 -pubout | grep -v -- '-----' |
 
 This example uses an **unencrypted PKCS#8 key** that only you and the TaskManager container can read.
 If your policy requires encrypted keys or a secret manager, use the connector's
-[worker-side credential customizer](../../snowflake-streaming-flink/docs/reference.md#authentication)
+[TaskManager-side credential customizer](../../snowflake-streaming-flink/docs/reference.md#authentication)
 in your own job instead.
 
 In Snowsight, open a SQL worksheet as an administrator. Paste [setup.sql](setup.sql), replace
@@ -89,9 +89,9 @@ docker compose --env-file quickstart.env exec jobmanager \
 
 The command waits for completion and prints a unique `RUN_ID=quickstart-...` with the settings it
 used. Save the run ID. A successful run prints `JOB_FINISHED` and the Flink UI shows `FINISHED`. The
-source emits 1,000 events per second, so the job runs for about ten seconds and completes a
-checkpoint about every five seconds. Each checkpoint waits until Snowflake durably acknowledges the
-rows sent before it. If submission fails, inspect the logs before submitting again. Each new
+source emits 1,000 events per second, so the job runs for about 100 seconds and completes a
+checkpoint about every 60 seconds. Each checkpoint waits until Snowflake durably acknowledges the
+rows sent before it, and the end of input waits for the rest. If submission fails, inspect the logs before submitting again. Each new
 submission gets a new run ID, so separate attempts do not mix.
 
 Only the TaskManager mounts the key, at `/run/secrets/snowflake_key`; key contents are not sent in
@@ -102,17 +102,17 @@ are disabled, so inspect a failed job before submitting it again.
 
 In Snowsight, open a new worksheet as the same administrator. Paste [verify.sql](verify.sql),
 replace `PASTE_RUN_ID_FROM_JOB_OUTPUT` with the printed run ID, and run all statements. The result is
-the last statement's single row. The headline is **10,000 rows in the table and 0 in its error table**:
+the last statement's single row. The headline is **100,000 rows in the table and 0 in its error table**:
 
 | Column | Expected |
 |---|---:|
-| `EXPECTED_EVENTS`, `VISIBLE_ROWS`, `DISTINCT_EXPECTED_IDS` | 10,000 each |
+| `EXPECTED_EVENTS`, `VISIBLE_ROWS`, `DISTINCT_EXPECTED_IDS` | 100,000 each |
 | `ERROR_ROWS` | 0 |
 | `MISSING_IDS`, `DUPLICATE_EXPECTED_ROWS`, `UNEXPECTED_ROWS`, `PAYLOAD_MISMATCHES` | 0 each |
 
 `ERROR_ROWS` counts this run's rows in the table's error table, which keeps every row Snowflake
 rejects while processing it, with the original row and the error. The other columns check IDs 1
-through 10,000, alternating `view`/`purchase` event types, and the expected payload for your run.
+through 100,000, alternating `view`/`purchase` event types, and the expected payload for your run.
 At-least-once delivery can replay rows after a failure, so duplicates are counted separately.
 
 **A finished job means its durable drain completed, not that the rows are already query-visible.**
@@ -130,9 +130,10 @@ Pass settings as job arguments; each submission prints the settings it used. Run
 |---|---|---|
 | `--channels` | `elastic` (shared channel) or `stateful` (one named channel per subtask) | `elastic` |
 | `--delivery` | `at-least-once`, `none` or `exactly-once` (uses stateful channels) | `at-least-once` |
-| `--events` | Number of events; `0` runs until you stop it | `10000` |
+| `--events` | Number of events; `0` runs until you stop it | `100000` |
 | `--events-per-second` | Source rate, held on average: events delayed by a checkpoint are sent as soon as it ends | `1000` |
-| `--checkpoint-interval-ms` | Checkpoint interval, also the minimum pause between checkpoints. Below about 4,000 the first checkpoint can be due while the sink is still connecting; Flink skips it | `5000` |
+| `--checkpoint-interval-ms` | Checkpoint interval | `60000` |
+| `--checkpoint-min-pause-ms` | Minimum time between one checkpoint ending and the next starting; at most the interval | `5000` |
 
 For example, submit a stateful run:
 
@@ -154,6 +155,7 @@ Verify every run with [verify.sql](verify.sql) and its run ID. What to expect:
 checkpoint waits until Snowflake reports the channel's offset token committed, often several seconds.
 The source holds events while it waits and sends them when the checkpoint ends, so the run keeps its
 requested average rate, in bursts. A longer `--checkpoint-interval-ms` spends less time waiting.
+To see more checkpoints in a short run, pass `--checkpoint-interval-ms 10000`.
 
 A stateful run writes through a channel named `<run ID>_0`, whose offset token is the last committed
 sequence number. List the pipe's channels, quoting the default pipe's name:

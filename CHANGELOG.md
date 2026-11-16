@@ -8,7 +8,7 @@ notes are on [GitHub Releases](https://github.com/Snowflake-Labs/snowflake-strea
 
 ### Added
 
-- A [runnable Flink quickstart](examples/flink-quickstart/README.md) sends 10,000 synthetic events
+- A [runnable Flink quickstart](examples/flink-quickstart/README.md) sends 100,000 synthetic events
   through the source-built connector on local Docker Flink. A single Maven reactor command builds
   the connector and example together, inheriting repository versions without release downloads. Its SQL
   creates a dedicated database, error-logging table, extra-small warehouse, role and key-pair service
@@ -20,8 +20,10 @@ notes are on [GitHub Releases](https://github.com/Snowflake-Labs/snowflake-strea
 
 ### Documentation
 
-- The Flink reference explains that named-channel checkpoints last as long as Snowflake's commit, what
-  that costs a source that keeps its backlog, and recommends a minimum pause between checkpoints.
+- The Flink documentation states that every delivery guarantee requires checkpointing, recommends a
+  60-second interval with a 5-second minimum pause, and explains that named-channel checkpoints last
+  as long as Snowflake's commit. Exactly-once is source-aligned; exactly-once through Flink state is
+  planned.
 
 ### Development
 

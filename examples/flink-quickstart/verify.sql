@@ -1,10 +1,10 @@
 -- Run in Snowsight as the administrator who ran setup.sql.
 -- Paste the RUN_ID printed by the job. Set quickstart_events to the job's --events value
--- (10000 unless you changed it). For an unbounded run (--events 0) stopped with
+-- (100000 unless you changed it). For an unbounded run (--events 0) stopped with
 -- `flink stop --drain`, leave it at 0: every ID from 1 to the highest delivered ID is expected.
 USE WAREHOUSE FLINK_QUICKSTART_WH;
 SET quickstart_run_id = 'PASTE_RUN_ID_FROM_JOB_OUTPUT';
-SET quickstart_events = 10000;
+SET quickstart_events = 100000;
 
 -- One observation, not a claim of quiescence. Run again if table processing is still catching up.
 WITH observed AS (
