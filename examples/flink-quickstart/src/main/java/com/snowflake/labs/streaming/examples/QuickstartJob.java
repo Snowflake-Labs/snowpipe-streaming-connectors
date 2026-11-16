@@ -13,12 +13,19 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.apache.flink.api.common.RuntimeExecutionMode;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.common.typeinfo.Types;
+import org.apache.flink.api.connector.source.util.ratelimit.RateLimiter;
 import org.apache.flink.api.connector.source.util.ratelimit.RateLimiterStrategy;
+import org.apache.flink.configuration.CheckpointingOptions;
+import org.apache.flink.configuration.Configuration;
 import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.datagen.source.DataGeneratorSource;
 import org.apache.flink.core.execution.JobClient;
@@ -42,7 +49,12 @@ public final class QuickstartJob {
     String runId = "quickstart-" + UUID.randomUUID();
     SnowflakeSink<Long> sink = sink(settings, options, runId);
 
-    StreamExecutionEnvironment environment = StreamExecutionEnvironment.getExecutionEnvironment();
+    // The sink's end-of-input flush already waits for Snowflake, so the job needs no final
+    // checkpoint. In stateful mode one would arrive during that wait and be declined.
+    Configuration configuration = new Configuration();
+    configuration.set(CheckpointingOptions.ENABLE_CHECKPOINTS_AFTER_TASKS_FINISH, false);
+    StreamExecutionEnvironment environment =
+        StreamExecutionEnvironment.getExecutionEnvironment(configuration);
     environment.setRuntimeMode(RuntimeExecutionMode.STREAMING);
     environment.setParallelism(1);
     environment.enableCheckpointing(options.checkpointIntervalMs());
@@ -84,7 +96,44 @@ public final class QuickstartJob {
   static DataGeneratorSource<Long> source(Options options) {
     long count = options.unbounded() ? Long.MAX_VALUE : options.events();
     return new DataGeneratorSource<>(index -> index + 1, count,
-        RateLimiterStrategy.perSecond(options.eventsPerSecond()), Types.LONG);
+        new ScheduledRate(options.eventsPerSecond()), Types.LONG);
+  }
+
+  /**
+   * Holds the requested average rate. Flink's {@code perSecond} limiter forgets time the task spends
+   * blocked, such as a named-channel checkpoint waiting for Snowflake, so the run falls behind. Here
+   * event n is due at the first request plus n / rate: events delayed by a checkpoint are sent as
+   * soon as it ends, as a source with a backlog would.
+   */
+  record ScheduledRate(double eventsPerSecond) implements RateLimiterStrategy {
+    @Override
+    public RateLimiter createRateLimiter(int parallelism) {
+      return new Limiter(eventsPerSecond / parallelism, System::nanoTime);
+    }
+
+    static final class Limiter implements RateLimiter {
+      private final double nanosPerEvent;
+      private final LongSupplier nanoTime;
+      private long startNanos;
+      private long granted;
+
+      Limiter(double eventsPerSecond, LongSupplier nanoTime) {
+        this.nanosPerEvent = TimeUnit.SECONDS.toNanos(1) / eventsPerSecond;
+        this.nanoTime = nanoTime;
+      }
+
+      @Override
+      public CompletionStage<Void> acquire() {
+        long now = nanoTime.getAsLong();
+        if (granted == 0) {
+          startNanos = now;
+        }
+        long waitNanos = startNanos + (long) (granted++ * nanosPerEvent) - now;
+        return waitNanos <= 0 ? CompletableFuture.completedFuture(null)
+            : CompletableFuture.runAsync(() -> {},
+                CompletableFuture.delayedExecutor(waitNanos, TimeUnit.NANOSECONDS));
+      }
+    }
   }
 
   static ClientBuilderCustomizer credentials(Settings settings) {
@@ -119,8 +168,8 @@ public final class QuickstartJob {
         "  --delivery at-least-once|none|exactly-once   default at-least-once;"
             + " exactly-once uses stateful channels",
         "  --events N                         default 10000; 0 runs until stopped",
-        "  --events-per-second N              default 1000",
-        "  --checkpoint-interval-ms N         default 2000; also the minimum pause between checkpoints",
+        "  --events-per-second N              default 1000; held on average across checkpoints",
+        "  --checkpoint-interval-ms N         default 5000; also the minimum pause between checkpoints",
         "Connection settings come from quickstart.env on the submission process.",
         "The TaskManager reads its existing PKCS#8 key from " + KEY_FILE + ".");
     private static final Set<String> NAMES = Set.of(
@@ -146,7 +195,7 @@ public final class QuickstartJob {
       return new Options(channels, delivery,
           number(parameters, "events", 10_000, 0),
           number(parameters, "events-per-second", 1_000, 1),
-          number(parameters, "checkpoint-interval-ms", 2_000, 100));
+          number(parameters, "checkpoint-interval-ms", 5_000, 100));
     }
 
     boolean statefulChannels() {

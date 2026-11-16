@@ -1,5 +1,24 @@
 name: snowflake-flink-quickstart
 
+# The image's default Java options also export jdk.compiler packages, which its Java runtime does
+# not include, so the JVM warns at every start. These are the same options without them.
+x-java-options: &java-options
+  FLINK_ENV_JAVA_OPTS: >-
+    --add-exports=java.rmi/sun.rmi.registry=ALL-UNNAMED
+    --add-exports=java.security.jgss/sun.security.krb5=ALL-UNNAMED
+    --add-opens=java.base/java.lang=ALL-UNNAMED
+    --add-opens=java.base/java.net=ALL-UNNAMED
+    --add-opens=java.base/java.io=ALL-UNNAMED
+    --add-opens=java.base/java.nio=ALL-UNNAMED
+    --add-opens=java.base/sun.nio.ch=ALL-UNNAMED
+    --add-opens=java.base/java.lang.reflect=ALL-UNNAMED
+    --add-opens=java.base/java.text=ALL-UNNAMED
+    --add-opens=java.base/java.time=ALL-UNNAMED
+    --add-opens=java.base/java.util=ALL-UNNAMED
+    --add-opens=java.base/java.util.concurrent=ALL-UNNAMED
+    --add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED
+    --add-opens=java.base/java.util.concurrent.locks=ALL-UNNAMED
+
 services:
   jobmanager:
     image: flink:2.1.3-scala_2.12-java21
@@ -10,13 +29,17 @@ services:
     cpus: 1
     env_file: quickstart.env
     environment:
+      <<: *java-options
+      # savepoint-dir lets `flink stop --drain` end a continuous run; the savepoint is not used to
+      # restore. Disabling delegation tokens skips their startup warnings; nothing here uses Hadoop
+      # or Kerberos.
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: jobmanager
         rest.address: jobmanager
         jobmanager.memory.process.size: 1280m
         parallelism.default: 1
         restart-strategy.type: none
-        # Lets `flink stop --drain` end an unbounded run; the savepoint is not used to restore.
+        security.delegation.tokens.enabled: false
         execution.checkpointing.savepoint-dir: file:///tmp/flink-savepoints
     volumes:
       - type: bind
@@ -39,8 +62,10 @@ services:
     mem_limit: 2g
     cpus: 2
     environment:
+      <<: *java-options
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: jobmanager
+        security.delegation.tokens.enabled: false
         taskmanager.numberOfTaskSlots: 1
         parallelism.default: 1
         taskmanager.memory.process.size: 2048m

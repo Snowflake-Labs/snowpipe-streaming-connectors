@@ -47,9 +47,9 @@ class QuickstartJobTest {
     assertEquals(10_000, defaults.events());
     assertFalse(defaults.unbounded());
     assertEquals(1_000, defaults.eventsPerSecond());
-    assertEquals(2_000, defaults.checkpointIntervalMs());
-    assertTrue(defaults.events() / defaults.eventsPerSecond() * 1_000 >= 4 * defaults.checkpointIntervalMs(),
-        "The default run should span several checkpoints");
+    assertEquals(5_000, defaults.checkpointIntervalMs());
+    assertTrue(defaults.events() / defaults.eventsPerSecond() * 1_000 >= 2 * defaults.checkpointIntervalMs(),
+        "The default run should span more than one checkpoint");
   }
 
   @Test
@@ -129,6 +129,20 @@ class QuickstartJobTest {
       values.put(key, "mixed-case");
       assertThrows(IllegalArgumentException.class, () -> QuickstartJob.Settings.from(values));
     }
+  }
+
+  @Test
+  void rateCatchesUpAfterTheTaskWasBlocked() {
+    long[] now = {5_000_000_000L};
+    var limiter = new QuickstartJob.ScheduledRate.Limiter(1_000, () -> now[0]);
+    assertTrue(limiter.acquire().toCompletableFuture().isDone());
+    assertFalse(limiter.acquire().toCompletableFuture().isDone(), "ahead of schedule waits");
+    // A checkpoint blocks the task for 3 s: the 3,000 events it fell behind are due at once.
+    now[0] += 3_000_000_000L;
+    for (int event = 2; event <= 3_000; event++) {
+      assertTrue(limiter.acquire().toCompletableFuture().isDone(), "event " + event);
+    }
+    assertFalse(limiter.acquire().toCompletableFuture().isDone(), "back on schedule waits again");
   }
 
   @Test

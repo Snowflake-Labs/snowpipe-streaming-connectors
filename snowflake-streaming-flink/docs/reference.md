@@ -188,10 +188,11 @@ memory for both JVM heap and SDK native buffers; the in-flight row-count bound i
 **Named-channel checkpoints last as long as Snowflake's commit.** With `statefulChannels()` or
 `exactlyOnce`, each checkpoint blocks the writer, and any operator chained to it, until Snowflake
 reports the channel's token committed. In the quickstart on SDK 1.8.1 that took 4 to 9 seconds per
-checkpoint. With an interval shorter than that, back-to-back checkpoints leave the source almost no
-time to run: a 10,000-event job paced at 1,000 events per second took 14 minutes with a 2-second
-interval and no pause, and 35 seconds with a 2-second minimum pause. Set a minimum pause so the job
-makes progress between checkpoints, and choose the interval for the throughput you need:
+checkpoint. A source that keeps its backlog, such as Kafka, catches up after each checkpoint, so the
+wait costs latency and the task's share of time for writing, not records. With an interval shorter
+than the commit and no pause, checkpoints run back to back and leave the task almost no time to
+write. Set a minimum pause so the job makes progress between checkpoints, and choose the interval
+for the latency and throughput you need:
 
 ```java
 env.getCheckpointConfig().setMinPauseBetweenCheckpoints(10_000);

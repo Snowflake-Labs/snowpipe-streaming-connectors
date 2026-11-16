@@ -22,14 +22,13 @@ Clone the repository and build the connector and example together:
 ```bash
 git clone --branch main https://github.com/Snowflake-Labs/snowflake-streaming-connectors.git
 cd snowflake-streaming-connectors
-mvn -pl examples/flink-quickstart -am clean package
+mvn -pl examples/flink-quickstart -am clean package -DskipTests
 cd examples/flink-quickstart
 ```
 
 The build produces `target/flink-quickstart.jar` with the connector and its runtime dependencies.
-It runs local tests without connecting to Snowflake. Some connector tests inject failures on purpose,
-so `ERROR` log lines during the build are expected; `BUILD SUCCESS` is the result that matters. Run the
-remaining commands from `examples/flink-quickstart/`.
+Repository CI runs the tests, so this build skips them. Run the remaining commands from
+`examples/flink-quickstart/`.
 
 ## 2. Create the key pair and Snowflake objects
 
@@ -90,22 +89,14 @@ docker compose --env-file quickstart.env exec jobmanager \
 
 The command waits for completion and prints a unique `RUN_ID=quickstart-...` with the settings it
 used. Save the run ID. A successful run prints `JOB_FINISHED` and the Flink UI shows `FINISHED`. The
-source is paced at 1,000 events per second, so the job runs for about ten seconds and completes a
-checkpoint about every two seconds. Each checkpoint waits until Snowflake durably acknowledges the
+source emits 1,000 events per second, so the job runs for about ten seconds and completes a
+checkpoint about every five seconds. Each checkpoint waits until Snowflake durably acknowledges the
 rows sent before it. If submission fails, inspect the logs before submitting again. Each new
 submission gets a new run ID, so separate attempts do not mix.
 
 Only the TaskManager mounts the key, at `/run/secrets/snowflake_key`; key contents are not sent in
 the job graph. The TaskManager has a 2 GiB memory limit and a 1 GiB JVM heap. Automatic job restarts
 are disabled, so inspect a failed job before submitting it again.
-
-Two things in the Flink UI and logs are expected:
-
-- The checkpoint history can show a failed checkpoint whose trigger was skipped because "Not all
-  required tasks are currently running". This happens when a checkpoint is due while tasks are
-  still starting; the next checkpoint is unaffected.
-- The JobManager and TaskManager logs can include JVM warnings about `--add-exports` options for
-  `jdk.compiler`. They come from the Flink image's Java options, not from the connector.
 
 ## 5. Verify the rows
 
@@ -140,8 +131,8 @@ Pass settings as job arguments; each submission prints the settings it used. Run
 | `--channels` | `elastic` (shared channel) or `stateful` (one named channel per subtask) | `elastic` |
 | `--delivery` | `at-least-once`, `none` or `exactly-once` (uses stateful channels) | `at-least-once` |
 | `--events` | Number of events; `0` runs until you stop it | `10000` |
-| `--events-per-second` | Source rate | `1000` |
-| `--checkpoint-interval-ms` | Checkpoint interval, also the minimum pause between checkpoints | `2000` |
+| `--events-per-second` | Source rate, held on average: events delayed by a checkpoint are sent as soon as it ends | `1000` |
+| `--checkpoint-interval-ms` | Checkpoint interval, also the minimum pause between checkpoints. Below about 4,000 the first checkpoint can be due while the sink is still connecting; Flink skips it | `5000` |
 
 For example, submit a stateful run:
 
@@ -159,10 +150,10 @@ Verify every run with [verify.sql](verify.sql) and its run ID. What to expect:
 | Stateful, `at-least-once` | Snowflake committing the channel's latest offset token | Checkpoints take as long as Snowflake's commit, often several seconds |
 | `exactly-once` | The same commit, for each source partition's channel | `DUPLICATE_EXPECTED_ROWS` stays 0 even after replay |
 
-**Named channels trade throughput for an offset token.** Each stateful or exactly-once checkpoint
-blocks the job until Snowflake reports the channel's token committed, and the source pauses while it
-waits. At high rates or short intervals the job falls behind its requested rate; a longer
-`--checkpoint-interval-ms` spends less time waiting. Elastic channels avoid this wait.
+**Named-channel checkpoints last as long as Snowflake's commit.** Each stateful or exactly-once
+checkpoint waits until Snowflake reports the channel's offset token committed, often several seconds.
+The source holds events while it waits and sends them when the checkpoint ends, so the run keeps its
+requested average rate, in bursts. A longer `--checkpoint-interval-ms` spends less time waiting.
 
 A stateful run writes through a channel named `<run ID>_0`, whose offset token is the last committed
 sequence number. List the pipe's channels, quoting the default pipe's name:
@@ -228,7 +219,7 @@ rm -r ~/flink-quickstart-key quickstart.env
 | Memory-throttling error | Check Docker VM memory as well as the TaskManager. Free unrelated load or increase Docker's available memory; this quickstart does not disable SDK guards. |
 | `FINISHED`, but fewer rows visible | Rerun verification for the same run ID after table processing catches up. Check rejection evidence if it persists; do not count missing rows as success. |
 | Settings in `quickstart.env` seem ignored | Compose reads it only when it creates the containers. Run `docker compose --env-file quickstart.env up -d` again after editing it. |
-| A stateful run is slower than requested | Expected: each checkpoint waits for Snowflake to commit. Use a longer `--checkpoint-interval-ms` or elastic channels. |
+| `JAR file does not exist` after rebuilding | `clean` replaced `target/` under the running containers. Run `docker compose --env-file quickstart.env up -d --force-recreate`, then submit again. |
 | `ERROR_ROWS` is above 0 | Snowflake rejected those rows. Inspect them with `SELECT * FROM ERROR_TABLE(FLINK_QUICKSTART_DB.PUBLIC.FLINK_QUICKSTART_EVENTS)`. |
 | Port 8081 already used | Stop the conflicting local service or change only the host port in `compose.yaml`; keep the binding on `127.0.0.1`. |
 
