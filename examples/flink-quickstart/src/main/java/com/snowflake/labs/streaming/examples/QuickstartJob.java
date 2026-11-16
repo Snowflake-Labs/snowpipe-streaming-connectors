@@ -3,6 +3,7 @@ package com.snowflake.labs.streaming.examples;
 import com.snowflake.labs.streaming.core.ClientBuilderCustomizer;
 import com.snowflake.labs.streaming.flink.SnowflakeSink;
 import com.snowflake.labs.streaming.flink.SnowflakeSinkBuilder;
+import com.snowflake.labs.streaming.flink.SourcePosition;
 import java.io.Serializable;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -10,6 +11,7 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -17,61 +19,72 @@ import org.apache.flink.api.common.RuntimeExecutionMode;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.api.connector.source.util.ratelimit.RateLimiterStrategy;
+import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.datagen.source.DataGeneratorSource;
+import org.apache.flink.core.execution.JobClient;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.util.ParameterTool;
 
-/** A finite, real-connector example, not a throughput or recovery benchmark. */
+/** A real-connector example with settings to experiment with, not a throughput or recovery benchmark. */
 public final class QuickstartJob {
-  static final long EVENT_COUNT = 10_000;
-  // Paced so that several periodic checkpoints flush data before the input ends.
-  static final double EVENTS_PER_SECOND = 1_000;
-  static final long CHECKPOINT_INTERVAL_MS = 2_000;
   static final String KEY_FILE = "/run/secrets/snowflake_key";
 
   private QuickstartJob() {}
 
   public static void main(String[] args) throws Exception {
-    if (args.length == 1 && "--help".equals(args[0])) {
-      System.out.println("Submit with: flink run /opt/quickstart/flink-quickstart.jar");
-      System.out.println("Configure SNOWFLAKE_URL, SNOWFLAKE_USER, SNOWFLAKE_ROLE, "
-          + "SNOWFLAKE_DATABASE, SNOWFLAKE_SCHEMA and SNOWFLAKE_TABLE on the submission process.");
-      System.out.println("Optionally set QUICKSTART_STATEFUL_CHANNELS=true for named channels.");
-      System.out.println("The TaskManager reads its existing PKCS#8 key from " + KEY_FILE + ".");
+    ParameterTool parameters = ParameterTool.fromArgs(args);
+    if (parameters.has("help")) {
+      System.out.println(Options.HELP);
       return;
     }
-    if (args.length != 0) {
-      throw new IllegalArgumentException("No job arguments are required; see --help.");
-    }
+    Options options = Options.from(parameters);
     Settings settings = Settings.from(System.getenv());
     String runId = "quickstart-" + UUID.randomUUID();
-    SnowflakeSinkBuilder<Long> builder = SnowflakeSink.<Long>builder()
-        .url(settings.url()).user(settings.user()).role(settings.role())
-        .database(settings.database()).schema(settings.schema()).table(settings.table())
-        .customizeClient(credentials(settings))
-        .serializationSchema((id, context) -> row(id, runId));
-    if (settings.statefulChannels()) {
-      builder.statefulChannels();
-    }
-    SnowflakeSink<Long> sink = builder.build(runId);
+    SnowflakeSink<Long> sink = sink(settings, options, runId);
 
     StreamExecutionEnvironment environment = StreamExecutionEnvironment.getExecutionEnvironment();
     environment.setRuntimeMode(RuntimeExecutionMode.STREAMING);
     environment.setParallelism(1);
-    environment.enableCheckpointing(CHECKPOINT_INTERVAL_MS);
+    environment.enableCheckpointing(options.checkpointIntervalMs());
+    // Named-channel checkpoints wait for Snowflake to commit. The pause guarantees the source runs
+    // between checkpoints instead of spending the whole job blocked in back-to-back commit waits.
+    environment.getCheckpointConfig().setMinPauseBetweenCheckpoints(options.checkpointIntervalMs());
     environment.getCheckpointConfig().setCheckpointTimeout(900_000);
-    environment.fromSource(source(), WatermarkStrategy.noWatermarks(), "synthetic-events")
+    environment.fromSource(source(options), WatermarkStrategy.noWatermarks(), "synthetic-events")
         .sinkTo(sink).name("snowflake");
 
-    System.out.println("RUN_ID=" + runId + " EXPECTED_EVENTS=" + EVENT_COUNT
-        + " CHANNELS=" + (settings.statefulChannels() ? "stateful" : "elastic"));
+    System.out.println("RUN_ID=" + runId + " " + options.describe());
+    if (options.unbounded()) {
+      JobClient job = environment.executeAsync("Snowflake quickstart " + runId);
+      System.out.println("JOB_RUNNING RUN_ID=" + runId + " JOB_ID=" + job.getJobID());
+      System.out.println("Stop it with: ./bin/flink stop --drain " + job.getJobID());
+      return;
+    }
     environment.execute("Snowflake quickstart " + runId);
-    System.out.println("JOB_FINISHED RUN_ID=" + runId + " EXPECTED_EVENTS=" + EVENT_COUNT);
+    System.out.println("JOB_FINISHED RUN_ID=" + runId + " EVENTS=" + options.events());
     System.out.println("Durable drain completed. Check table visibility separately with verify.sql.");
   }
 
-  static DataGeneratorSource<Long> source() {
-    return new DataGeneratorSource<>(index -> index + 1, EVENT_COUNT,
-        RateLimiterStrategy.perSecond(EVENTS_PER_SECOND), Types.LONG);
+  static SnowflakeSink<Long> sink(Settings settings, Options options, String runId) {
+    SnowflakeSinkBuilder<Long> builder = SnowflakeSink.<Long>builder()
+        .url(settings.url()).user(settings.user()).role(settings.role())
+        .database(settings.database()).schema(settings.schema()).table(settings.table())
+        .customizeClient(credentials(settings))
+        .serializationSchema((id, context) -> row(id, runId))
+        .deliveryGuarantee(options.delivery());
+    if (options.delivery() == DeliveryGuarantee.EXACTLY_ONCE) {
+      // One generated sequence, so the event ID is the source position in a single partition.
+      builder.exactlyOnce(id -> SourcePosition.of("events", id));
+    } else if (options.statefulChannels()) {
+      builder.statefulChannels();
+    }
+    return builder.build(runId);
+  }
+
+  static DataGeneratorSource<Long> source(Options options) {
+    long count = options.unbounded() ? Long.MAX_VALUE : options.events();
+    return new DataGeneratorSource<>(index -> index + 1, count,
+        RateLimiterStrategy.perSecond(options.eventsPerSecond()), Types.LONG);
   }
 
   static ClientBuilderCustomizer credentials(Settings settings) {
@@ -86,8 +99,8 @@ public final class QuickstartJob {
   }
 
   static Map<String, Object> row(long id, String runId) {
-    if (id < 1 || id > EVENT_COUNT) {
-      throw new IllegalArgumentException("Event ID is outside the example range.");
+    if (id < 1) {
+      throw new IllegalArgumentException("Event IDs start at 1.");
     }
     Map<String, Object> row = new HashMap<>();
     row.put("RUN_ID", runId);
@@ -97,8 +110,87 @@ public final class QuickstartJob {
     return row;
   }
 
-  record Settings(String url, String user, String role, String database, String schema, String table,
-      boolean statefulChannels) implements Serializable {
+  /** Experiment settings, passed as job arguments so each submission can change them. */
+  record Options(String channels, DeliveryGuarantee delivery, long events, double eventsPerSecond,
+      long checkpointIntervalMs) implements Serializable {
+    static final String HELP = String.join("\n",
+        "Submit with: flink run /opt/quickstart/flink-quickstart.jar [options]",
+        "  --channels elastic|stateful        default elastic",
+        "  --delivery at-least-once|none|exactly-once   default at-least-once;"
+            + " exactly-once uses stateful channels",
+        "  --events N                         default 10000; 0 runs until stopped",
+        "  --events-per-second N              default 1000",
+        "  --checkpoint-interval-ms N         default 2000; also the minimum pause between checkpoints",
+        "Connection settings come from quickstart.env on the submission process.",
+        "The TaskManager reads its existing PKCS#8 key from " + KEY_FILE + ".");
+    private static final Set<String> NAMES = Set.of(
+        "channels", "delivery", "events", "events-per-second", "checkpoint-interval-ms");
+
+    static Options from(ParameterTool parameters) {
+      for (String name : parameters.toMap().keySet()) {
+        if (!NAMES.contains(name)) {
+          throw new IllegalArgumentException("Unknown option --" + name + "; see --help.");
+        }
+      }
+      DeliveryGuarantee delivery = switch (choice(parameters, "delivery", "at-least-once",
+          "at-least-once", "none", "exactly-once")) {
+        case "none" -> DeliveryGuarantee.NONE;
+        case "exactly-once" -> DeliveryGuarantee.EXACTLY_ONCE;
+        default -> DeliveryGuarantee.AT_LEAST_ONCE;
+      };
+      String channels = choice(parameters, "channels",
+          delivery == DeliveryGuarantee.EXACTLY_ONCE ? "stateful" : "elastic", "elastic", "stateful");
+      if (delivery == DeliveryGuarantee.EXACTLY_ONCE && channels.equals("elastic")) {
+        throw new IllegalArgumentException("--delivery exactly-once requires stateful channels.");
+      }
+      return new Options(channels, delivery,
+          number(parameters, "events", 10_000, 0),
+          number(parameters, "events-per-second", 1_000, 1),
+          number(parameters, "checkpoint-interval-ms", 2_000, 100));
+    }
+
+    boolean statefulChannels() {
+      return channels.equals("stateful");
+    }
+
+    boolean unbounded() {
+      return events == 0;
+    }
+
+    String describe() {
+      return "EVENTS=" + (unbounded() ? "unbounded" : Long.toString(events))
+          + " CHANNELS=" + channels + " DELIVERY=" + delivery
+          + " EVENTS_PER_SECOND=" + (long) eventsPerSecond
+          + " CHECKPOINT_INTERVAL_MS=" + checkpointIntervalMs;
+    }
+
+    private static String choice(ParameterTool parameters, String name, String fallback,
+        String... allowed) {
+      String value = parameters.get(name, fallback).trim().toLowerCase(Locale.ROOT);
+      for (String option : allowed) {
+        if (option.equals(value)) {
+          return value;
+        }
+      }
+      throw new IllegalArgumentException("--" + name + " must be one of " + String.join(", ", allowed) + ".");
+    }
+
+    private static long number(ParameterTool parameters, String name, long fallback, long minimum) {
+      long value;
+      try {
+        value = Long.parseLong(parameters.get(name, Long.toString(fallback)).trim());
+      } catch (NumberFormatException e) {
+        throw new IllegalArgumentException("--" + name + " must be a whole number.");
+      }
+      if (value < minimum) {
+        throw new IllegalArgumentException("--" + name + " must be at least " + minimum + ".");
+      }
+      return value;
+    }
+  }
+
+  record Settings(String url, String user, String role, String database, String schema, String table)
+      implements Serializable {
     private static final Pattern ACCOUNT_URL = Pattern.compile(
         "(?i)https://([a-z0-9][a-z0-9_-]*(?:\\.[a-z0-9][a-z0-9_-]*)+)(?::443)?/?");
 
@@ -113,8 +205,7 @@ public final class QuickstartJob {
       return new Settings("https://" + endpoint.group(1).toLowerCase(Locale.ROOT),
           required(values, "SNOWFLAKE_USER"),
           required(values, "SNOWFLAKE_ROLE"), identifier(values, "SNOWFLAKE_DATABASE"),
-          identifier(values, "SNOWFLAKE_SCHEMA"), identifier(values, "SNOWFLAKE_TABLE"),
-          flag(values, "QUICKSTART_STATEFUL_CHANNELS"));
+          identifier(values, "SNOWFLAKE_SCHEMA"), identifier(values, "SNOWFLAKE_TABLE"));
     }
 
     Properties clientProperties() {
@@ -135,14 +226,6 @@ public final class QuickstartJob {
         throw new IllegalArgumentException("Set " + key + " in quickstart.env.");
       }
       return value.trim();
-    }
-
-    private static boolean flag(Map<String, String> values, String key) {
-      String value = values.getOrDefault(key, "false").trim();
-      if (!value.equals("true") && !value.equals("false")) {
-        throw new IllegalArgumentException(key + " must be true or false.");
-      }
-      return Boolean.parseBoolean(value);
     }
 
     private static String identifier(Map<String, String> values, String key) {

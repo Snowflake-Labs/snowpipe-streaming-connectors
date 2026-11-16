@@ -6,7 +6,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.ObjectOutputStream;
 import java.util.HashMap;
 import java.util.Map;
-import org.apache.flink.api.connector.source.Boundedness;
+import org.apache.flink.connector.base.DeliveryGuarantee;
+import org.apache.flink.util.ParameterTool;
 import org.junit.jupiter.api.Test;
 
 class QuickstartJobTest {
@@ -31,7 +32,60 @@ class QuickstartJobTest {
     first.put("EVENT_TYPE", "changed");
     assertEquals("view", QuickstartJob.row(1, "run-test").get("EVENT_TYPE"));
     assertThrows(IllegalArgumentException.class, () -> QuickstartJob.row(0, "run-test"));
-    assertThrows(IllegalArgumentException.class, () -> QuickstartJob.row(10_001, "run-test"));
+    assertEquals(20_000L, QuickstartJob.row(20_000, "run-test").get("EVENT_ID"));
+  }
+
+  private static QuickstartJob.Options options(String... args) {
+    return QuickstartJob.Options.from(ParameterTool.fromArgs(args));
+  }
+
+  @Test
+  void defaultsAreTheBoundedElasticAtLeastOnceRun() {
+    var defaults = options();
+    assertEquals("elastic", defaults.channels());
+    assertEquals(DeliveryGuarantee.AT_LEAST_ONCE, defaults.delivery());
+    assertEquals(10_000, defaults.events());
+    assertFalse(defaults.unbounded());
+    assertEquals(1_000, defaults.eventsPerSecond());
+    assertEquals(2_000, defaults.checkpointIntervalMs());
+    assertTrue(defaults.events() / defaults.eventsPerSecond() * 1_000 >= 4 * defaults.checkpointIntervalMs(),
+        "The default run should span several checkpoints");
+  }
+
+  @Test
+  void parsesEveryExperimentSetting() {
+    var stateful = options("--channels", "stateful", "--delivery", "none", "--events", "0",
+        "--events-per-second", "250", "--checkpoint-interval-ms", "5000");
+    assertTrue(stateful.statefulChannels());
+    assertEquals(DeliveryGuarantee.NONE, stateful.delivery());
+    assertTrue(stateful.unbounded());
+    assertEquals(250, stateful.eventsPerSecond());
+    assertEquals(5_000, stateful.checkpointIntervalMs());
+    assertTrue(stateful.describe().contains("EVENTS=unbounded"));
+
+    var exactlyOnce = options("--delivery", "exactly-once");
+    assertEquals(DeliveryGuarantee.EXACTLY_ONCE, exactlyOnce.delivery());
+    assertTrue(exactlyOnce.statefulChannels());
+  }
+
+  @Test
+  void rejectsInvalidOrContradictorySettings() {
+    String[][] invalid = {
+        {"--channels", "named"}, {"--delivery", "twice"}, {"--events", "-1"}, {"--events", "ten"},
+        {"--events-per-second", "0"}, {"--checkpoint-interval-ms", "50"},
+        {"--delivery", "exactly-once", "--channels", "elastic"}, {"--stateful", "true"}};
+    for (String[] args : invalid) {
+      assertThrows(IllegalArgumentException.class, () -> options(args), String.join(" ", args));
+    }
+  }
+
+  @Test
+  void eachModeBuildsASinkWithoutContactingSnowflake() {
+    var settings = QuickstartJob.Settings.from(configuration());
+    for (String[] args : new String[][] {{}, {"--delivery", "none"}, {"--channels", "stateful"},
+        {"--channels", "stateful", "--delivery", "none"}, {"--delivery", "exactly-once"}}) {
+      assertNotNull(QuickstartJob.sink(settings, options(args), "quickstart-test"), String.join(" ", args));
+    }
   }
 
   @Test
@@ -42,24 +96,6 @@ class QuickstartJobTest {
       var error = assertThrows(IllegalArgumentException.class, () -> QuickstartJob.Settings.from(values));
       assertTrue(error.getMessage().contains(key));
     }
-  }
-
-  @Test
-  void statefulChannelsAreOptInAndStrictlyParsed() {
-    assertFalse(QuickstartJob.Settings.from(configuration()).statefulChannels());
-    var values = configuration();
-    values.put("QUICKSTART_STATEFUL_CHANNELS", "true");
-    assertTrue(QuickstartJob.Settings.from(values).statefulChannels());
-    values.put("QUICKSTART_STATEFUL_CHANNELS", "yes");
-    var error = assertThrows(IllegalArgumentException.class, () -> QuickstartJob.Settings.from(values));
-    assertTrue(error.getMessage().contains("QUICKSTART_STATEFUL_CHANNELS"));
-  }
-
-  @Test
-  void pacedInputSpansSeveralCheckpoints() {
-    double inputMillis = QuickstartJob.EVENT_COUNT / QuickstartJob.EVENTS_PER_SECOND * 1_000;
-    assertTrue(inputMillis >= 4 * QuickstartJob.CHECKPOINT_INTERVAL_MS);
-    assertEquals(Boundedness.BOUNDED, QuickstartJob.source().getBoundedness());
   }
 
   @Test

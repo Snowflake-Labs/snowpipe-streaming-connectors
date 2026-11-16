@@ -11,9 +11,15 @@ notes are on [GitHub Releases](https://github.com/Snowflake-Labs/snowflake-strea
 - A [runnable Flink quickstart](examples/flink-quickstart/README.md) sends 10,000 synthetic events
   through the source-built connector on local Docker Flink. A single Maven reactor command builds
   the connector and example together, inheriting repository versions without release downloads. Its SQL
-  creates a dedicated database, extra-small warehouse, role and key-pair service user, verifies every
-  expected row and removes those objects afterwards. The paced source spans several checkpoints, and
-  `QUICKSTART_STATEFUL_CHANNELS=true` writes through a named channel whose offset token can be inspected.
+  creates a dedicated database, error-logging table, extra-small warehouse, role and key-pair service
+  user, verifies every expected row and an empty error table, and removes those objects afterwards.
+  Job arguments select elastic or stateful channels, at-least-once, none or exactly-once delivery, the
+  event count (or a continuous run stopped with `flink stop --drain`), rate and checkpoint interval.
+
+### Documentation
+
+- The Flink reference explains that named-channel checkpoints last as long as Snowflake's commit and
+  recommends a minimum pause between checkpoints.
 
 ### Development
 

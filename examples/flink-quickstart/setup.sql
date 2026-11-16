@@ -4,12 +4,14 @@
 -- Plain CREATE statements fail if a name is taken; they never replace an existing object.
 
 CREATE DATABASE FLINK_QUICKSTART_DB;
+-- Error logging routes rows that Snowflake rejects while processing them to the table's error
+-- table, read with ERROR_TABLE(...) in verify.sql.
 CREATE TABLE FLINK_QUICKSTART_DB.PUBLIC.FLINK_QUICKSTART_EVENTS (
     RUN_ID VARCHAR,
     EVENT_ID NUMBER(38, 0),
     EVENT_TYPE VARCHAR,
     PAYLOAD VARIANT
-);
+) ERROR_LOGGING = TRUE;
 
 CREATE ROLE FLINK_QUICKSTART_INGEST;
 GRANT USAGE ON DATABASE FLINK_QUICKSTART_DB TO ROLE FLINK_QUICKSTART_INGEST;

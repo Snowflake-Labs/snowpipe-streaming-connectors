@@ -16,6 +16,8 @@ services:
         jobmanager.memory.process.size: 1280m
         parallelism.default: 1
         restart-strategy.type: none
+        # Lets `flink stop --drain` end an unbounded run; the savepoint is not used to restore.
+        execution.checkpointing.savepoint-dir: file:///tmp/flink-savepoints
     volumes:
       - type: bind
         source: ./target

@@ -2,6 +2,8 @@
 
 Run a complete Flink job that sends 10,000 synthetic events to Snowflake, then verify them in
 Snowsight. Build from the latest `main` source and use Docker Compose to start a local Flink cluster.
+After the first run, [experiment](#6-experiment-with-delivery-modes-and-continuous-runs) with channel
+and delivery modes, rates and continuous runs.
 
 ## Before you start
 
@@ -47,8 +49,8 @@ in your own job instead.
 
 In Snowsight, open a SQL worksheet as an administrator. Paste [setup.sql](setup.sql), replace
 `<public key>` with the printed line, and run all statements. It creates database
-`FLINK_QUICKSTART_DB`, table `PUBLIC.FLINK_QUICKSTART_EVENTS`, role `FLINK_QUICKSTART_INGEST` with
-INSERT on that table only, service user `FLINK_QUICKSTART_USER` with the key, and warehouse
+`FLINK_QUICKSTART_DB`, table `PUBLIC.FLINK_QUICKSTART_EVENTS` with error logging turned on, role
+`FLINK_QUICKSTART_INGEST` with INSERT on that table only, service user `FLINK_QUICKSTART_USER` with the key, and warehouse
 `FLINK_QUICKSTART_WH` for the verification queries. The warehouse is extra-small and suspends after
 60 seconds idle; ingestion does not use it. If a statement
 fails because a name already exists, stop and see [Troubleshooting](#troubleshooting).
@@ -65,10 +67,12 @@ Edit `quickstart.env`:
 - Set `SNOWFLAKE_URL` to the `SNOWFLAKE_URL` value that `setup.sql` printed last.
 - Set `SNOWFLAKE_KEY_FILE` to the absolute path of `rsa_key.p8`, for example
   `/Users/<you>/flink-quickstart-key/rsa_key.p8`. Docker does not expand `~` here.
-- Leave the other values unless you changed names in `setup.sql`. `QUICKSTART_STATEFUL_CHANNELS`
-  is optional; see [step 6](#6-optional-inspect-channels-and-ingestion-history).
+- Leave the other values unless you changed names in `setup.sql`.
 
-The file holds only non-secret settings. Never put key contents, passwords or tokens in it.
+The file holds only non-secret connection settings. Never put key contents, passwords or tokens in it.
+Compose reads it when it creates the containers: after editing it, run `docker compose --env-file
+quickstart.env up -d` again to recreate them. Experiment settings are job arguments instead, so they
+take effect on each submission.
 
 ## 4. Start Flink and submit
 
@@ -84,11 +88,12 @@ docker compose --env-file quickstart.env exec jobmanager \
   ./bin/flink run /opt/quickstart/flink-quickstart.jar
 ```
 
-The command waits for completion and prints a unique `RUN_ID=quickstart-...`. Save it. A successful
-run prints `JOB_FINISHED` and the Flink UI shows `FINISHED`. The source is paced at 1,000 events per
-second, so the job runs for about ten seconds and completes several checkpoints every two seconds.
-Each checkpoint waits until Snowflake durably acknowledges the rows sent before it. If submission fails, inspect the logs
-before submitting again. Each new submission gets a new run ID, so separate attempts do not mix.
+The command waits for completion and prints a unique `RUN_ID=quickstart-...` with the settings it
+used. Save the run ID. A successful run prints `JOB_FINISHED` and the Flink UI shows `FINISHED`. The
+source is paced at 1,000 events per second, so the job runs for about ten seconds and completes a
+checkpoint about every two seconds. Each checkpoint waits until Snowflake durably acknowledges the
+rows sent before it. If submission fails, inspect the logs before submitting again. Each new
+submission gets a new run ID, so separate attempts do not mix.
 
 Only the TaskManager mounts the key, at `/run/secrets/snowflake_key`; key contents are not sent in
 the job graph. The TaskManager has a 2 GiB memory limit and a 1 GiB JVM heap. Automatic job restarts
@@ -104,58 +109,96 @@ Two things in the Flink UI and logs are expected:
 
 ## 5. Verify the rows
 
-In Snowsight, open a new worksheet as the same administrator. Paste [verify.sql](verify.sql), replace `PASTE_RUN_ID_FROM_JOB_OUTPUT` with the printed run ID, and run all
-statements. The result is the last statement's single row.
-
-Expected result for a fresh run:
+In Snowsight, open a new worksheet as the same administrator. Paste [verify.sql](verify.sql),
+replace `PASTE_RUN_ID_FROM_JOB_OUTPUT` with the printed run ID, and run all statements. The result is
+the last statement's single row. The headline is **10,000 rows in the table and 0 in its error table**:
 
 | Column | Expected |
 |---|---:|
 | `EXPECTED_EVENTS`, `VISIBLE_ROWS`, `DISTINCT_EXPECTED_IDS` | 10,000 each |
+| `ERROR_ROWS` | 0 |
 | `MISSING_IDS`, `DUPLICATE_EXPECTED_ROWS`, `UNEXPECTED_ROWS`, `PAYLOAD_MISMATCHES` | 0 each |
 
-The query checks IDs 1 through 10,000, alternating `view`/`purchase` event types, and the expected
-payload message and sequence for your run. The connector uses at-least-once delivery, so duplicates
-are counted separately.
+`ERROR_ROWS` counts this run's rows in the table's error table, which keeps every row Snowflake
+rejects while processing it, with the original row and the error. The other columns check IDs 1
+through 10,000, alternating `view`/`purchase` event types, and the expected payload for your run.
+At-least-once delivery can replay rows after a failure, so duplicates are counted separately.
 
 **A finished job means its durable drain completed, not that the rows are already query-visible.**
 If rows are still missing, wait and rerun the query for the same run ID; do not immediately resubmit
 the job. If the count remains incomplete, inspect Flink logs and Snowflake rejection/error evidence.
-Expected IDs and payloads must match before proceeding. This short example demonstrates ingestion
-and verification, not checkpoint recovery or exactly-once delivery.
+Expected IDs and payloads must match before proceeding. The default run demonstrates ingestion and
+verification, not checkpoint recovery.
 
-## 6. Optional: inspect channels and ingestion history
+## 6. Experiment with delivery modes and continuous runs
 
-By default the connector writes through the pipe's implicit elastic channel, which has no durable
-offset tokens to inspect. To see the connector's
-recovery position, set `QUICKSTART_STATEFUL_CHANNELS=true` in `quickstart.env` and submit the job
-again; it prints `CHANNELS=stateful` and gets a new run ID. The sink then uses a
-[stateful named channel](../../snowflake-streaming-flink/docs/reference.md#channels) called
-`<run ID>_0`, and its offset token records the last committed position. Verify that run as in step 5,
-then list its channel:
+Pass settings as job arguments; each submission prints the settings it used. Run
+`./bin/flink run /opt/quickstart/flink-quickstart.jar --help` for the list.
+
+| Argument | Values | Default |
+|---|---|---|
+| `--channels` | `elastic` (shared channel) or `stateful` (one named channel per subtask) | `elastic` |
+| `--delivery` | `at-least-once`, `none` or `exactly-once` (uses stateful channels) | `at-least-once` |
+| `--events` | Number of events; `0` runs until you stop it | `10000` |
+| `--events-per-second` | Source rate | `1000` |
+| `--checkpoint-interval-ms` | Checkpoint interval, also the minimum pause between checkpoints | `2000` |
+
+For example, submit a stateful run:
+
+```bash
+docker compose --env-file quickstart.env exec jobmanager \
+  ./bin/flink run /opt/quickstart/flink-quickstart.jar --channels stateful
+```
+
+Verify every run with [verify.sql](verify.sql) and its run ID. What to expect:
+
+| Mode | Checkpoints wait for | What you see |
+|---|---|---|
+| Elastic, `at-least-once` | Durable acknowledgement of each row | Short checkpoints; the shared channel has no offset token |
+| Elastic or stateful, `none` | Nothing; end of input still drains | Checkpoints do not wait for Snowflake; rows buffered at a failure can be lost |
+| Stateful, `at-least-once` | Snowflake committing the channel's latest offset token | Checkpoints take as long as Snowflake's commit, often several seconds |
+| `exactly-once` | The same commit, for each source partition's channel | `DUPLICATE_EXPECTED_ROWS` stays 0 even after replay |
+
+**Named channels trade throughput for an offset token.** Each stateful or exactly-once checkpoint
+blocks the job until Snowflake reports the channel's token committed, and the source pauses while it
+waits. At high rates or short intervals the job falls behind its requested rate; a longer
+`--checkpoint-interval-ms` spends less time waiting. Elastic channels avoid this wait.
+
+A stateful run writes through a channel named `<run ID>_0`, whose offset token is the last committed
+sequence number. List the pipe's channels, quoting the default pipe's name:
 
 ```sql
 SHOW CHANNELS IN PIPE FLINK_QUICKSTART_DB.PUBLIC."FLINK_QUICKSTART_EVENTS-STREAMING";
 ```
 
-The table's default pipe is named `<table>-STREAMING`, so it must be quoted.
+The shared elastic channel appears as `ELASTIC`, with no offset token.
 
-For per-channel rows inserted, rejected rows, last error and processing latency, query the
-[SNOWPIPE_STREAMING_CHANNEL_HISTORY](https://docs.snowflake.com/en/sql-reference/account-usage/snowpipe_streaming_channel_history)
-view. It needs access to the shared `SNOWFLAKE` database, for example as `ACCOUNTADMIN`:
+### Continuous runs
 
-```sql
-USE WAREHOUSE FLINK_QUICKSTART_WH;
-SELECT created_on, channel_name, rows_inserted, row_error_count, last_error_message,
-       snowflake_processing_latency_ms
-FROM SNOWFLAKE.ACCOUNT_USAGE.SNOWPIPE_STREAMING_CHANNEL_HISTORY
-WHERE table_database_name = 'FLINK_QUICKSTART_DB'
-  AND table_name = 'FLINK_QUICKSTART_EVENTS'
-ORDER BY created_on DESC;
+Submit with `--events 0` to generate events until you stop the job. The submit command returns
+immediately and prints `JOB_RUNNING` with the job ID and the command to stop it:
+
+```bash
+docker compose --env-file quickstart.env exec jobmanager \
+  ./bin/flink run /opt/quickstart/flink-quickstart.jar --events 0
 ```
 
-Account Usage views are not real-time; new activity can take hours to appear. If you want this
-history, query it before cleanup removes the quickstart warehouse, or use another warehouse later.
+Watch the job in the Flink UI and the rows arriving in Snowflake:
+
+```sql
+SELECT COUNT(*), MAX(event_id) FROM FLINK_QUICKSTART_DB.PUBLIC.FLINK_QUICKSTART_EVENTS
+WHERE run_id = '<run ID>';
+```
+
+Stop it with the printed command, which drains the sink before the job finishes:
+
+```bash
+docker compose --env-file quickstart.env exec jobmanager ./bin/flink stop --drain <job ID>
+```
+
+Then run `verify.sql` with `quickstart_events` set to `0`: it expects every ID from 1 to the highest
+delivered ID. Cancelling the job instead of stopping it skips the drain, so verification can report
+missing rows.
 
 ## 7. Clean up
 
@@ -184,6 +227,9 @@ rm -r ~/flink-quickstart-key quickstart.env
 | Native library or class-loading error | Use the supplied Compose configuration and `target/flink-quickstart.jar`, not `original-flink-quickstart.jar`. Do not minimize or strip the SDK's native resources. |
 | Memory-throttling error | Check Docker VM memory as well as the TaskManager. Free unrelated load or increase Docker's available memory; this quickstart does not disable SDK guards. |
 | `FINISHED`, but fewer rows visible | Rerun verification for the same run ID after table processing catches up. Check rejection evidence if it persists; do not count missing rows as success. |
+| Settings in `quickstart.env` seem ignored | Compose reads it only when it creates the containers. Run `docker compose --env-file quickstart.env up -d` again after editing it. |
+| A stateful run is slower than requested | Expected: each checkpoint waits for Snowflake to commit. Use a longer `--checkpoint-interval-ms` or elastic channels. |
+| `ERROR_ROWS` is above 0 | Snowflake rejected those rows. Inspect them with `SELECT * FROM ERROR_TABLE(FLINK_QUICKSTART_DB.PUBLIC.FLINK_QUICKSTART_EVENTS)`. |
 | Port 8081 already used | Stop the conflicting local service or change only the host port in `compose.yaml`; keep the binding on `127.0.0.1`. |
 
 For a failed job, collect relevant JobManager and TaskManager logs before `down`:
