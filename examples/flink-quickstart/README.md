@@ -158,7 +158,10 @@ requested average rate, in bursts. A longer `--checkpoint-interval-ms` spends le
 To see more checkpoints in a short run, pass `--checkpoint-interval-ms 10000`.
 
 A stateful run writes through a channel named `<run ID>_0`, whose offset token is the last committed
-sequence number. List the pipe's channels, quoting the default pipe's name:
+sequence number. An exactly-once run writes through `<run ID>_events`, named after its source
+partition, and its token is the last committed source position in fixed width, such as
+`0000000000000100000:00000` for event 100,000. List the pipe's channels, quoting the default pipe's
+name:
 
 ```sql
 SHOW CHANNELS IN PIPE FLINK_QUICKSTART_DB.PUBLIC."FLINK_QUICKSTART_EVENTS-STREAMING";
