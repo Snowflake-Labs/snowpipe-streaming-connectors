@@ -93,6 +93,12 @@ Choose the guarantee first:
 | `statefulChannels().deliveryGuarantee(NONE)` | No recovery guarantee | Named per subtask | Nothing |
 | `exactlyOnce(extractor)` | Exactly-once within the scope below | Named per source partition | Last appended token committed on every open channel |
 
+Every guarantee in this table requires Flink checkpointing. A checkpoint records source positions
+only after the sink's wait completes, and recovery restarts from the last completed checkpoint.
+Without checkpointing, a restarted job resumes wherever its source is configured to, so rows can be
+lost or duplicated in any mode, and named channels check for rejected rows only at end of input. A
+bounded job that finishes still delivers every row, because end of input waits in every mode.
+
 `DeliveryGuarantee` is `org.apache.flink.connector.base.DeliveryGuarantee`. Calling
 `deliveryGuarantee(EXACTLY_ONCE)` without `exactlyOnce(extractor)` fails at build time, as does
 combining `exactlyOnce` with `NONE`, in either call order.
@@ -126,6 +132,10 @@ Rows buffered when a failure occurs can be lost. End of input still waits for ac
 commits in every mode.
 
 ### Source-aligned exactly-once
+
+Exactly-once is currently source-aligned: it deduplicates replay using source positions stored in
+each channel's offset token, and keeps no Flink state. Additional exactly-once methods, such as
+holding uncommitted rows in Flink state, are planned.
 
 Supply a serializable `SourcePositionExtractor<T>` that returns a stable source partition and
 position for each output row:
@@ -164,14 +174,20 @@ an unsupported shuffle safe.
 
 ### Checkpoints and backpressure
 
-Enable checkpoints with a replayable source for recovery. Consider unaligned checkpoints when
-backpressure delays barriers, and give checkpoint completion more time than the sink's waits:
+Enable checkpoints with a replayable source for recovery. A 60-second interval with a 5-second
+minimum pause suits most jobs. Consider unaligned checkpoints when backpressure delays barriers, and
+give checkpoint completion more time than the sink's waits:
 
 ```java
-env.enableCheckpointing(10_000);
+env.enableCheckpointing(60_000);
+env.getCheckpointConfig().setMinPauseBetweenCheckpoints(5_000);
 env.getCheckpointConfig().enableUnalignedCheckpoints();
 env.getCheckpointConfig().setCheckpointTimeout(15 * 60 * 1000L);
 ```
+
+The same settings in Flink configuration are `execution.checkpointing.interval: 60s`,
+`execution.checkpointing.min-pause: 5s`, `execution.checkpointing.unaligned.enabled: true` and
+`execution.checkpointing.timeout: 15min`.
 
 Unaligned checkpoints do not bypass the sink's acknowledgement or commit wait. Flink's checkpoint
 timeout bounds the whole checkpoint across operators; the sink settings bound only Snowflake work.
@@ -184,6 +200,16 @@ Named-channel waits use `snowflakeCommitTimeout`: the SDK receives that deadline
 five more seconds for an SDK future that never completes. Source-aligned channels are waited on
 sequentially, so allow for the sum of their waits, not just one channel's timeout. Size task-manager
 memory for both JVM heap and SDK native buffers; the in-flight row-count bound is not a byte limit.
+
+**Named-channel checkpoints last as long as Snowflake's commit.** With `statefulChannels()` or
+`exactlyOnce`, each checkpoint blocks the writer, and any operator chained to it, until Snowflake
+reports the channel's token committed. Commit time depends on the target table, from a few seconds
+to tens of seconds. A source that keeps its backlog, such as Kafka, catches up after each checkpoint,
+so the wait costs latency and the task's share of time for writing, not records. Rows become visible
+as Snowflake commits them, not at checkpoints, so the interval mainly sets how much is replayed after
+a failure. Keep the interval well above the observed checkpoint duration, and keep the minimum pause:
+without it, checkpoints longer than the interval run back to back and leave the task almost no time
+to write. Elastic checkpoints wait only for durable acknowledgements, usually well under a second.
 
 ## Channels
 
@@ -368,6 +394,8 @@ and restrict access to the Flink cluster. Pool diagnostics omit credential and t
 
 - DataStream API only. There's no Table API or SQL connector yet.
 - Exactly-once is limited to the source-aligned, record-at-a-time pipelines described above.
+  Exactly-once through Flink state is planned.
+- Delivery guarantees require Flink checkpointing.
 - Elastic channels into interactive tables are unverified. The
   [elastic documentation](https://docs.snowflake.com/en/user-guide/snowpipe-streaming/snowpipe-streaming-elastic-channels-overview)
   lists standard and Snowflake-managed Iceberg tables, not interactive tables.

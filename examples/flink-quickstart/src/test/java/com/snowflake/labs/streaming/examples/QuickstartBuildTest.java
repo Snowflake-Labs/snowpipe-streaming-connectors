@@ -49,7 +49,7 @@ class QuickstartBuildTest {
     String readme = Files.readString(baseDirectory().resolve("README.md"));
     assertFalse(readme.contains(System.getProperty("quickstart.connector.version")),
         "Keep connector release numbers out of the quickstart instructions");
-    assertTrue(readme.contains("mvn -pl examples/flink-quickstart -am clean package"));
+    assertTrue(readme.contains("mvn -pl examples/flink-quickstart -am clean package -DskipTests"));
     assertFalse(readme.contains("env -u"));
   }
 }

@@ -6,6 +6,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.ObjectOutputStream;
 import java.util.HashMap;
 import java.util.Map;
+import org.apache.flink.connector.base.DeliveryGuarantee;
+import org.apache.flink.util.ParameterTool;
 import org.junit.jupiter.api.Test;
 
 class QuickstartJobTest {
@@ -30,7 +32,66 @@ class QuickstartJobTest {
     first.put("EVENT_TYPE", "changed");
     assertEquals("view", QuickstartJob.row(1, "run-test").get("EVENT_TYPE"));
     assertThrows(IllegalArgumentException.class, () -> QuickstartJob.row(0, "run-test"));
-    assertThrows(IllegalArgumentException.class, () -> QuickstartJob.row(10_001, "run-test"));
+    assertEquals(20_000L, QuickstartJob.row(20_000, "run-test").get("EVENT_ID"));
+  }
+
+  private static QuickstartJob.Options options(String... args) {
+    return QuickstartJob.Options.from(ParameterTool.fromArgs(args));
+  }
+
+  @Test
+  void defaultsAreTheBoundedElasticAtLeastOnceRun() {
+    var defaults = options();
+    assertEquals("elastic", defaults.channels());
+    assertEquals(DeliveryGuarantee.AT_LEAST_ONCE, defaults.delivery());
+    assertEquals(100_000, defaults.events());
+    assertTrue(defaults.events() / defaults.eventsPerSecond() * 1_000 > defaults.checkpointIntervalMs(),
+        "The default run should outlast one checkpoint interval");
+    assertFalse(defaults.unbounded());
+    assertEquals(1_000, defaults.eventsPerSecond());
+    assertEquals(60_000, defaults.checkpointIntervalMs());
+    assertEquals(5_000, defaults.checkpointMinPauseMs());
+    assertEquals(2_000, options("--checkpoint-interval-ms", "2000").checkpointMinPauseMs(),
+        "The default pause never exceeds a shorter interval");
+  }
+
+  @Test
+  void parsesEveryExperimentSetting() {
+    var stateful = options("--channels", "stateful", "--delivery", "none", "--events", "0",
+        "--events-per-second", "250", "--checkpoint-interval-ms", "5000",
+        "--checkpoint-min-pause-ms", "1000");
+    assertTrue(stateful.statefulChannels());
+    assertEquals(DeliveryGuarantee.NONE, stateful.delivery());
+    assertTrue(stateful.unbounded());
+    assertEquals(250, stateful.eventsPerSecond());
+    assertEquals(5_000, stateful.checkpointIntervalMs());
+    assertEquals(1_000, stateful.checkpointMinPauseMs());
+    assertTrue(stateful.describe().contains("EVENTS=unbounded"));
+
+    var exactlyOnce = options("--delivery", "exactly-once");
+    assertEquals(DeliveryGuarantee.EXACTLY_ONCE, exactlyOnce.delivery());
+    assertTrue(exactlyOnce.statefulChannels());
+  }
+
+  @Test
+  void rejectsInvalidOrContradictorySettings() {
+    String[][] invalid = {
+        {"--channels", "named"}, {"--delivery", "twice"}, {"--events", "-1"}, {"--events", "ten"},
+        {"--events-per-second", "0"}, {"--checkpoint-interval-ms", "50"},
+        {"--checkpoint-interval-ms", "1000", "--checkpoint-min-pause-ms", "2000"},
+        {"--delivery", "exactly-once", "--channels", "elastic"}, {"--stateful", "true"}};
+    for (String[] args : invalid) {
+      assertThrows(IllegalArgumentException.class, () -> options(args), String.join(" ", args));
+    }
+  }
+
+  @Test
+  void eachModeBuildsASinkWithoutContactingSnowflake() {
+    var settings = QuickstartJob.Settings.from(configuration());
+    for (String[] args : new String[][] {{}, {"--delivery", "none"}, {"--channels", "stateful"},
+        {"--channels", "stateful", "--delivery", "none"}, {"--delivery", "exactly-once"}}) {
+      assertNotNull(QuickstartJob.sink(settings, options(args), "quickstart-test"), String.join(" ", args));
+    }
   }
 
   @Test
@@ -74,6 +135,20 @@ class QuickstartJobTest {
       values.put(key, "mixed-case");
       assertThrows(IllegalArgumentException.class, () -> QuickstartJob.Settings.from(values));
     }
+  }
+
+  @Test
+  void rateCatchesUpAfterTheTaskWasBlocked() {
+    long[] now = {5_000_000_000L};
+    var limiter = new QuickstartJob.ScheduledRate.Limiter(1_000, () -> now[0]);
+    assertTrue(limiter.acquire().toCompletableFuture().isDone());
+    assertFalse(limiter.acquire().toCompletableFuture().isDone(), "ahead of schedule waits");
+    // A checkpoint blocks the task for 3 s: the 3,000 events it fell behind are due at once.
+    now[0] += 3_000_000_000L;
+    for (int event = 2; event <= 3_000; event++) {
+      assertTrue(limiter.acquire().toCompletableFuture().isDone(), "event " + event);
+    }
+    assertFalse(limiter.acquire().toCompletableFuture().isDone(), "back on schedule waits again");
   }
 
   @Test

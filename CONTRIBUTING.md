@@ -28,7 +28,9 @@ Build and test changes from the repository root. Choose a connector from the
   generation, bounded capture and independent reconciliation. The current adapters and workloads are
   specific to Flink and the core; this is not a general-purpose multi-engine harness API.
 - **Runnable example.** [`examples/flink-quickstart/`](examples/flink-quickstart/README.md) builds with
-  the reactor and inherits its connector and dependency versions. Maven deployment is disabled.
+  the reactor and inherits its connector and dependency versions. Its job JARs are packaged so CI
+  proves users can build them, but they are never released: Maven deployment is disabled and
+  `release/artifacts.json` marks the module unpublished, which a release test enforces.
   Its build tests check that both Compose services match the repository's Flink version; update the
   image tags when changing that version.
 

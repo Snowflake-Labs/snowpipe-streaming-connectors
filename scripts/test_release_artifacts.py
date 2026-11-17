@@ -368,5 +368,21 @@ class ReleaseArtifactsTest(unittest.TestCase):
             self.assertEqual(1, release.main(["--root", str(self.root), "stage", "--output", str(self.output)]))
 
 
+class RepositoryInventoryTest(unittest.TestCase):
+    """The real inventory: development tooling and the quickstart build locally but never publish."""
+
+    def test_quickstart_and_benchmark_are_never_published(self):
+        root = Path(__file__).resolve().parents[1]
+        inventory = json.loads((root / "release/artifacts.json").read_text())
+        publish = {entry["path"]: entry["publish"] for entry in inventory["modules"]}
+        self.assertIs(False, publish["examples/flink-quickstart"])
+        self.assertIs(False, publish["tools/connector-benchmark"])
+        modules = release.check(root)
+        sources = {Path(entry[1]).resolve().relative_to(root).as_posix()
+                   for entry in release.expected_files(modules)}
+        self.assertTrue(sources)
+        self.assertFalse(any(path.startswith(("examples/", "tools/")) for path in sources), sources)
+
+
 if __name__ == "__main__":
     unittest.main()
