@@ -45,6 +45,7 @@ public final class SnowflakeSinkBuilder<IN> {
   private String keyPassphrase;
   private String clientId;
   private ClientBuilderCustomizer customizer;
+  private Duration commitStatusPollInterval = ClientSpec.DEFAULT_COMMIT_STATUS_POLL_INTERVAL;
   private String database;
   private String schema;
   private String table;
@@ -107,8 +108,9 @@ public final class SnowflakeSinkBuilder<IN> {
 
   /**
    * Customizes each SDK client on the task manager, just before it is built. Use it to supply
-   * supported SDK properties or worker-local key loading instead of {@link #privateKey(String)}.
-   * {@link #url(String)}, {@link #user(String)} and {@link #role(String)} still apply.
+   * supported SDK properties or worker-local authentication instead of {@link #privateKey(String)}.
+   * {@link #url(String)} still applies; {@link #user(String)} and {@link #role(String)} may be
+   * omitted when token authentication supplies identity.
    *
    * <p>The callback may be a lambda with arbitrary setup logic. Capture serializable settings, not
    * live clients. Repeated calls replace the previous customization; they do not accumulate.
@@ -118,6 +120,21 @@ public final class SnowflakeSinkBuilder<IN> {
    */
   public SnowflakeSinkBuilder<IN> customizeClient(ClientBuilderCustomizer customizer) {
     this.customizer = Objects.requireNonNull(customizer, "customizer");
+    return this;
+  }
+
+  /**
+   * Named-channel status polling interval per pooled client (default 100 ms). Must be a positive
+   * whole number of milliseconds representable in nanoseconds. Elastic-only sinks ignore this
+   * setting and retain default pooling.
+   */
+  public SnowflakeSinkBuilder<IN> commitStatusPollInterval(Duration interval) {
+    Objects.requireNonNull(interval, "commitStatusPollInterval");
+    validateTimeout(interval, "commitStatusPollInterval");
+    if (interval.getNano() % 1_000_000 != 0) {
+      throw new IllegalArgumentException("commitStatusPollInterval must be a positive whole number of milliseconds");
+    }
+    this.commitStatusPollInterval = interval;
     return this;
   }
 
@@ -257,7 +274,8 @@ public final class SnowflakeSinkBuilder<IN> {
     ChannelTarget target = new ChannelTarget(database, schema, table, pipe);
     ClientSpec spec =
         new ClientSpec(clientId == null ? appId : clientId, connection, target, clientProperties, parameterOverrides,
-            APPLICATION, ingestClientFactory);
+            APPLICATION, ingestClientFactory, statefulChannels || sourcePositionExtractor != null
+                ? commitStatusPollInterval : ClientSpec.DEFAULT_COMMIT_STATUS_POLL_INTERVAL);
     DeliveryGuarantee guarantee = sourcePositionExtractor == null
         ? deliveryGuarantee : DeliveryGuarantee.EXACTLY_ONCE;
     return new SnowflakeSink<>(spec, serializationSchema, guarantee, snowflakeAckTimeout,

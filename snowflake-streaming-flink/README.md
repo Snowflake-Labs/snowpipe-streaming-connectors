@@ -22,14 +22,11 @@ Part of [Snowflake Streaming Connectors](../README.md).
 
 ## Requirements
 
-- Apache Flink 2.1, DataStream API. Tested with 2.1.3.
-- Use JDK 21 for the build/runtime path. Shared sources target Java 11; source compatibility
-  is not qualification of every Flink/JDK combination.
-- The [recorded measurements](../scripts/measurement.md#recorded-results) used Linux ARM64 with
-  Temurin 21.0.6+7. Other native platforms have not been measured.
+- Apache Flink 2.1, DataStream API (tested with 2.1.3) on JDK 21.
 - A Snowflake account on AWS, Azure or Google Cloud where the Snowpipe Streaming
   high-performance architecture is available.
-- A Snowflake user with [key-pair authentication](https://docs.snowflake.com/en/user-guide/key-pair-auth),
+- A Snowflake user with [key-pair authentication](https://docs.snowflake.com/en/user-guide/key-pair-auth)
+  or runtime authentication configured through [`customizeClient`](docs/reference.md#authentication),
   and a role with the
   [required privileges](https://docs.snowflake.com/en/user-guide/snowpipe-streaming/snowpipe-streaming-access-control):
 
@@ -90,8 +87,8 @@ GRANT ROLE FLINK_INGEST TO USER FLINK_USER;
 
 Build the sink and attach it to your existing `events` DataStream. Here `env` is your Flink execution
 environment, `Event` is your application type, and `privateKeyPem` comes from your secret provider.
-Never put the private key in source control. To resolve credentials on the TaskManager, use
-[`customizeClient`](docs/reference.md#authentication).
+Never put the private key in source control. To resolve credentials or configure an SDK token provider
+on the TaskManager, use [`customizeClient`](docs/reference.md#authentication).
 
 ```java
 import com.snowflake.labs.streaming.flink.SnowflakeSink;
@@ -154,9 +151,7 @@ public class EventSerializer implements SnowflakeRowSerializationSchema<Event> {
   and reconcile outside the sink; restarting alone does not repair rejected rows already passed by
   committed progress. See [errors and rejection handling](docs/reference.md#errors).
 
-The connector supports the DataStream API, not Table API/SQL. The recorded scale tests do not qualify
-long-duration stability, process-loss recovery, savepoint restore/rescale, all delivery modes or other
-platforms. See [limitations](docs/reference.md#limitations) and [test coverage](../CONTRIBUTING.md#flink-test-coverage-and-evidence).
+See [limitations](docs/reference.md#limitations) and [test coverage](../CONTRIBUTING.md#flink-test-coverage-and-evidence).
 
 ## Reference and development
 

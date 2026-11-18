@@ -1,6 +1,7 @@
 package com.snowflake.labs.streaming.core;
 
 import java.io.Serializable;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -11,6 +12,9 @@ import java.util.Properties;
 public final class ClientSpec implements Serializable {
   private static final long serialVersionUID = 1L;
 
+  /** Default polling interval for named-channel commit observation. */
+  public static final Duration DEFAULT_COMMIT_STATUS_POLL_INTERVAL = Duration.ofMillis(100);
+
   private final String clientId;
   private final ConnectionConfig connection;
   private final ChannelTarget target;
@@ -18,6 +22,7 @@ public final class ClientSpec implements Serializable {
   private final LinkedHashMap<String, String> clientProperties;
   private final String application;
   private final IngestClientFactory factory;
+  private final Duration commitStatusPollInterval;
 
   public ClientSpec(
       String clientId,
@@ -37,6 +42,25 @@ public final class ClientSpec implements Serializable {
       Map<String, String> parameterOverrides,
       String application,
       IngestClientFactory factory) {
+    this(clientId, connection, target, clientProperties, parameterOverrides, application, factory,
+        DEFAULT_COMMIT_STATUS_POLL_INTERVAL);
+  }
+
+  public ClientSpec(
+      String clientId, ConnectionConfig connection, ChannelTarget target,
+      Map<String, String> clientProperties, Map<String, String> parameterOverrides,
+      String application, IngestClientFactory factory, Duration commitStatusPollInterval) {
+    Objects.requireNonNull(commitStatusPollInterval, "commitStatusPollInterval");
+    if (commitStatusPollInterval.isNegative() || commitStatusPollInterval.isZero()
+        || commitStatusPollInterval.getNano() % 1_000_000 != 0) {
+      throw new IllegalArgumentException("commitStatusPollInterval must be a positive whole number of milliseconds");
+    }
+    try {
+      commitStatusPollInterval.toNanos();
+    } catch (ArithmeticException e) {
+      throw new IllegalArgumentException("commitStatusPollInterval is too large", e);
+    }
+    this.commitStatusPollInterval = commitStatusPollInterval;
     this.clientId = ConnectionConfig.requireNonBlank(clientId, "clientId");
     this.connection = Objects.requireNonNull(connection, "connection");
     this.target = Objects.requireNonNull(target, "target");
@@ -73,6 +97,11 @@ public final class ClientSpec implements Serializable {
     return Collections.unmodifiableMap(clientProperties);
   }
 
+  /** Named-channel polling interval; elastic-only builders normalize it to the default. */
+  public Duration getCommitStatusPollInterval() {
+    return commitStatusPollInterval;
+  }
+
   ClientBuilderCustomizer customizer() {
     return connection.customizer();
   }
@@ -97,12 +126,14 @@ public final class ClientSpec implements Serializable {
         && parameterOverrides.equals(that.parameterOverrides)
         && clientProperties.equals(that.clientProperties)
         && application.equals(that.application)
-        && factory.equals(that.factory);
+        && factory.equals(that.factory)
+        && commitStatusPollInterval.equals(that.commitStatusPollInterval);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(clientId, connection, target, clientProperties, parameterOverrides, application, factory);
+    return Objects.hash(clientId, connection, target, clientProperties, parameterOverrides, application,
+        factory, commitStatusPollInterval);
   }
 
   @Override

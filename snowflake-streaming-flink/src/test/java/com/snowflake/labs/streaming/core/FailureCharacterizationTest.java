@@ -3,6 +3,8 @@ package com.snowflake.labs.streaming.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.snowflake.ingest.streaming.ChannelStatus;
+import com.snowflake.ingest.streaming.ChannelStatusBatch;
 import com.snowflake.ingest.streaming.ErrorCode;
 import com.snowflake.ingest.streaming.SFException;
 import com.snowflake.labs.streaming.core.testing.CapturedLogs;
@@ -14,6 +16,7 @@ import com.snowflake.labs.streaming.core.testing.FakeSnowflake;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -116,7 +119,7 @@ class FailureCharacterizationTest {
         ChannelWriter writer = ChannelWriter.open(pool, spec, "app_0")) {
       RuntimeException failure = new IllegalStateException(SENTINEL);
       FakeChannel channel = client().channel("app_0");
-      channel.statusFailure = failure;
+      failRowErrorObservation(client(), failure);
       FakeSnowflake.channel("app_0").rejectOnCommit();
       writer.append(row(1));
       writer.flushAndAwaitCommit(TIMEOUT);
@@ -124,7 +127,9 @@ class FailureCharacterizationTest {
       assertThat(writer.getRowsErrorCount()).isZero();
       assertThat(FakeSnowflake.channel("app_0").rejectedRows()).containsExactly(row(1));
       writer.flushAndAwaitCommit(TIMEOUT);
-      assertThat(channel.statusReads).isEqualTo(1); // Empty flush does not retry status.
+      assertThat(client().batchStatusCalls).hasValue(1);
+      assertThat(channel.statusReads).isZero();
+      assertThat(channel.commitWaitCalls).isZero();
       assertThat(logs.events()).anySatisfy(event -> {
         assertThat(event.getLevel()).isEqualTo(Level.WARN);
         assertThat(event.getMessage().getFormattedMessage())
@@ -134,7 +139,7 @@ class FailureCharacterizationTest {
       writer.append(row(2));
       writer.flushAndAwaitCommit(TIMEOUT);
       assertThat(logs.events().stream().filter(event -> event.getLevel() == Level.WARN).count()).isEqualTo(1);
-      channel.statusFailure = null;
+      client().batchStatus = null;
       writer.append(row(3));
       writer.flushAndAwaitCommit(TIMEOUT);
       assertThat(writer.getRowsErrorCount()).isEqualTo(3);
@@ -142,14 +147,53 @@ class FailureCharacterizationTest {
         assertThat(event.getLevel()).isEqualTo(Level.INFO);
         assertThat(event.getMessage().getFormattedMessage()).contains("observation restored", "observedTotal=3");
       });
-      channel.statusFailure = failure;
+      failRowErrorObservation(client(), failure);
       writer.append(row(4));
       writer.flushAndAwaitCommit(TIMEOUT);
+      assertThat(writer.getLastCommittedOffset()).isEqualTo(4);
       assertThat(writer.getRowsErrorCount()).isEqualTo(3);
+      assertThat(client().batchStatusCalls).hasValue(4);
+      assertThat(channel.statusReads).isZero();
+      assertThat(channel.commitWaitCalls).isZero();
       assertThat(logs.events().stream().filter(event -> event.getMessage().getFormattedMessage()
           .contains("rejection state UNKNOWN")).count()).isEqualTo(2);
       assertSafe(logs);
     }
+  }
+
+  private static void failRowErrorObservation(FakeIngestClient client, RuntimeException failure) {
+    client.batchStatus = names -> {
+      Map<String, ChannelStatus> statuses = new LinkedHashMap<>();
+      client.batchSnapshot(names).getChannelStatusBatch().forEach((name, snapshot) ->
+          statuses.put(name, new ChannelStatus() {
+            @Override public String getStatusCode() { return snapshot.getStatusCode(); }
+            @Override public String getLatestCommittedOffsetToken() { return snapshot.getLatestCommittedOffsetToken(); }
+            @Override public long getRowsErrorCount() { throw failure; }
+          }));
+      return new ChannelStatusBatch(statuses);
+    };
+  }
+
+  @Test
+  void bulkReadFailureFailsCommitWithoutRetryOrAdvisoryWarning() throws Exception {
+    RuntimeException failure = new IllegalStateException(SENTINEL);
+    try (CapturedLogs logs = new CapturedLogs();
+        ChannelWriter writer = ChannelWriter.open(pool, spec, "app_0")) {
+      FakeIngestClient client = client();
+      client.batchStatus = names -> { throw failure; };
+      writer.append(row(1));
+      assertThatThrownBy(() -> writer.flushAndAwaitCommit(TIMEOUT))
+          .isInstanceOf(IOException.class).hasCause(failure).hasMessageNotContaining(SENTINEL);
+      assertThat(writer.getLastCommittedOffset()).isZero();
+      assertThat(client.batchStatusCalls).hasValue(1);
+      assertThat(client.channel("app_0").appendCalls).isEqualTo(1);
+      assertThat(client.channel("app_0").statusReads).isZero();
+      assertThat(client.channel("app_0").commitWaitCalls).isZero();
+      assertThat(logs.events()).noneSatisfy(event ->
+          assertThat(event.getMessage().getFormattedMessage()).contains("rejection state UNKNOWN"));
+      assertSafe(logs);
+    }
+    assertThat(pool.leaseCount(spec)).isZero();
   }
 
   @Test

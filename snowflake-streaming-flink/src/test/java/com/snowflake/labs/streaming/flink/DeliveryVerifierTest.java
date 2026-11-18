@@ -188,7 +188,12 @@ class DeliveryVerifierTest {
     String json = Files.readString(path);
     JsonNode parsed = new ObjectMapper().readTree(json);
     assertThat(parsed.get("verdict").asText()).isEqualTo(result.verdict.name());
-    assertThat(parsed.get("versions").get("sdk").asText()).isEqualTo("1.8.1");
+    java.util.Properties build = new java.util.Properties();
+    try (var input = DeliveryVerifierTest.class.getResourceAsStream("/reconciliation-build.properties")) {
+      assertThat(input).isNotNull();
+      build.load(input);
+    }
+    assertThat(parsed.get("versions").get("sdk").asText()).isEqualTo(build.getProperty("sdk"));
     assertThat(json).doesNotContain("synthetic-value-", "\"corrupt\"", "private_key", "${");
     assertThat(Files.size(path)).isLessThan(16_384);
   }

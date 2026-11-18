@@ -11,6 +11,7 @@ import static com.snowflake.labs.streaming.flink.DeliveryVerifier.Verdict.PASS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.snowflake.ingest.streaming.ChannelStatusBatch;
 import com.snowflake.labs.streaming.core.testing.FakeChannel;
 import com.snowflake.labs.streaming.core.testing.FakeElasticChannel;
 import com.snowflake.labs.streaming.core.testing.FakeIngestClient;
@@ -247,6 +248,7 @@ class DeliveryReconciliationMiniClusterTest {
     env.fromSource(new CheckpointGatedSource(false), WatermarkStrategy.noWatermarks(), "pending-source", Types.LONG)
         .sinkTo(sink(mode, "pending", 60_000, 60_000));
     JobClient job = env.executeAsync("in-flight checkpoint " + mode + " fail=" + fail);
+    List<NamedCommitGate> namedDrains = new ArrayList<>();
     try {
       CheckpointGatedSource.atCheckpoint.get(WAIT_SECONDS, TimeUnit.SECONDS);
       long first = cluster.triggerCheckpoint(job.getJobID(), CheckpointType.FULL)
@@ -269,8 +271,22 @@ class DeliveryReconciliationMiniClusterTest {
       }
       FakeElasticChannel elasticChannel = client.getElasticChannel();
       CompletableFuture<Void> elasticDrain = elasticChannel.observeNextFlush();
-      List<CompletableFuture<CompletableFuture<Void>>> namedDrains = new ArrayList<>();
-      channels.forEach(channel -> namedDrains.add(channel.controlCommitWait()));
+      Map<String, NamedCommitGate> gatesByName = new LinkedHashMap<>();
+      for (FakeChannel channel : channels) {
+        NamedCommitGate gate = new NamedCommitGate(client, channel.getChannelName());
+        namedDrains.add(gate);
+        gatesByName.put(channel.getChannelName(), gate);
+      }
+      if (!elastic) {
+        Thread testThread = Thread.currentThread();
+        client.batchStatus = names -> {
+          assertThat(Thread.currentThread()).isNotSameAs(testThread);
+          assertThat(names).as("source partitions drain sequentially").hasSize(1);
+          NamedCommitGate gate = gatesByName.get(names.get(0));
+          assertThat(gate).isNotNull();
+          return gate.observe();
+        };
+      }
       FakeSnowflake.channels().values().forEach(FakeSnowflake.ChannelState::holdMaterialization);
       if (elastic) {
         elasticChannel.holdAcks = true;
@@ -291,13 +307,15 @@ class DeliveryReconciliationMiniClusterTest {
       }
       assertThat(materialized()).hasSize(60);
       CompletableFuture<Long> second = cluster.triggerCheckpoint(job.getJobID(), CheckpointType.FULL);
-      CompletableFuture<Void> firstCommitWait = null;
+      NamedCommitGate failedNamedDrain = null;
       if (!none(mode)) {
         if (elastic) {
           elasticDrain.get(WAIT_SECONDS, TimeUnit.SECONDS);
         } else {
-          firstCommitWait = namedDrains.get(0).get(WAIT_SECONDS, TimeUnit.SECONDS);
-          assertThat(firstCommitWait).isNotDone().isNotCancelled();
+          namedDrains.get(0).awaitPending();
+          for (int index = 1; index < namedDrains.size(); index++) {
+            assertThat(namedDrains.get(index).behindReturned).isNotDone();
+          }
         }
         assertPending(second);
         assertThat(CheckpointGatedSource.COMPLETIONS.keySet()).containsExactly(first);
@@ -306,7 +324,11 @@ class DeliveryReconciliationMiniClusterTest {
         long secondId = second.get(WAIT_SECONDS, TimeUnit.SECONDS);
         CheckpointGatedSource.completion(secondId).get(WAIT_SECONDS, TimeUnit.SECONDS);
         assertThat(elasticDrain).isNotDone();
-        namedDrains.forEach(signal -> assertThat(signal).isNotDone());
+        namedDrains.forEach(gate -> {
+          assertThat(gate.behindReturned).isNotDone();
+          assertThat(gate.callEntered).isNotDone();
+          assertThat(gate.proceed).isNotDone().isNotCancelled();
+        });
         acknowledgements.forEach(future -> assertThat(future).isNotDone().isNotCancelled());
         if (!elastic) {
           assertThat(channels.stream().mapToInt(FakeChannel::bufferedRowCount).sum()).isEqualTo(30);
@@ -335,14 +357,21 @@ class DeliveryReconciliationMiniClusterTest {
           if (mode == EXACTLY_ONCE) {
             // One partition committed, another remains pending: replay must skip only committed work.
             channels.get(0).releaseCommit();
-            assertThat(firstCommitWait).isCompleted().isNotCancelled();
-            firstCommitWait = namedDrains.get(1).get(WAIT_SECONDS, TimeUnit.SECONDS);
-            assertThat(firstCommitWait).isNotDone().isNotCancelled();
+            namedDrains.get(0).release();
+            namedDrains.get(0).callReturned.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            namedDrains.get(1).awaitPending();
+            assertThat(namedDrains.get(2).behindReturned).isNotDone();
             assertPending(second);
             failedChannel = 1;
           }
-          // Fail the SDK wait with remaining rows buffered; Flink must replay from checkpoint A.
-          channels.get(failedChannel).failControlledCommit(new IllegalStateException("injected pending commit failure"));
+          assertThat(channels.stream().mapToInt(FakeChannel::bufferedRowCount).sum())
+              .isEqualTo(mode == EXACTLY_ONCE ? 20 : 30);
+          assertThat(FakeSnowflake.channels().values().stream()
+              .mapToInt(state -> state.durableRows().size()).sum())
+              .isEqualTo(mode == EXACTLY_ONCE ? 70 : 60);
+          // Fail the remote read with remaining rows buffered; Flink must replay from checkpoint A.
+          failedNamedDrain = namedDrains.get(failedChannel);
+          failedNamedDrain.fail(new IllegalStateException("injected pending bulk status failure"));
           evidence.put("suffixRowsCommittedBeforeFailure", mode == EXACTLY_ONCE ? 10 : 0);
         }
         assertThatThrownBy(() -> second.get(WAIT_SECONDS, TimeUnit.SECONDS))
@@ -362,7 +391,9 @@ class DeliveryReconciliationMiniClusterTest {
           assertThat(elasticChannel.ack(89)).isCompleted().isNotCancelled();
           evidence.put("sdkAcknowledgementCompletedAfterWriterClose", true);
         } else {
-          assertThat(firstCommitWait).isCompletedExceptionally().isNotCancelled();
+          assertThat(failedNamedDrain).isNotNull();
+          assertThat(failedNamedDrain.proceed).isCompleted().isNotCancelled();
+          assertThat(failedNamedDrain.callReturned).isCompletedExceptionally().isNotCancelled();
         }
         evidence.put("nextCheckpointFailed", true);
         evidence.put("attempts", CheckpointGatedSource.ATTEMPTS.get());
@@ -383,14 +414,19 @@ class DeliveryReconciliationMiniClusterTest {
           elasticChannel.release();
         } else {
           for (int index = 0; index < channels.size(); index++) {
+            NamedCommitGate gate = namedDrains.get(index);
             if (!none(mode)) {
-              CompletableFuture<Void> wait = namedDrains.get(index).get(WAIT_SECONDS, TimeUnit.SECONDS);
-              assertThat(wait).isNotDone().isNotCancelled();
+              gate.awaitPending();
+              for (int later = index + 1; later < namedDrains.size(); later++) {
+                assertThat(namedDrains.get(later).behindReturned).isNotDone();
+              }
               assertPending(second);
             }
             channels.get(index).releaseCommit();
+            gate.release();
             if (!none(mode)) {
-              assertThat(channels.get(index).pendingCommitWait()).isCompleted().isNotCancelled();
+              gate.callReturned.get(WAIT_SECONDS, TimeUnit.SECONDS);
+              assertThat(gate.proceed).isCompleted().isNotCancelled();
             }
           }
           client.holdCommits = false;
@@ -409,7 +445,22 @@ class DeliveryReconciliationMiniClusterTest {
         assertThat(CheckpointGatedSource.REPLAYED.get()).isZero();
         acknowledgements.forEach(future -> assertThat(future).isCompleted().isNotCancelled());
       }
-      evidence.put("sdkFuturesNotCancelled", true);
+      if (elastic) {
+        evidence.put("sdkFuturesNotCancelled", true);
+      } else {
+        namedDrains.forEach(gate -> {
+          assertThat(gate.proceed).isNotCancelled();
+          assertThat(gate.callReturned).isNotCancelled();
+        });
+        channels.forEach(channel -> {
+          assertThat(channel.commitWaitCalls).isZero();
+          assertThat(channel.statusReads).isZero();
+        });
+        evidence.put("namedObservation", "client-bulk-status");
+        evidence.put("controlledBulkGatesNotCancelled", true);
+        evidence.put("namedSdkCommitWaitCalls", 0);
+        evidence.put("namedChannelStatusReads", 0);
+      }
       List<Map<String, Object>> initial = materialized();
       FakeSnowflake.channels().values().forEach(FakeSnowflake.ChannelState::materializePending);
       DeliveryVerifier.Result result = DeliveryVerifier.verify(truth,
@@ -421,7 +472,62 @@ class DeliveryReconciliationMiniClusterTest {
       assertThat(result.verdict).isEqualTo(none(mode) ? OBSERVED_ONLY : PASS);
       assertThat(result.summary.get("duplicateRows")).isEqualTo(fail && elastic ? 29L : 0L);
     } finally {
+      namedDrains.forEach(NamedCommitGate::release);
       cancel(job);
+    }
+  }
+
+  private static final class NamedCommitGate {
+    final FakeIngestClient client;
+    final String channelName;
+    final ChannelStatusBatch behind;
+    final CompletableFuture<Void> behindReturned = new CompletableFuture<>();
+    final CompletableFuture<Void> callEntered = new CompletableFuture<>();
+    final CompletableFuture<Void> proceed = new CompletableFuture<>();
+    final CompletableFuture<Void> callReturned = new CompletableFuture<>();
+    volatile RuntimeException failure;
+
+    NamedCommitGate(FakeIngestClient client, String channelName) {
+      this.client = client;
+      this.channelName = channelName;
+      this.behind = client.batchSnapshot(List.of(channelName));
+    }
+
+    ChannelStatusBatch observe() {
+      if (!proceed.isDone() && behindReturned.complete(null)) {
+        return behind;
+      }
+      callEntered.complete(null);
+      proceed.join();
+      try {
+        if (failure != null) {
+          throw failure;
+        }
+        ChannelStatusBatch snapshot = client.batchSnapshot(List.of(channelName));
+        callReturned.complete(null);
+        return snapshot;
+      } catch (RuntimeException | Error error) {
+        callReturned.completeExceptionally(error);
+        throw error;
+      }
+    }
+
+    void awaitPending() throws Exception {
+      behindReturned.get(WAIT_SECONDS, TimeUnit.SECONDS);
+      callEntered.get(WAIT_SECONDS, TimeUnit.SECONDS);
+      assertThat(proceed).isNotDone().isNotCancelled();
+      assertThat(callReturned).isNotDone().isNotCancelled();
+      assertThat(FakeSnowflake.channel(channelName).committedToken())
+          .isEqualTo(behind.getChannelStatusBatch().get(channelName).getLatestCommittedOffsetToken());
+    }
+
+    void release() {
+      proceed.complete(null);
+    }
+
+    void fail(RuntimeException error) {
+      failure = error;
+      release();
     }
   }
 

@@ -7,6 +7,9 @@ import com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory;
 import com.snowflake.labs.streaming.core.testing.TestKeys;
 import java.time.Duration;
 import java.util.Collections;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -95,6 +98,87 @@ class IngestClientPoolTest {
       assertThat(other.client()).isNotSameAs(first.client());
       assertThat(first.client().getClientName()).startsWith("logical-client-");
       assertThat(other.client().getClientName()).startsWith("other-client-");
+    }
+  }
+
+  @Test
+  void effectivePollIntervalControlsSharingAcrossSerialization() throws Exception {
+    ConnectionConfig connection = new ConnectionConfig("acct.snowflakecomputing.com", "u", "r",
+        TestKeys.pkcs8Pem(), null);
+    ChannelTarget target = new ChannelTarget("DB", "PUBLIC", "T", null);
+    ClientSpec defaults = new ClientSpec("app", connection, target, Collections.emptyMap(),
+        Collections.emptyMap(), "test", FakeIngestClientFactory.INSTANCE);
+    ClientSpec explicitDefault = new ClientSpec("app", connection, target, Collections.emptyMap(),
+        Collections.emptyMap(), "test", FakeIngestClientFactory.INSTANCE, Duration.ofMillis(100));
+    ClientSpec slow = new ClientSpec("app", connection, target, Collections.emptyMap(),
+        Collections.emptyMap(), "test", FakeIngestClientFactory.INSTANCE, Duration.ofMillis(500));
+    ClientSpec copy = org.apache.flink.util.InstantiationUtil.clone(explicitDefault, getClass().getClassLoader());
+    try (IngestClientPool.Lease defaultLease = pool.acquire(defaults);
+        IngestClientPool.Lease explicitLease = pool.acquire(explicitDefault);
+        IngestClientPool.Lease copiedLease = pool.acquire(copy);
+        IngestClientPool.Lease slowLease = pool.acquire(slow)) {
+      assertThat(explicitLease.client()).isSameAs(defaultLease.client());
+      assertThat(copiedLease.client()).isSameAs(defaultLease.client());
+      assertThat(slowLease.client()).isNotSameAs(defaultLease.client());
+      assertThat(FakeIngestClientFactory.created()).hasSize(2);
+      assertThat(pool.leaseCount(defaults)).isEqualTo(3);
+      assertThat(pool.leaseCount(slow)).isEqualTo(1);
+    }
+    assertThat(pool.leaseCount(defaults)).isZero();
+    assertThat(pool.leaseCount(slow)).isZero();
+    FakeIngestClientFactory.created().forEach(client -> assertThat(client.isClosed()).isTrue());
+  }
+
+  @Test
+  void pinsClientCloseDuringInFlightPollWhileAllowingImmediateFreshReplacementOnRestart() throws Exception {
+    ClientSpec fastSpec = new ClientSpec("app",
+        new ConnectionConfig("https://acct.snowflakecomputing.com", "u", "r", TestKeys.pkcs8Pem(), null),
+        new ChannelTarget("DB", "PUBLIC", "T", null), Collections.emptyMap(), Collections.emptyMap(),
+        "test", FakeIngestClientFactory.INSTANCE, Duration.ofMillis(10));
+    IngestClientPool.Lease firstLease = pool.acquire(fastSpec);
+    FakeIngestClient firstClient = (FakeIngestClient) firstLease.client();
+    var channel = firstClient.openChannel("app_0", null).getChannel();
+    CompletableFuture<Void> releasePoll = new CompletableFuture<>();
+    CountDownLatch pollEntered = new CountDownLatch(1);
+    firstClient.batchStatus = names -> {
+      pollEntered.countDown();
+      releasePoll.join();
+      return firstClient.batchSnapshot(names);
+    };
+    Thread waiter = new Thread(() -> {
+      try {
+        firstLease.commitWaitService().await("app_0", channel, token -> false, Duration.ofMinutes(1));
+      } catch (Exception ignored) {
+      }
+    });
+    waiter.start();
+    try {
+      assertThat(pollEntered.await(5, TimeUnit.SECONDS)).isTrue();
+      waiter.interrupt();
+      waiter.join(5_000);
+      firstLease.close();
+
+      assertThat(pool.leaseCount(fastSpec)).isZero();
+      assertThat(firstClient.isClosed()).isFalse();
+
+      try (IngestClientPool.Lease restartedLease = pool.acquire(fastSpec)) {
+        FakeIngestClient secondClient = (FakeIngestClient) restartedLease.client();
+        assertThat(secondClient).isNotSameAs(firstClient);
+        assertThat(secondClient.getClientName()).isNotEqualTo(firstClient.getClientName());
+        assertThat(secondClient.isClosed()).isFalse();
+        assertThat(firstClient.isClosed()).isFalse();
+
+        releasePoll.complete(null);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!firstClient.isClosed() && System.nanoTime() < deadline) {
+          Thread.sleep(5);
+        }
+        assertThat(firstClient.isClosed()).isTrue();
+        assertThat(secondClient.isClosed()).isFalse();
+      }
+      assertThat(FakeIngestClientFactory.created().get(1).isClosed()).isTrue();
+    } finally {
+      releasePoll.complete(null);
     }
   }
 }

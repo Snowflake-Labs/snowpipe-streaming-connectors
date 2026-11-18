@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -218,10 +219,10 @@ public final class ChannelWriter implements AutoCloseable {
     if (target <= lastCommitted) {
       return;
     }
-    awaitCommit(token -> parseQuietly(token) >= target, Long.toString(target),
+    ChannelStatus status = awaitCommit(token -> parseQuietly(token) >= target, Long.toString(target),
         Long.toString(lastCommitted), timeout);
     lastCommitted = target;
-    checkRowErrors();
+    checkRowErrors(status);
   }
 
   private void flushSourceAndAwaitCommit(Duration timeout) throws IOException, InterruptedException {
@@ -229,32 +230,31 @@ public final class ChannelWriter implements AutoCloseable {
     if (target == null || target.equals(lastSourceCommitted)) {
       return;
     }
-    awaitCommit(token -> validSourceToken(token) && token.compareTo(target) >= 0, target,
+    ChannelStatus status = awaitCommit(token -> validSourceToken(token) && token.compareTo(target) >= 0, target,
         lastSourceCommitted, timeout);
     lastSourceCommitted = target;
-    checkRowErrors();
+    checkRowErrors(status);
   }
 
   /**
-   * Flushes and waits for the SDK to report {@code target} committed. The SDK bounds its own wait
-   * by {@code timeout}; the extra grace period only covers an SDK future that never completes.
-   * Neither interruption nor a timeout cancels the SDK future.
+   * Flushes and waits for batched status observation of {@code target}. Neither interruption nor a
+   * timeout cancels in-flight SDK work.
    */
-  private void awaitCommit(
+  private ChannelStatus awaitCommit(
       Predicate<String> committed, String target, String lastCommittedToken, Duration timeout)
       throws IOException, InterruptedException {
     long startNanos = System.nanoTime();
+    AtomicInteger observations = new AtomicInteger();
     String waitingFor = "offset token " + target + " on channel " + IngestDiagnostics.identifier(channelName)
         + " (last committed " + (lastCommittedToken == null ? "none" : lastCommittedToken) + ")";
     try {
       channel.initiateFlush();
-      channel.waitForCommit(committed, timeout)
-          .get(timeout.toMillis() + 5_000, TimeUnit.MILLISECONDS);
+      return lease.commitWaitService().await(channelName, channel, committed, timeout, observations);
     } catch (TimeoutException e) {
       metrics.lifecycleFailed();
-      throw IngestDiagnostics.failure("Timed out after " + timeout + " waiting for Snowflake to commit "
-          + waitingFor + "; the SDK commit wait did not complete; sdkFutureGuard=PT5S "
-          + diagnostics + IngestDiagnostics.elapsed(startNanos), e);
+      throw IngestDiagnostics.failure(
+          "Timed out after " + timeout + " waiting for Snowflake to commit " + waitingFor
+              + " " + diagnostics + IngestDiagnostics.elapsed(startNanos), e);
     } catch (ExecutionException e) {
       metrics.lifecycleFailed();
       Throwable cause = e.getCause() != null ? e.getCause() : e;
@@ -271,6 +271,12 @@ public final class ChannelWriter implements AutoCloseable {
     } catch (RuntimeException | Error e) {
       metrics.lifecycleFailed();
       throw e;
+    } finally {
+      if (LOG.isDebugEnabled()) {
+        LOG.debug("operation=commitWait {} target={} observations={} elapsedMs={}",
+            diagnostics, target, observations.get(),
+            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos));
+      }
     }
   }
 
@@ -309,9 +315,8 @@ public final class ChannelWriter implements AutoCloseable {
     }
   }
 
-  private void checkRowErrors() {
+  private void checkRowErrors(ChannelStatus status) {
     try {
-      ChannelStatus status = channel.getChannelStatus();
       long errors = status.getRowsErrorCount();
       if (statusUnavailable) {
         LOG.info("operation=status {} rejection observation restored; observedTotal={};"

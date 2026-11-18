@@ -33,6 +33,7 @@ public final class FakeChannel implements SnowflakeStreamingIngestChannel {
   public RuntimeException closeFailure;
   public Throwable commitFailure;
   public int statusReads;
+  public int commitWaitCalls;
   public int appendCalls;
   public int closeCalls;
 
@@ -104,6 +105,7 @@ public final class FakeChannel implements SnowflakeStreamingIngestChannel {
 
   @Override
   public synchronized CompletableFuture<Void> waitForCommit(Predicate<String> predicate, Duration timeout) {
+    commitWaitCalls++;
     if (commitFailure != null) {
       return CompletableFuture.failedFuture(commitFailure);
     }

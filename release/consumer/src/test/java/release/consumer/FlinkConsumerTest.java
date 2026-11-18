@@ -17,6 +17,29 @@ import org.junit.jupiter.api.Test;
 /** Exercises only the published API; never creates a writer or an SDK client. */
 class FlinkConsumerTest {
   @Test
+  void constructsNamedSinkWithTokenProviderCustomizerAndPollInterval() throws Exception {
+    Sink<String> sink = SnowflakeSink.<String>builder()
+        .url("https://consumer-test.invalid")
+        .customizeClient(builder -> builder.setAuthTokenProvider(() -> {
+          throw new AssertionError("Must not request credentials");
+        }))
+        .database("DB")
+        .schema("PUBLIC")
+        .table("EVENTS")
+        .statefulChannels()
+        .commitStatusPollInterval(Duration.ofMillis(100))
+        .serializationSchema((value, context) -> Collections.singletonMap("VALUE", value))
+        .build("named-consumer-test");
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    try (ObjectOutputStream output = new ObjectOutputStream(bytes)) {
+      output.writeObject(sink);
+    }
+    try (ObjectInputStream input = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+      assertNotNull(input.readObject());
+    }
+  }
+
+  @Test
   void constructsAndSerializesSinkFromPublishedJar() throws Exception {
     SnowflakeRowSerializationSchema<String> serializer =
         (value, context) -> Collections.singletonMap("VALUE", value);

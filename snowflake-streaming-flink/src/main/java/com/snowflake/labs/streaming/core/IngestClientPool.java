@@ -42,6 +42,9 @@ public final class IngestClientPool {
     if (entry != null && entry.client.isClosed()) {
       LOG.warn("Shared Snowpipe Streaming client {} is closed; replacing it",
           IngestDiagnostics.identifier(entry.clientName));
+      if (entry.waits != null) {
+        entry.waits.closeIfIdle(() -> {});
+      }
       entries.remove(spec);
       entry = null;
     }
@@ -61,7 +64,7 @@ public final class IngestClientPool {
           IngestDiagnostics.context(spec, "shared-client", null));
     }
     entry.leases++;
-    return new Lease(this, spec, entry.client, metrics);
+    return new Lease(this, spec, entry, metrics);
   }
 
   synchronized int leaseCount(ClientSpec spec) {
@@ -69,11 +72,11 @@ public final class IngestClientPool {
     return entry == null ? 0 : entry.leases;
   }
 
-  private void release(ClientSpec spec, SnowflakeStreamingIngestClient client, IngestMetrics metrics) {
-    Entry toClose;
+  private void release(ClientSpec spec, Entry released, IngestMetrics metrics) {
+    CommitWaitService waits;
     synchronized (this) {
       Entry entry = entries.get(spec);
-      if (entry == null || entry.client != client) {
+      if (entry == null || entry != released) {
         // The client was replaced after this lease was taken; the lease no longer counts.
         return;
       }
@@ -81,8 +84,15 @@ public final class IngestClientPool {
         return;
       }
       entries.remove(spec);
-      toClose = entry;
+      waits = entry.waits;
     }
+    if (waits != null && !waits.closeIfIdle(() -> closeClient(spec, released, metrics))) {
+      return;
+    }
+    closeClient(spec, released, metrics);
+  }
+
+  private void closeClient(ClientSpec spec, Entry toClose, IngestMetrics metrics) {
     LOG.info("Closing Snowpipe Streaming client {}", IngestDiagnostics.identifier(toClose.clientName));
     long startNanos = System.nanoTime();
     try {
@@ -109,6 +119,7 @@ public final class IngestClientPool {
   private static final class Entry {
     final String clientName;
     final SnowflakeStreamingIngestClient client;
+    CommitWaitService waits;
     int leases;
 
     Entry(String clientName, SnowflakeStreamingIngestClient client) {
@@ -121,27 +132,37 @@ public final class IngestClientPool {
   public static final class Lease implements AutoCloseable {
     private final IngestClientPool pool;
     private final ClientSpec spec;
-    private final SnowflakeStreamingIngestClient client;
+    private final Entry entry;
     private final IngestMetrics metrics;
     private boolean released;
 
-    private Lease(IngestClientPool pool, ClientSpec spec, SnowflakeStreamingIngestClient client,
+    private Lease(IngestClientPool pool, ClientSpec spec, Entry entry,
         IngestMetrics metrics) {
       this.pool = pool;
       this.spec = spec;
-      this.client = client;
+      this.entry = entry;
       this.metrics = metrics;
     }
 
     public SnowflakeStreamingIngestClient client() {
-      return client;
+      return entry.client;
+    }
+
+    CommitWaitService commitWaitService() {
+      synchronized (pool) {
+        if (entry.waits == null) {
+          entry.waits = new CommitWaitService(
+              entry.client, spec.getCommitStatusPollInterval(), entry.clientName);
+        }
+        return entry.waits;
+      }
     }
 
     @Override
     public void close() {
       if (!released) {
         released = true;
-        pool.release(spec, client, metrics);
+        pool.release(spec, entry, metrics);
       }
     }
   }
