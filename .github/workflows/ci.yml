@@ -24,6 +24,7 @@ concurrency:
 jobs:
   java:
     name: Java verification
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -64,6 +65,7 @@ jobs:
           python3 scripts/release_artifacts.py stage --output target/release
           python3 scripts/release_artifacts.py consumer --stage target/release
       - name: Retain unsigned release validation output
+        if: inputs.source_sha != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-validation
@@ -89,6 +91,7 @@ jobs:
 
   python:
     name: Python tooling tests
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -103,3 +106,16 @@ jobs:
         run: >-
           env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED
           python3 -m unittest discover -s scripts -p 'test_*.py' -v
+
+  ci-gate:
+    name: CI gate
+    needs: [java, python]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require Java and Python verification to succeed
+        env:
+          JAVA_RESULT: ${{ needs.java.result }}
+          PYTHON_RESULT: ${{ needs.python.result }}
+        run: test "$JAVA_RESULT" = "success" && test "$PYTHON_RESULT" = "success"

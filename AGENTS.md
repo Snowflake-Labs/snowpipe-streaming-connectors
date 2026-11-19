@@ -151,5 +151,6 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
    normal feature-release boundaries.
 5. Follow [Versioning and releases](RELEASING.md) for Actions-driven preparation and publication.
    Merging a preparation PR does not publish. Keep publication disabled until administrator activation;
-   do not create tags or run Maven deployment as a substitute. After partial publication, preserve
-   same-run signed evidence and the deployment receipt; a fresh workflow rerun is not safe recovery.
+   do not create tags or run Maven deployment as a substitute. Never upload workflow artifacts from
+   jobs that access secrets; inspect interrupted `USER_MANAGED` Central deployments in Sonatype
+   Central Portal.
