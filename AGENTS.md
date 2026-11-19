@@ -130,8 +130,7 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
     Serializable lambdas (`customizeClient(callback)`) run on the task manager after these setters, before
     `build()`. Do not add unreleased SDK calls to the connector; applications own their
     customizer's compatibility. Authentication is `privateKey`, a customizer (such as
-    `builder.setAuthTokenProvider(...)`), or both; `user` and `privateKey` may be omitted when
-    `customizeClient` supplies token authentication.
+    `builder.setAuthTokenProvider(...)`), or both; `url` and `user` are always required.
     The non-secret sink clientId controls pooling; different credentials or callback behavior require
     different IDs. Capture settings only, not a live SDK/provider client.
 - **Channel calls.** `client.getChannelStatus(List<String>)` batches status reads for up to 1,000

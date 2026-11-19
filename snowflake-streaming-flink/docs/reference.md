@@ -22,10 +22,10 @@ sink setup, start with the [README](../README.md).
 | Builder method | Required | Description |
 |---|---|---|
 | `url` | yes | Account URL, such as `https://myorg-myaccount.snowflakecomputing.com`. |
-| `user` | without `customizeClient` | Snowflake user; optional when `customizeClient` supplies token authentication. |
+| `user` | yes | Snowflake user. |
 | `role` | no | Role to ingest with. Defaults to the user's default role. |
 | `clientId` | no | Non-secret logical client identity and SDK name prefix; defaults to `build(appId)`. Matching IDs, targets and settings share a client within a JVM. Independent of channel names. |
-| `privateKey` | without `customizeClient` | PKCS#8 private key, as PEM or base64. |
+| `privateKey` | yes, unless External OAuth is used | PKCS#8 private key, as PEM or base64. |
 | `keyPassphrase` | no | Passphrase for an encrypted private key. |
 | `database`, `schema`, `table` | yes | Target table. |
 | `pipe` | no | Named pipe to stream through. Defaults to the table's default pipe, `<TABLE>-STREAMING`. Quote case-sensitive names, for example `"\"events_pipe\""`. |
@@ -34,7 +34,7 @@ sink setup, start with the [README](../README.md).
 | `statefulChannels()` | no | Opts into one ordered named channel per subtask. Redundant with `exactlyOnce`. |
 | `includeConnectorPushTime()` | no | Adds `RECORD_METADATA.SnowflakeConnectorPushTime` to every row. Off by default. See [Record metadata](#record-metadata). |
 | `exactlyOnce(extractor)` | no | Enables source-aligned exactly-once and implies stateful channels. Cannot combine with `NONE`. |
-| `customizeClient(callback)` | without `privateKey` | Runs a serializable lambda on the SDK builder before building each client. See [Authentication](#authentication). |
+| `customizeClient(callback)` | no | Advanced: runs a serializable lambda on the SDK builder before building each client (for example, when External OAuth is used instead of `privateKey`). See [Authentication](#authentication). |
 | `snowflakeAckTimeout` | no | Elastic modes only: fixed time from each append submission to its durable acknowledgement, including during idle input and with `NONE` (default 10 minutes). Other acknowledgements do not reset it. |
 | `snowflakeCommitTimeout` | no | Named-channel modes only: fixed deadline per channel's commit wait (default 2 minutes). |
 | `commitStatusPollInterval` | no | Advanced; default 100 ms suits most workloads and rarely needs adjustment; ignored by elastic-only sinks. |
@@ -243,19 +243,11 @@ Use a new `appId` when switching between subtask-sequence and source-position to
 builder.url(url).user("FLINK_USER").role("FLINK_INGEST").privateKey(privateKeyPem);
 ```
 
-Use `customizeClient(callback)` to resolve runtime credentials or configure an SDK
-`AuthTokenProvider` on the task manager (`user` and `privateKey` may be omitted when the token
-carries identity):
-
-```java
-builder.url(url)
-    .clientProperty("authorization_type", "OAuth")
-    .customizeClient(b -> b.setAuthTokenProvider(new MyTokenProvider(tokenSettings)));
-```
-
-`ClientBuilderCustomizer` is a serializable functional interface. The callback runs once per SDK
-client, after connection properties and parameter overrides are applied and before the connector
-calls `build()`.
+When External OAuth or custom worker-local credential resolution is used instead of `privateKey`,
+pass a serializable `ClientBuilderCustomizer` lambda to `customizeClient(callback)` (for example,
+configuring `authorization_type` and `setAuthTokenProvider(...)` on the SDK builder). `url` and
+`user` are still required; `role` remains optional. The callback runs once per SDK client, after
+connection properties and parameter overrides are applied and before the connector calls `build()`.
 
 - Capture serializable settings, not live clients or the enclosing application configuration.
   Flink serializes the callback and its captures into the job graph. Create credential providers

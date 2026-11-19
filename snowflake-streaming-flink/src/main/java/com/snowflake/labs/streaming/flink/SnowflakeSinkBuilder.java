@@ -108,9 +108,8 @@ public final class SnowflakeSinkBuilder<IN> {
 
   /**
    * Customizes each SDK client on the task manager, just before it is built. Use it to supply
-   * supported SDK properties or worker-local authentication instead of {@link #privateKey(String)}.
-   * {@link #url(String)} still applies; {@link #user(String)} and {@link #role(String)} may be
-   * omitted when token authentication supplies identity.
+   * authentication instead of {@link #privateKey(String)}, or to call SDK builder methods directly.
+   * {@link #url(String)}, {@link #user(String)} and {@link #role(String)} still apply.
    *
    * <p>The callback may be a lambda with arbitrary setup logic. Capture serializable settings, not
    * live clients. Repeated calls replace the previous customization; they do not accumulate.

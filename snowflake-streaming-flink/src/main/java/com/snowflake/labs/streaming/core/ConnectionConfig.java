@@ -32,14 +32,13 @@ public final class ConnectionConfig implements Serializable {
   }
 
   /**
-   * @param user may be null when {@code customizer} supplies authentication
    * @param privateKey may be null when {@code customizer} supplies authentication
    * @param customizer may be null for key-pair authentication
    */
   public ConnectionConfig(String url, String user, String role, String privateKey,
       String privateKeyPassphrase, ClientBuilderCustomizer customizer) {
     this.url = requireNonBlank(url, "url");
-    this.user = customizer == null ? requireNonBlank(user, "user") : blankToNull(user);
+    this.user = requireNonBlank(user, "user");
     this.role = blankToNull(role);
     this.privateKey = customizer == null ? requireNonBlank(privateKey, "privateKey")
         : blankToNull(privateKey);
@@ -69,9 +68,7 @@ public final class ConnectionConfig implements Serializable {
     Properties props = new Properties();
     props.put("account", accountOf(host));
     props.put("host", host);
-    if (user != null) {
-      props.put("user", user);
-    }
+    props.put("user", user);
     if (role != null) {
       props.put("role", role);
     }
@@ -163,7 +160,7 @@ public final class ConnectionConfig implements Serializable {
     }
     ConnectionConfig that = (ConnectionConfig) o;
     return url.equals(that.url)
-        && Objects.equals(user, that.user)
+        && user.equals(that.user)
         && Objects.equals(role, that.role)
         && Objects.equals(privateKey, that.privateKey)
         && Objects.equals(privateKeyPassphrase, that.privateKeyPassphrase)

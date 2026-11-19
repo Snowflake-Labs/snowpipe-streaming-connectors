@@ -26,7 +26,6 @@ Part of [Snowflake Streaming Connectors](../README.md).
 - A Snowflake account on AWS, Azure or Google Cloud where the Snowpipe Streaming
   high-performance architecture is available.
 - A Snowflake user with [key-pair authentication](https://docs.snowflake.com/en/user-guide/key-pair-auth)
-  or runtime authentication configured through [`customizeClient`](docs/reference.md#authentication),
   and a role with the
   [required privileges](https://docs.snowflake.com/en/user-guide/snowpipe-streaming/snowpipe-streaming-access-control):
 
@@ -87,8 +86,8 @@ GRANT ROLE FLINK_INGEST TO USER FLINK_USER;
 
 Build the sink and attach it to your existing `events` DataStream. Here `env` is your Flink execution
 environment, `Event` is your application type, and `privateKeyPem` comes from your secret provider.
-Never put the private key in source control. To resolve credentials or configure an SDK token provider
-on the TaskManager, use [`customizeClient`](docs/reference.md#authentication).
+Never put the private key in source control. To resolve credentials on the TaskManager, use
+[`customizeClient`](docs/reference.md#authentication).
 
 ```java
 import com.snowflake.labs.streaming.flink.SnowflakeSink;

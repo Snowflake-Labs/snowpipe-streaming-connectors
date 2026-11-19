@@ -20,6 +20,7 @@ class FlinkConsumerTest {
   void constructsNamedSinkWithTokenProviderCustomizerAndPollInterval() throws Exception {
     Sink<String> sink = SnowflakeSink.<String>builder()
         .url("https://consumer-test.invalid")
+        .user("consumer-test")
         .customizeClient(builder -> builder.setAuthTokenProvider(() -> {
           throw new AssertionError("Must not request credentials");
         }))

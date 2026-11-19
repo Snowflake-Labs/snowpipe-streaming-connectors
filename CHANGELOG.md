@@ -9,8 +9,6 @@ User-visible changes and upgrade notes. Published artifacts and version-specific
 
 - A [runnable Flink quickstart](examples/flink-quickstart/README.md) runs a synthetic stream through
   the source-built connector on local Docker Flink and verifies ingested rows against Snowflake.
-- `customizeClient(callback)` may omit `user` (and `privateKey`) when runtime authentication such as
-  an SDK `AuthTokenProvider` supplies identity.
 
 ### Changed
 

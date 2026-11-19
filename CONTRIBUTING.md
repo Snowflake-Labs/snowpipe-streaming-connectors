@@ -103,7 +103,7 @@ The offline build runs unit and Flink MiniCluster tests against in-memory SDK fa
 failed appends, per-append deadlines, idle-input failures, out-of-order elastic acknowledgements,
 batched named-channel commit-status polling, failed commit waits, interruption and job cancellation,
 restart replay, source-position ordering, channel reuse at different parallelism, and worker-side
-customizers (including omitted `user` for token providers on SDK 1.9.3). Tests also separate
+customizers. Tests also separate
 simulated durability from materialization/rejection and verify diagnostic safety, status uncertainty
 and writer-attempt-local counters.
 These are deterministic connector tests, not live verification of SDK retry behavior or server

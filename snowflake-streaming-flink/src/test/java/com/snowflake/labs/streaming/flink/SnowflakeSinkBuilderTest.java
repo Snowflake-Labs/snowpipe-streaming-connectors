@@ -136,24 +136,15 @@ class SnowflakeSinkBuilderTest {
   }
 
   @Test
-  void requiresAPrivateKeyOrACustomizer() throws Exception {
+  void requiresAPrivateKeyOrACustomizer() {
     assertThatThrownBy(() -> validBuilder().privateKey(null).build("job"))
         .hasMessageContaining("privateKey").hasMessageContaining("customizeClient");
-    assertThatThrownBy(() -> validBuilder().user(null).build("job"))
+    assertThatThrownBy(() -> validBuilder().privateKey(null).user(null)
+        .customizeClient(builder -> {}).build("job"))
         .hasMessageContaining("user");
     assertThatThrownBy(() -> validBuilder().privateKey(null).keyPassphrase("secret")
         .customizeClient(builder -> {}).build("job"))
         .hasMessageContaining("keyPassphrase");
-    SnowflakeSink<Long> tokenSink = validBuilder().privateKey(null).user(null).role(null)
-        .customizeClient(builder -> builder.setAuthTokenProvider(
-            () -> new com.snowflake.ingest.streaming.AuthToken("token")))
-        .build("job");
-    assertThat(InstantiationUtil.clone(tokenSink, getClass().getClassLoader()).getClientSpec())
-        .isEqualTo(tokenSink.getClientSpec()).hasSameHashCodeAs(tokenSink.getClientSpec());
-    try (var lease = com.snowflake.labs.streaming.core.IngestClientPool.shared().acquire(tokenSink.getClientSpec())) {
-      assertThat(((com.snowflake.labs.streaming.core.testing.FakeIngestClient) lease.client()).properties())
-          .doesNotContainKeys("user", "role", "private_key");
-    }
   }
 
   @Test

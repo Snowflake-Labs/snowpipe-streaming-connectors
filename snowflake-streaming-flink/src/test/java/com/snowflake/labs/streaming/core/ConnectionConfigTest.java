@@ -81,18 +81,6 @@ class ConnectionConfigTest {
   }
 
   @Test
-  void customAuthenticationCanOmitSdkIdentity() {
-    ClientBuilderCustomizer callback = builder -> {};
-    ConnectionConfig connection = new ConnectionConfig(
-        "https://acct.snowflakecomputing.com", null, null, null, null, callback);
-    assertThat(connection.toClientProperties("app"))
-        .doesNotContainKeys("user", "role", "private_key");
-    ConnectionConfig equivalent = new ConnectionConfig(
-        "https://acct.snowflakecomputing.com", " ", null, null, null, callback);
-    assertThat(connection).isEqualTo(equivalent).hasSameHashCodeAs(equivalent);
-  }
-
-  @Test
   void requiresUserAndKey() {
     assertThatThrownBy(
             () ->
