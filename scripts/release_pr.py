@@ -11,8 +11,22 @@ import sys
 from release_artifacts import reactor
 
 ROOT = Path(__file__).resolve().parents[1]
-REPOSITORY = "Snowflake-Labs/snowflake-streaming-connectors"
+REPOSITORIES = (
+    "Snowflake-Labs/snowflake-streaming-connectors",
+    "Snowflake-Labs/snowpipe-streaming-connectors",
+)
+REPOSITORY = REPOSITORIES[0]
 FOOTER = "Generated with [Snowflake CoCo](https://docs.snowflake.com/en/user-guide/cortex-code/cortex-code)"
+
+
+def repository(*, required=False):
+    name = os.environ.get("GITHUB_REPOSITORY", "")
+    if not name and not required:
+        return REPOSITORY
+    for allowed in REPOSITORIES:
+        if name.lower() == allowed.lower():
+            return allowed
+    raise ValueError("Release preparation must run in the canonical repository")
 
 
 def command(args, *, root=ROOT):
@@ -24,7 +38,8 @@ def github(args):
 
 
 def existing_pr(branch):
-    pulls = json.loads(github(["pr", "list", "--repo", REPOSITORY, "--head", branch,
+    repo = repository()
+    pulls = json.loads(github(["pr", "list", "--repo", repo, "--head", branch,
                               "--state", "all", "--json", "url,state", "--limit", "100"]))
     if pulls:
         if len(pulls) != 1 or pulls[0]["state"] != "OPEN":
@@ -34,8 +49,7 @@ def existing_pr(branch):
 
 
 def require_workflow_context():
-    if os.environ.get("GITHUB_REPOSITORY", "").lower() != REPOSITORY.lower():
-        raise ValueError("Release preparation must run in the canonical repository")
+    repository(required=True)
     if os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch" or os.environ.get("GITHUB_REF") != "refs/heads/main":
         raise ValueError("Release preparation must be dispatched from main")
     if not os.environ.get("GH_TOKEN"):
@@ -45,7 +59,8 @@ def require_workflow_context():
 
 
 def remote_branch_exists(branch):
-    refs = json.loads(github(["api", f"repos/{REPOSITORY}/git/matching-refs/heads/{branch}"]))
+    repo = repository()
+    refs = json.loads(github(["api", f"repos/{repo}/git/matching-refs/heads/{branch}"]))
     return any(ref["ref"] == f"refs/heads/{branch}" for ref in refs)
 
 
@@ -56,6 +71,7 @@ def allowed_paths(path):
 
 
 def open_change(branch, title, body):
+    repo = repository()
     changed = command(["git", "status", "--porcelain", "--untracked-files=all"])
     if not changed:
         print("Development already advanced; no version PR needed.")
@@ -72,8 +88,8 @@ def open_change(branch, title, body):
              "user.email=41898282+github-actions[bot]@users.noreply.github.com", "commit", "-m", title])
     # The helper reads GH_TOKEN from the environment; no token is embedded in a URL or argument.
     command(["git", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
-             "push", f"https://github.com/{REPOSITORY}.git", f"HEAD:refs/heads/{branch}"])
-    url = github(["pr", "create", "--repo", REPOSITORY, "--head", branch, "--base", "main",
+             "push", f"https://github.com/{repo}.git", f"HEAD:refs/heads/{branch}"])
+    url = github(["pr", "create", "--repo", repo, "--head", branch, "--base", "main",
                   "--title", title, "--body", body + "\n\n" + FOOTER])
     print(url)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -83,6 +99,7 @@ def open_change(branch, title, body):
 
 def run(mode):
     require_workflow_context()
+    repo = repository()
     script = [sys.executable, str(ROOT / "scripts/release.py")]
     if mode == "prepare":
         options = ["--bump", os.environ.get("RELEASE_BUMP", "current")]
@@ -97,7 +114,7 @@ def run(mode):
         if existing:
             print(f"Existing preparation preserved: {existing}")
             return
-        other = json.loads(github(["pr", "list", "--repo", REPOSITORY, "--state", "open",
+        other = json.loads(github(["pr", "list", "--repo", repo, "--state", "open",
                                    "--json", "headRefName", "--limit", "1000"]))
         if any(pr["headRefName"].startswith("release/v") for pr in other):
             raise ValueError("Another release preparation is already open")

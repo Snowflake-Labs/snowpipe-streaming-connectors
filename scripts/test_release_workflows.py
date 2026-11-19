@@ -6,6 +6,31 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+NON_FORK_GUARD = (
+    "if: github.event_name != 'pull_request' || "
+    "github.event.pull_request.head.repo.full_name == github.repository"
+)
+
+
+def parse_jobs(workflow_text):
+    """Split a workflow YAML file into {job_name: job_block_text} without external YAML deps."""
+    in_jobs = False
+    current_job = None
+    jobs = {}
+    for line in workflow_text.splitlines(keepends=True):
+        if re.match(r"^jobs:\s*$", line):
+            in_jobs = True
+            continue
+        if in_jobs and re.match(r"^\S", line):
+            break
+        if in_jobs:
+            match = re.match(r"^  ([a-zA-Z0-9_-]+):\s*$", line)
+            if match:
+                current_job = match.group(1)
+                jobs[current_job] = line
+            elif current_job is not None:
+                jobs[current_job] += line
+    return jobs
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
@@ -30,27 +55,101 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("release-artifacts,release-validation", workflow)
         self.assertIn("inputs.source_sha == '' && 'maven' || ''", workflow)
 
-    def test_publisher_uses_same_run_fixed_source_without_caches(self):
+    def test_ci_enforces_non_fork_guard_and_gate_job(self):
+        workflow = self.workflow("ci.yml")
+        jobs = parse_jobs(workflow)
+        self.assertEqual(set(jobs), {"java", "python", "ci-gate"})
+        for name in ("java", "python"):
+            self.assertIn(NON_FORK_GUARD, jobs[name])
+        gate = jobs["ci-gate"]
+        self.assertIn("needs: [java, python]", gate)
+        self.assertIn("if: always()", gate)
+        self.assertNotIn("actions/checkout", gate)
+        self.assertIn("JAVA_RESULT: ${{ needs.java.result }}", gate)
+        self.assertIn("PYTHON_RESULT: ${{ needs.python.result }}", gate)
+        self.assertIn('test "$JAVA_RESULT" = "success" && test "$PYTHON_RESULT" = "success"', gate)
+        # Unsigned release-validation artifacts are uploaded only during workflow_call release validation.
+        upload_block = jobs["java"].split("- name: Retain unsigned release validation output", 1)[1].split("- name:", 1)[0]
+        self.assertIn("if: inputs.source_sha != ''", upload_block)
+        self.assertIn("name: release-validation", upload_block)
+
+    def test_no_job_uploads_artifacts_after_accessing_secrets(self):
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            text = path.read_text()
+            self.assertNotIn("signed-release-evidence", text, str(path))
+            for job_name, job_block in parse_jobs(text).items():
+                if "secrets." in job_block:
+                    self.assertNotIn("actions/upload-artifact", job_block, f"{path.name}:{job_name}")
+
+    def test_ephemeral_gnupghome_and_no_setup_java_gpg_import(self):
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            self.assertNotIn("gpg-private-key", path.read_text(), str(path))
+        jobs = parse_jobs(self.workflow("publish-release.yml"))
+        for job_name in ("github-release", "maven-central"):
+            block = jobs[job_name]
+            self.assertIn('GNUPGHOME="$(mktemp -d)"', block)
+            self.assertIn("chmod 700 \"$GNUPGHOME\"", block)
+            self.assertIn("export GNUPGHOME", block)
+            self.assertIn('trap \'gpgconf --homedir "$GNUPGHOME" --kill all || true; rm -rf "$GNUPGHOME"\' EXIT', block)
+            self.assertIn('printf \'%s\\n\' "$RELEASE_GPG_PRIVATE_KEY" | gpg --batch --no-tty --import', block)
+            self.assertIn("unset RELEASE_GPG_PRIVATE_KEY", block)
+
+    def test_decoupled_github_release_and_maven_central_jobs(self):
         workflow = self.workflow("publish-release.yml")
-        self.assertIn("needs: [resolve, validate]", workflow)
-        self.assertIn("environment: maven-central", workflow)
-        self.assertIn("ref: ${{ needs.resolve.outputs.sha }}", workflow)
+        self.assertIn("publish_maven_central:", workflow)
+        self.assertIn("type: boolean", workflow)
+        self.assertIn("default: false", workflow)
         self.assertIn("source_sha: ${{ needs.resolve.outputs.sha }}", workflow)
-        self.assertIn("name: release-validation", workflow)
         self.assertNotIn("run-id:", workflow)
         self.assertNotIn("cache:", workflow)
         self.assertNotIn("secrets: inherit", workflow)
-        self.assertLess(workflow.index("release_publish.py preflight"), workflow.index("environment: maven-central"))
+        jobs = parse_jobs(workflow)
+        self.assertEqual(set(jobs), {"resolve", "validate", "github-release", "maven-central", "next-snapshot"})
+        self.assertIn("release_publish.py preflight --target github", jobs["resolve"])
+        github_job = jobs["github-release"]
+        self.assertIn("needs: [resolve, validate]", github_job)
+        self.assertIn("environment: github-release", github_job)
+        self.assertIn("ref: ${{ needs.resolve.outputs.sha }}", github_job)
+        self.assertIn("name: release-validation", github_job)
+        self.assertIn("release_publish.py preflight --target github", github_job)
+        self.assertIn('if [ -n "$RELEASE_SIGNING_FINGERPRINT" ]; then', github_job)
+        self.assertIn("release_publish.py bundle --target github", github_job)
+        self.assertIn("release_publish.py tag", github_job)
+        self.assertIn("release_publish.py finalize", github_job)
+        self.assertNotIn("CENTRAL_TOKEN_", github_job)
+        central_job = jobs["maven-central"]
+        self.assertIn("needs: [resolve, validate, github-release]", central_job)
+        self.assertIn("if: inputs.publish_maven_central", central_job)
+        self.assertIn("environment: maven-central", central_job)
+        self.assertIn("ref: ${{ needs.resolve.outputs.sha }}", central_job)
+        self.assertIn("name: release-validation", central_job)
+        self.assertIn("MAVEN_CENTRAL_ENABLED: ${{ vars.MAVEN_CENTRAL_ENABLED }}", central_job)
+        self.assertIn("release_publish.py preflight --target maven-central", central_job)
+        self.assertIn("release_publish.py bundle --target maven-central", central_job)
+        self.assertIn("release_publish.py publish --stage target/release", central_job)
+        next_job = jobs["next-snapshot"]
+        self.assertIn("needs: [resolve, github-release, maven-central]", next_job)
+        self.assertIn(
+            "if: always() && needs.github-release.result == 'success' && "
+            "(needs.maven-central.result == 'success' || needs.maven-central.result == 'skipped')",
+            next_job,
+        )
 
-    def test_sensitive_credentials_are_not_job_environment(self):
+    def test_sensitive_credentials_are_step_scoped_only(self):
         workflow = self.workflow("publish-release.yml")
-        for name in ("RELEASE_GPG_PRIVATE_KEY", "RELEASE_GPG_PASSPHRASE",
-                     "CENTRAL_TOKEN_USERNAME", "CENTRAL_TOKEN_PASSWORD"):
+        jobs = parse_jobs(workflow)
+        for name in ("resolve", "validate", "next-snapshot"):
+            self.assertNotIn("secrets.", jobs[name])
+        for name, expected_count in (
+            ("RELEASE_GPG_PRIVATE_KEY", 2),
+            ("RELEASE_GPG_PASSPHRASE", 2),
+            ("CENTRAL_TOKEN_USERNAME", 1),
+            ("CENTRAL_TOKEN_PASSWORD", 1),
+        ):
             lines = [line for line in workflow.splitlines() if "secrets." + name in line]
-            self.assertEqual(len(lines), 1)
-            self.assertGreaterEqual(len(lines[0]) - len(lines[0].lstrip()), 10)
-        before_publisher = workflow.split("  publish:")[0]
-        self.assertNotIn("secrets.", before_publisher)
+            self.assertEqual(len(lines), expected_count, name)
+            for line in lines:
+                self.assertGreaterEqual(len(line) - len(line.lstrip()), 10, line)
 
     def test_dispatch_input_is_not_interpolated_into_shell(self):
         for filename in ("prepare-release.yml", "publish-release.yml"):
@@ -61,3 +160,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         preparation = self.workflow("prepare-release.yml")
         self.assertNotIn("secrets.", preparation)
         self.assertNotIn("pr merge", preparation)
+
+
+if __name__ == "__main__":
+    unittest.main()
