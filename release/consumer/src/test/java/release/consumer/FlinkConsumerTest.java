@@ -21,6 +21,7 @@ class FlinkConsumerTest {
     Sink<String> sink = SnowflakeSink.<String>builder()
         .url("https://consumer-test.invalid")
         .user("consumer-test")
+        .clientProperty("authorization_type", "OAuth")
         .customizeClient(builder -> builder.setAuthTokenProvider(() -> {
           throw new AssertionError("Must not request credentials");
         }))

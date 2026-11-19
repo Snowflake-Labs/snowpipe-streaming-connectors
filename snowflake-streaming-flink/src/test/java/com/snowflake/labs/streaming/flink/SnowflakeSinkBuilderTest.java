@@ -148,6 +148,29 @@ class SnowflakeSinkBuilderTest {
   }
 
   @Test
+  void sdkAuthTokenProviderRequiresOAuthAuthorizationTypeWhenUserIsSet() {
+    SnowflakeSinkBuilder<Long> base = validBuilder()
+        .privateKey(null)
+        .user("test-user")
+        .ingestClientFactory(com.snowflake.labs.streaming.core.SdkIngestClientFactory.INSTANCE)
+        .customizeClient(b -> b.setAuthTokenProvider(() -> {
+          throw new IllegalStateException("provider-invoked");
+        }));
+
+    SnowflakeSink<Long> withoutOAuth = base.build("jwt-default-job");
+    assertThatThrownBy(() ->
+        com.snowflake.labs.streaming.core.IngestClientPool.shared().acquire(withoutOAuth.getClientSpec()))
+        .isInstanceOf(com.snowflake.ingest.streaming.SFException.class)
+        .hasMessageContaining("user must not be set when an auth token provider is configured")
+        .hasNoSuppressedExceptions();
+
+    SnowflakeSink<Long> withOAuth = base.clientProperty("authorization_type", "OAuth").build("oauth-job");
+    assertThatThrownBy(() ->
+        com.snowflake.labs.streaming.core.IngestClientPool.shared().acquire(withOAuth.getClientSpec()))
+        .hasStackTraceContaining("provider-invoked");
+  }
+
+  @Test
   void requiresACallbackAndNonBlankSharingId() {
     assertThatThrownBy(() -> validBuilder().customizeClient(null))
         .hasMessageContaining("customizer");

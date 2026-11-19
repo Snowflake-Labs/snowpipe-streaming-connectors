@@ -246,8 +246,11 @@ builder.url(url).user("FLINK_USER").role("FLINK_INGEST").privateKey(privateKeyPe
 When External OAuth or custom worker-local credential resolution is used instead of `privateKey`,
 pass a serializable `ClientBuilderCustomizer` lambda to `customizeClient(callback)` (for example,
 configuring `authorization_type` and `setAuthTokenProvider(...)` on the SDK builder). `url` and
-`user` are still required; `role` remains optional. The callback runs once per SDK client, after
-connection properties and parameter overrides are applied and before the connector calls `build()`.
+`user` are still required; `role` remains optional. Because `setAuthTokenProvider(...)` leaves the
+SDK's `authorization_type` at its `"JWT"` default (which rejects `user`), OAuth token providers must
+also set `.clientProperty("authorization_type", "OAuth")`. The callback runs once per SDK client,
+after connection properties and parameter overrides are applied and before the connector calls
+`build()`.
 
 - Capture serializable settings, not live clients or the enclosing application configuration.
   Flink serializes the callback and its captures into the job graph. Create credential providers

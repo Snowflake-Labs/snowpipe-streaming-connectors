@@ -109,7 +109,10 @@ public final class SnowflakeSinkBuilder<IN> {
   /**
    * Customizes each SDK client on the task manager, just before it is built. Use it to supply
    * authentication instead of {@link #privateKey(String)}, or to call SDK builder methods directly.
-   * {@link #url(String)}, {@link #user(String)} and {@link #role(String)} still apply.
+   * {@link #url(String)}, {@link #user(String)} and {@link #role(String)} still apply. Because
+   * {@code setAuthTokenProvider(...)} leaves the SDK's {@code authorization_type} at its
+   * {@code "JWT"} default (which rejects {@code user}), OAuth token providers must also set
+   * {@code .clientProperty("authorization_type", "OAuth")}.
    *
    * <p>The callback may be a lambda with arbitrary setup logic. Capture serializable settings, not
    * live clients. Repeated calls replace the previous customization; they do not accumulate.
