@@ -224,7 +224,9 @@ executable PR artifacts, receives no signing or Central secrets, and uploads the
 `release-validation` artifact (seven-day retention) only when invoked for exact-SHA release
 validation. Publishing jobs consume only their own run's validation artifact.
 
-Workflows pin official actions to full commit SHAs. Release Maven plugins are version-pinned; the
+Workflows restrict official actions to the exact references permitted by the Snowflake-Labs
+organization allowlist (full commit SHAs where present in the allowlist, and major-version tags where
+the organization allowlist only permits tag patterns). Release Maven plugins are version-pinned; the
 wrapper verifies its Maven distribution checksum, and builds and consumer checks use strict checksum
 verification. These controls do not establish reproducible builds or assurance against known
 vulnerabilities (CVEs).

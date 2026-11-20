@@ -32,17 +32,21 @@ jobs:
         with:
           ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+      - name: Use preinstalled JDK 21 and Python 3.12
+        run: |
+          : "${JAVA_HOME_21_X64:?JAVA_HOME_21_X64 is not set on this runner}"
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          "$JAVA_HOME_21_X64/bin/java" -version
+          python3 --version
+      - name: Cache Maven repository
+        if: inputs.source_sha == ''
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
-          distribution: temurin
-          java-version: '21'
-          cache: ${{ inputs.source_sha == '' && 'maven' || '' }}
-          cache-dependency-path: |
-            **/pom.xml
-            .mvn/wrapper/maven-wrapper.properties
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-
       - name: Build and verify the reactor without live tests
         env:
           RELEASE_PROFILE: ${{ inputs.source_sha != '' && 'release-artifacts,release-validation' || 'release-artifacts' }}
@@ -66,7 +70,7 @@ jobs:
           python3 scripts/release_artifacts.py consumer --stage target/release
       - name: Retain unsigned release validation output
         if: inputs.source_sha != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v6
         with:
           name: release-validation
           path: target/release/
@@ -74,7 +78,7 @@ jobs:
           retention-days: 7
       - name: Retain test reports
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v6
         with:
           name: java-test-reports
           path: |
@@ -99,9 +103,6 @@ jobs:
         with:
           ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
       - name: Test repository tooling without live dependencies
         run: >-
           env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED
