@@ -2,7 +2,9 @@ package com.snowflake.labs.streaming.core;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -68,8 +70,21 @@ public final class SourceAlignedWriter implements AutoCloseable {
   }
 
   public void flushAndAwaitCommit(Duration timeout) throws IOException, InterruptedException {
-    for (ChannelWriter channel : channels.values()) {
-      channel.flushAndAwaitCommit(timeout);
+    List<ChannelWriter.PendingCommit> pending = new ArrayList<>(channels.size());
+    try {
+      for (ChannelWriter channel : channels.values()) {
+        ChannelWriter.PendingCommit commit = channel.startCommit(timeout);
+        if (commit != null) {
+          pending.add(commit);
+        }
+      }
+      for (ChannelWriter.PendingCommit commit : pending) {
+        commit.complete();
+      }
+    } finally {
+      for (ChannelWriter.PendingCommit commit : pending) {
+        commit.close();
+      }
     }
   }
 

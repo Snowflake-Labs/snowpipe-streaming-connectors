@@ -201,8 +201,9 @@ Named-channel waits enforce a strict per-channel `snowflakeCommitTimeout`. Each 
 coalesces concurrent named-channel waits into periodic batched `getChannelStatus` checks (every
 100 ms by default, up to 1,000 channels per call) and stops polling immediately when no checkpoint
 or end-of-input drain is waiting. That same batch status snapshot supplies post-commit row-error
-inspection without extra per-channel status reads, while source-aligned partitions within a subtask
-still drain sequentially. Size task-manager memory for both JVM heap and SDK native buffers; the
+inspection without extra per-channel status reads, and source-aligned writers flush all dirty
+partition channels before awaiting their commits in the same batch cycle. Size task-manager memory
+for both JVM heap and SDK native buffers; the
 in-flight row-count bound is not a byte limit.
 
 **Named-channel checkpoints last as long as Snowflake's commit.** With `statefulChannels()` or
@@ -290,7 +291,7 @@ Named committed tokens establish progress but do not prove every row was inserte
 | Failure or observation | Elastic AT_LEAST_ONCE / NONE | Stateful AT_LEAST_ONCE / NONE | Source-aligned EXACTLY_ONCE |
 |---|---|---|---|
 | Serializer, client-open or synchronous append error | Fails the task when raised | Same | Same, including position-extractor and ordering errors |
-| Failed acknowledgement or commit | Surfaces during write, drain or the existing deadline timer | Surfaces during commit wait | Same, with sequential per-channel waits |
+| Failed acknowledgement or commit | Surfaces during write, drain or the existing deadline timer | Surfaces during commit wait | Same, across all dirty partition channels |
 | Timeout | Hard per-append `snowflakeAckTimeout`, including idle input and NONE | Strict per-channel `snowflakeCommitTimeout` | Same per channel, not an aggregate deadline |
 | Checkpoint / end of input | AT_LEAST_ONCE drains; NONE skips checkpoint drain; both drain at end of input | Same distinction, waiting for committed tokens | Waits for every open source channel |
 | Server rejection | Not observed by this connector; can occur after acknowledgement | WARN and continue after a successful new-data commit wait; NONE observes only at end of input | Same; restart may skip rejected positions already committed |
