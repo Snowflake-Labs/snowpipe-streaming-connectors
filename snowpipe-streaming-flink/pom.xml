@@ -6,12 +6,12 @@
 
   <parent>
     <groupId>com.snowflake.labs</groupId>
-    <artifactId>snowflake-streaming-connectors-parent</artifactId>
+    <artifactId>snowpipe-streaming-connectors-parent</artifactId>
     <version>0.5.0-SNAPSHOT</version>
   </parent>
 
-  <artifactId>snowflake-streaming-flink</artifactId>
-  <name>Snowflake Streaming Connectors :: Flink</name>
+  <artifactId>snowpipe-streaming-flink</artifactId>
+  <name>Snowpipe Streaming Connectors :: Flink</name>
   <description>Apache Flink Sink V2 for Snowpipe Streaming (high-performance architecture).</description>
 
   <dependencies>

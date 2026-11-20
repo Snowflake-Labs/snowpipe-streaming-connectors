@@ -25,8 +25,8 @@ SOURCE = "b" * 40
 BASE = "c" * 40
 KEY = "D" * 40
 DEPLOYMENT = "12345678-1234-1234-1234-123456789abc"
-REPO = "Snowflake-Labs/snowflake-streaming-connectors"
-RENAMED_REPO = "Snowflake-Labs/snowpipe-streaming-connectors"
+REPO = "Snowflake-Labs/snowpipe-streaming-connectors"
+LEGACY_REPO = "Snowflake-Labs/snowflake-streaming-connectors"
 PARENT = "example-parent"
 CONNECTOR = "example-connector"
 
@@ -228,13 +228,13 @@ class ResolveTests(OfflineTest):
         for configured, expected in (
             (REPO, REPO),
             (REPO.lower(), REPO),
-            (RENAMED_REPO, RENAMED_REPO),
-            (RENAMED_REPO.lower(), RENAMED_REPO),
+            (LEGACY_REPO, LEGACY_REPO),
+            (LEGACY_REPO.lower(), LEGACY_REPO),
         ):
             with patch.dict(os.environ, {"GITHUB_REPOSITORY": configured}):
                 self.assertEqual(release.repository(), expected)
                 self.assertEqual(release_pr.repository(), expected)
-        for repo in ("owner/connectors", "fork/snowflake-streaming-connectors", "fork/snowpipe-streaming-connectors", "", REPO + "/extra"):
+        for repo in ("owner/connectors", "fork/" + LEGACY_REPO.split("/")[1], "fork/snowpipe-streaming-connectors", "", REPO + "/extra"):
             with patch.dict(os.environ, {"GITHUB_REPOSITORY": repo}), patch.object(release, "gh_api") as api:
                 with self.assertRaisesRegex(release.ReleaseError, "canonical"):
                     release.resolve(7)
@@ -707,7 +707,7 @@ class SigningTests(OfflineTest):
             with patch.object(release, "run", return_value=subprocess.CompletedProcess([], 0, url.encode(), b"")):
                 with self.assertRaisesRegex(release.ReleaseError, "exact approved"):
                     release.verify_git_origin()
-        for repo in (REPO, RENAMED_REPO):
+        for repo in (REPO, LEGACY_REPO):
             with patch.dict(os.environ, {"GITHUB_REPOSITORY": repo}), \
                     patch.object(release, "run", return_value=subprocess.CompletedProcess([], 0, f"https://github.com/{repo}.git\n".encode(), b"")) as process:
                 release.verify_git_origin()

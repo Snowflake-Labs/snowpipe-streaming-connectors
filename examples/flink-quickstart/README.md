@@ -20,8 +20,8 @@ and delivery modes, rates and continuous runs.
 Clone the repository and build the connector and example together:
 
 ```bash
-git clone --branch main https://github.com/Snowflake-Labs/snowflake-streaming-connectors.git
-cd snowflake-streaming-connectors
+git clone --branch main https://github.com/Snowflake-Labs/snowpipe-streaming-connectors.git
+cd snowpipe-streaming-connectors
 mvn -pl examples/flink-quickstart -am clean package -DskipTests
 cd examples/flink-quickstart
 ```
@@ -43,7 +43,7 @@ openssl rsa -in ~/flink-quickstart-key/rsa_key.p8 -pubout | grep -v -- '-----' |
 
 This example uses an **unencrypted PKCS#8 key** that only you and the TaskManager container can read.
 If your policy requires encrypted keys or a secret manager, use the connector's
-[TaskManager-side credential customizer](../../snowflake-streaming-flink/docs/reference.md#authentication)
+[TaskManager-side credential customizer](../../snowpipe-streaming-flink/docs/reference.md#authentication)
 in your own job instead.
 
 In Snowsight, open a SQL worksheet as an administrator. Paste [setup.sql](setup.sql), replace
@@ -243,5 +243,4 @@ Report your OS/CPU architecture, Java/Docker versions, failed step (if any), Fli
 verification counts, and the relevant redacted error in a repository issue. Do not send credentials
 or account-specific configuration.
 
-This remains a community preview with the connector's documented
-[limitations](../../snowflake-streaming-flink/docs/reference.md#limitations).
+See the connector's documented [limitations](../../snowpipe-streaming-flink/docs/reference.md#limitations).

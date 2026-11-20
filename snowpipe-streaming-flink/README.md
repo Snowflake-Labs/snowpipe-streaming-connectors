@@ -6,11 +6,11 @@ Write Flink DataStreams to Snowflake with the high-performance architecture of
 ingestion needs no staging files or query warehouse.
 Use a table's default pipe or a named pipe that transforms or clusters incoming data.
 
-> **Community preview.** For experimentation, not a supported production connector. APIs and
-> configuration may change before 1.0. This project is not an official Snowflake product and is not
-> covered by Snowflake Support.
+**Please note** that `snowpipe-streaming-connectors` is a community-developed project, not an
+official Snowflake offering. It comes with no support or warranty. APIs and configuration may
+evolve before 1.0; see [Versioning and releases](../RELEASING.md).
 
-Part of [Snowflake Streaming Connectors](../README.md).
+Part of [Snowpipe Streaming Connectors](../README.md).
 
 ## Contents
 
@@ -38,7 +38,7 @@ Part of [Snowflake Streaming Connectors](../README.md).
 ## Installation
 
 Download the connector JAR and matching POMs from
-[GitHub Releases](https://github.com/Snowflake-Labs/snowflake-streaming-connectors/releases),
+[GitHub Releases](https://github.com/Snowflake-Labs/snowpipe-streaming-connectors/releases),
 or build from source. The connector is not published on Maven Central. The thin JAR requires the
 SDK and runtime dependencies; release notes include local Maven installation commands.
 
@@ -54,7 +54,7 @@ Then add the dependency to your job, using the version installed from the reposi
 ```xml
 <dependency>
   <groupId>com.snowflake.labs</groupId>
-  <artifactId>snowflake-streaming-flink</artifactId>
+  <artifactId>snowpipe-streaming-flink</artifactId>
   <version>0.4.2</version>
 </dependency>
 ```
@@ -162,7 +162,7 @@ See [limitations](docs/reference.md#limitations) and [test coverage](../CONTRIBU
 | Migrating from the classic connector | [Migration guide](docs/reference.md#migrating-from-deltastreamincflink-connector-snowflake) |
 | Build, test or contribute a change | [Contributing](../CONTRIBUTING.md) |
 | Change history and upgrade notes | [Changelog](../CHANGELOG.md) |
-| Versioned artifacts | [GitHub Releases](https://github.com/Snowflake-Labs/snowflake-streaming-connectors/releases) |
+| Versioned artifacts | [GitHub Releases](https://github.com/Snowflake-Labs/snowpipe-streaming-connectors/releases) |
 
 ## License
 

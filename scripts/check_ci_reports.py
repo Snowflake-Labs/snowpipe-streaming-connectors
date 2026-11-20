@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[1]
-REPORTS = ROOT / "snowflake-streaming-flink/target/failsafe-reports"
+REPORTS = ROOT / "snowpipe-streaming-flink/target/failsafe-reports"
 PACKAGE = "com.snowflake.labs.streaming.flink."
 # Review this inventory when adding or removing live cases; missing reports must fail closed.
 LIVE_TESTS = {

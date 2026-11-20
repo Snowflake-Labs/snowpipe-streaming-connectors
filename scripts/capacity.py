@@ -190,7 +190,7 @@ def local(args, run_id=None):
                      "dirty": bool(subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain"], text=True)),
                      "sourceDigests": shared.source_fingerprints()})
     for path in (Path(__file__), Path(screen.__file__), ROOT / "scripts/capacity.Dockerfile",
-                 artifacts.ROOT / "snowflake-streaming-flink/src/test/resources/META-INF/services/org.apache.flink.metrics.reporter.MetricReporterFactory"):
+                 artifacts.ROOT / "snowpipe-streaming-flink/src/test/resources/META-INF/services/org.apache.flink.metrics.reporter.MetricReporterFactory"):
         manifest["sourceDigests"][str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
     shared.write_json(directory / "manifest.json", manifest)
     status = {"state": "INCOMPLETE", "runId": run_id, "workloadValidity": "INCOMPLETE",

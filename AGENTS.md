@@ -11,8 +11,8 @@ sink, and a separate measurement module. Spark and Beam sinks may follow and sho
 ## Layout
 
 ```
-pom.xml                          parent POM: com.snowflake.labs:snowflake-streaming-connectors-parent
-snowflake-streaming-flink/       Flink module (directory name = artifactId)
+pom.xml                          parent POM: com.snowflake.labs:snowpipe-streaming-connectors-parent
+snowpipe-streaming-flink/        Flink module (directory name = artifactId)
   src/main/java/com/snowflake/labs/streaming/
     core/                        engine-agnostic: client pool, channel writer, connection config
     flink/                       Flink Sink, builder and writer
@@ -68,7 +68,7 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
 
 ## Design rules
 
-- **`core` has no Flink imports.** It moves into its own `snowflake-streaming-core` module when a
+- **`core` has no Flink imports.** It moves into its own `snowpipe-streaming-core` module when a
   second engine arrives. Engine modules adapt it; they don't reimplement client or channel logic.
 - **One fixed table/pipe per sink.** Preserve Flink parallelism and all existing delivery modes.
   Dynamic destination routing, multi-pipe coordination and channel-scheduler redesign are out of
@@ -100,7 +100,7 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
   uses lazy per-source-partition channels and fixed-width source tokens. Only initial replay up
   to the open-time committed token is skipped; later non-increasing positions fail the task.
 - **Fail on ingestion errors that escape the SDK.** Handle advisory status-read failures according
-  to the documented [Flink failure matrix](snowflake-streaming-flink/docs/reference.md#errors); do not change that policy implicitly.
+  to the documented [Flink failure matrix](snowpipe-streaming-flink/docs/reference.md#errors); do not change that policy implicitly.
   Never reopen channels in place or speculatively resubmit SDK-owned work: preserve buffered rows
   and let the engine's checkpoint replay recover according to the delivery mode. Restart is not
   repair for rejected rows already passed by committed progress.
@@ -111,10 +111,9 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
   v2 migration adds `statefulChannels()` to preserve prior channel behavior. Don't copy code from
   that project.
 - **Naming.**
-  - Packages: `com.snowflake.labs.streaming.<engine>`.
-  - Artifacts and directories: `snowflake-streaming-<engine>`, with a Scala suffix where the
-    engine needs one, such as `snowflake-streaming-spark_2.13`.
-  - Don't put "snowpipe" in package or artifact names.
+  - Packages: `com.snowflake.labs.streaming.<engine>` (keep "snowpipe" out of Java package names).
+  - Artifacts and directories: `snowpipe-streaming-<engine>`, with a Scala suffix where the
+    engine needs one, such as `snowpipe-streaming-spark_2.13` (parent POM `snowpipe-streaming-connectors-parent`; future shared core `snowpipe-streaming-core`).
   - Branch names, commits, issues, pull requests and examples use general product terms and
     placeholder identifiers (such as `myorg-myaccount` or `.invalid` hosts), never
     organization-specific names, private hostnames or external tracker IDs.
@@ -150,8 +149,8 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
 2. New behaviour has a test. Prefer the fakes in `core/testing`. Add to `SnowflakeSinkIT` when
    the behaviour depends on the real service.
 3. Keep the root README engine-neutral and list only implemented connectors with their status.
-   Update the [Flink reference](snowflake-streaming-flink/docs/reference.md) and
-   [Flink setup guide](snowflake-streaming-flink/README.md) when that connector's behaviour, configuration
+   Update the [Flink reference](snowpipe-streaming-flink/docs/reference.md) and
+   [Flink setup guide](snowpipe-streaming-flink/README.md) when that connector's behaviour, configuration
    or limitations change. Shared build and test guidance belongs in CONTRIBUTING.md. Write
    documentation, comments, commit messages and issue/PR descriptions in direct, declarative prose
    for a general open-source audience: state the technical behavior and configuration, and omit

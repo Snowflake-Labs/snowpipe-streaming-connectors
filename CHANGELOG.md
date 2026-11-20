@@ -1,7 +1,7 @@
 # Changelog
 
 User-visible changes and upgrade notes. Published artifacts and version-specific release notes are on
-[GitHub Releases](https://github.com/Snowflake-Labs/snowflake-streaming-connectors/releases).
+[GitHub Releases](https://github.com/Snowflake-Labs/snowpipe-streaming-connectors/releases).
 
 ## Unreleased
 
@@ -12,6 +12,10 @@ User-visible changes and upgrade notes. Published artifacts and version-specific
 
 ### Changed
 
+- Rename the project and Maven artifacts to `snowpipe-streaming-connectors`
+  (`com.snowflake.labs:snowpipe-streaming-connectors-parent` and
+  `com.snowflake.labs:snowpipe-streaming-flink`, under `snowpipe-streaming-flink/`). Java package
+  names (`com.snowflake.labs.streaming.*`) and public API classes are unchanged.
 - Named-channel checkpoints coalesce concurrent commit waits across subtasks and source-aligned
   partitions per shared SDK client into periodic batched `getChannelStatus` checks (`100 ms` default,
   up to `1,000` channels per call) and reuse the returned `ChannelStatus` for row-error inspection,
@@ -25,7 +29,7 @@ User-visible changes and upgrade notes. Published artifacts and version-specific
 
 - Optional `includeConnectorPushTime()` adds `RECORD_METADATA.SnowflakeConnectorPushTime` after
   serialization and before append. It is off by default; enabling it requires a `RECORD_METADATA`
-  VARIANT or OBJECT column. See [Record metadata](snowflake-streaming-flink/docs/reference.md#record-metadata).
+  VARIANT or OBJECT column. See [Record metadata](snowpipe-streaming-flink/docs/reference.md#record-metadata).
 
 ### Fixed
 
@@ -51,10 +55,10 @@ Upgrade from the `v0.3.0` source tag:
   acknowledgements do not extend deadlines, and SDK futures are retained rather than cancelled.
 - Named-channel waits apply per channel; source-aligned channels wait sequentially.
 - Connector-authored diagnostics omit raw server messages and include operation/target context while
-  retaining original exception causes. See [Errors](snowflake-streaming-flink/docs/reference.md#errors).
+  retaining original exception causes. See [Errors](snowpipe-streaming-flink/docs/reference.md#errors).
 - Record-failure counters include serialization and failed elastic acknowledgements at their origin;
   lifecycle, status-read and cleanup failures use separate counters. `numRecordsOutErrors` aliases
-  `numRecordsSendErrors`. See [Metrics](snowflake-streaming-flink/docs/reference.md#metrics).
+  `numRecordsSendErrors`. See [Metrics](snowpipe-streaming-flink/docs/reference.md#metrics).
 
 ### 0.3.0 source tag
 

@@ -12,8 +12,8 @@ from release_artifacts import reactor
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORIES = (
-    "Snowflake-Labs/snowflake-streaming-connectors",
     "Snowflake-Labs/snowpipe-streaming-connectors",
+    "Snowflake-Labs/snowflake-streaming-connectors",
 )
 REPOSITORY = REPOSITORIES[0]
 FOOTER = "Generated with [Snowflake CoCo](https://docs.snowflake.com/en/user-guide/cortex-code/cortex-code)"

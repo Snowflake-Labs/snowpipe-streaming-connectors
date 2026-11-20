@@ -38,7 +38,7 @@ class QuickstartBuildTest {
     boolean connectorFound = false;
     for (int index = 0; index < dependencies.getLength(); index++) {
       Element dependency = (Element) dependencies.item(index);
-      if ("snowflake-streaming-flink".equals(
+      if ("snowpipe-streaming-flink".equals(
           dependency.getElementsByTagName("artifactId").item(0).getTextContent())) {
         assertEquals("${project.version}",
             dependency.getElementsByTagName("version").item(0).getTextContent());

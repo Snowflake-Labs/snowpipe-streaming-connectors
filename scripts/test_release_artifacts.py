@@ -131,7 +131,7 @@ class ReleaseArtifactsTest(unittest.TestCase):
 
     def test_check_derives_gav_and_ignores_stale_preview_poms(self):
         self.put("preview/old/pom.xml", "not XML")
-        self.put("snowflake-streaming-benchmark/pom.xml", "not XML")
+        self.put("snowpipe-streaming-benchmark/pom.xml", "not XML")
         modules = release.check(self.root)
         self.assertEqual({"groupId": GROUP, "artifactId": "connector", "version": VERSION},
                          modules["connector"].gav)

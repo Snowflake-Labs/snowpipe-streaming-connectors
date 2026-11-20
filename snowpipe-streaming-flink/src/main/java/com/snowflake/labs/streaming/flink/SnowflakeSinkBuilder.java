@@ -35,7 +35,7 @@ import org.apache.flink.connector.base.DeliveryGuarantee;
 @PublicEvolving
 public final class SnowflakeSinkBuilder<IN> {
 
-  static final String APPLICATION = "snowflake-streaming-flink";
+  static final String APPLICATION = "snowpipe-streaming-flink";
   private static final Pattern APP_ID = Pattern.compile("[A-Za-z0-9_\\-]+");
 
   private String url;

@@ -296,7 +296,7 @@ class RepositoryTests(unittest.TestCase):
         self.root = Path(self.temporary.name) / "checkout with spaces"
         self.root.mkdir()
         self.current = "0.5.0-SNAPSHOT"
-        self.paths = ("pom.xml", "snowflake-streaming-core/pom.xml", "snowflake-streaming-flink/pom.xml",
+        self.paths = ("pom.xml", "snowpipe-streaming-core/pom.xml", "snowpipe-streaming-flink/pom.xml",
                       "tools/pom.xml", "tools/benchmark/pom.xml", "examples/pom.xml", "examples/quickstart/pom.xml")
         for relative in self.paths:
             path = self.root / relative
@@ -306,7 +306,7 @@ class RepositoryTests(unittest.TestCase):
             if relative != "pom.xml":
                 parent_name = "release-root" if relative.count("/") == 1 else path.parent.parent.name
                 parent = f"<parent><groupId>test</groupId><artifactId>{parent_name}</artifactId><version>{self.current}</version></parent>"
-            modules = {"pom.xml": ["snowflake-streaming-core", "snowflake-streaming-flink", "tools", "examples"],
+            modules = {"pom.xml": ["snowpipe-streaming-core", "snowpipe-streaming-flink", "tools", "examples"],
                        "tools/pom.xml": ["benchmark"], "examples/pom.xml": ["quickstart"]}.get(relative, [])
             module_xml = "<modules>" + "".join(f"<module>{module}</module>" for module in modules) + "</modules>" if modules else ""
             own = f"<version>{self.current}</version>" if relative == "pom.xml" else ""
@@ -475,7 +475,7 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(list(outside.iterdir()), [])
 
     def test_symlink_pom_refused(self):
-        path = self.root / "snowflake-streaming-core/pom.xml"
+        path = self.root / "snowpipe-streaming-core/pom.xml"
         outside = Path(self.temporary.name) / "outside.xml"
         outside.write_bytes(path.read_bytes())
         path.unlink()
@@ -495,7 +495,7 @@ class RepositoryTests(unittest.TestCase):
         self.mock_maven.assert_not_called()
 
     def test_parent_coordinate_mismatch_rejected(self):
-        path = self.root / "snowflake-streaming-core/pom.xml"
+        path = self.root / "snowpipe-streaming-core/pom.xml"
         path.write_text(path.read_text().replace("<artifactId>release-root</artifactId>",
                                                 "<artifactId>unrelated</artifactId>"))
         self.commit()
@@ -504,9 +504,9 @@ class RepositoryTests(unittest.TestCase):
         self.mock_maven.assert_not_called()
 
     def test_self_parent_cycle_rejected(self):
-        path = self.root / "snowflake-streaming-core/pom.xml"
+        path = self.root / "snowpipe-streaming-core/pom.xml"
         path.write_text(path.read_text().replace("<artifactId>release-root</artifactId>",
-                                                "<artifactId>snowflake-streaming-core</artifactId>")
+                                                "<artifactId>snowpipe-streaming-core</artifactId>")
                         .replace("</parent>", "<relativePath>pom.xml</relativePath></parent>"))
         self.commit()
         with self.assertRaisesRegex(release.ReleaseError, "Cyclic reactor parent"):
@@ -527,7 +527,7 @@ class RepositoryTests(unittest.TestCase):
         (self.root / ".gitignore").write_text("extra/\n")
         self.commit()
         (self.root / "extra").mkdir()
-        template = (self.root / "snowflake-streaming-core/pom.xml").read_text()
+        template = (self.root / "snowpipe-streaming-core/pom.xml").read_text()
         (self.root / "extra/pom.xml").write_text(template)
         with self.assertRaisesRegex(release.ReleaseError, "must be tracked"):
             self.prepare()
