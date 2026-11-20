@@ -419,13 +419,18 @@ def set_maven_version(root, version):
     wrapper = safe_path(root, "mvnw")
     if not wrapper.is_file():
         raise ReleaseError("Missing pinned Maven wrapper")
+    try:
+        plugin = release_artifacts.plugin_version(release_artifacts.xml(safe_path(root, "pom.xml").read_bytes()),
+                                                  "org.codehaus.mojo", "versions-maven-plugin")
+    except (release_artifacts.ReleaseError, OSError) as error:
+        raise ReleaseError(f"Cannot resolve versions-maven-plugin version: {error}") from error
     # Fully qualified goal fixes the plugin version even if prefix resolution changes.
     environment = os.environ.copy()
     for name in ("GH_TOKEN", "GITHUB_TOKEN", "SNOWFLAKE_URL", "SNOWFLAKE_LIVE_VALIDATION",
                  "RECON_LIVE_APPROVED"):
         environment.pop(name, None)
     subprocess.run([str(wrapper), "--batch-mode", "--no-transfer-progress", "--strict-checksums",
-                    "org.codehaus.mojo:versions-maven-plugin:2.23.0:set",
+                    f"org.codehaus.mojo:versions-maven-plugin:{plugin}:set",
                     f"-DnewVersion={version}", "-DprocessAllModules=true",
                     "-DgenerateBackupPoms=false"], cwd=root, check=True, env=environment)
 

@@ -245,10 +245,17 @@ class NextSnapshotTests(unittest.TestCase):
         self.assertEqual(release.plan_next_snapshot("0.5.0-rc.1", "0.5.0-rc.1", "0.5.0-SNAPSHOT"), "update")
 
 
+def versions_plugin_pom(version="<version>2.25.2</version>"):
+    return ('<project xmlns="http://maven.apache.org/POM/4.0.0"><build><pluginManagement><plugins><plugin>'
+            f"<groupId>org.codehaus.mojo</groupId><artifactId>versions-maven-plugin</artifactId>{version}"
+            "</plugin></plugins></pluginManagement></build></project>")
+
+
 class MavenCommandTests(unittest.TestCase):
     def test_pinned_wrapper_command_in_repository_with_spaces(self):
         with tempfile.TemporaryDirectory(prefix="maven command ") as directory:
             root = Path(directory)
+            (root / "pom.xml").write_text(versions_plugin_pom("<version>9.8.7</version>"))
             wrapper = root / "mvnw"
             wrapper.write_text(f"#!{sys.executable}\nimport json, pathlib, sys\n"
                                "pathlib.Path('arguments.json').write_text(json.dumps(sys.argv[1:]))\n")
@@ -259,7 +266,7 @@ class MavenCommandTests(unittest.TestCase):
                 self.assertNotIn("GH_TOKEN", command.call_args.kwargs["env"])
                 self.assertNotIn("GITHUB_TOKEN", command.call_args.kwargs["env"])
             self.assertEqual(json.loads((root / "arguments.json").read_text()), [
-                "--batch-mode", "--no-transfer-progress", "--strict-checksums", "org.codehaus.mojo:versions-maven-plugin:2.23.0:set",
+                "--batch-mode", "--no-transfer-progress", "--strict-checksums", "org.codehaus.mojo:versions-maven-plugin:9.8.7:set",
                 "-DnewVersion=0.5.0-rc.1", "-DprocessAllModules=true", "-DgenerateBackupPoms=false"])
             with self.assertRaises(release.ReleaseError):
                 release.set_maven_version(root, "0.5.0\nbranch=evil")
@@ -267,6 +274,19 @@ class MavenCommandTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError) as raised:
                 release.set_maven_version(root, "0.5.0-SNAPSHOT")
             self.assertEqual(raised.exception.returncode, 7)
+
+    def test_unresolvable_versions_plugin_fails_before_maven(self):
+        for name, pom in {"missing pom": None, "undeclared": versions_plugin_pom("").replace("versions-maven-plugin", "other"),
+                          "property": versions_plugin_pom("<version>${versions.version}</version>")}.items():
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="maven command ") as directory:
+                root = Path(directory)
+                (root / "mvnw").write_text("#!/bin/sh\nexit 0\n")
+                (root / "mvnw").chmod(0o755)
+                if pom is not None:
+                    (root / "pom.xml").write_text(pom)
+                with patch.object(release.subprocess, "run") as command, self.assertRaises(release.ReleaseError):
+                    release.set_maven_version(root, "0.5.0-SNAPSHOT")
+                command.assert_not_called()
 
 
 class RepositoryTests(unittest.TestCase):

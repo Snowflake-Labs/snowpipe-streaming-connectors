@@ -27,6 +27,13 @@ METADATA = """
 <developerConnection>scm:git:ssh://example.invalid/repo.git</developerConnection>
 <url>https://example.invalid/repo</url></scm>
 """
+PLUGINS = {"maven-install-plugin": "3.1.4", "maven-compiler-plugin": "3.16.0", "maven-surefire-plugin": "3.6.1"}
+
+
+def plugin_management(plugins, group="<groupId>org.apache.maven.plugins</groupId>"):
+    return "<build><pluginManagement><plugins>" + "".join(
+        f"<plugin>{group}<artifactId>{name}</artifactId><version>{version}</version></plugin>"
+        for name, version in plugins.items()) + "</plugins></pluginManagement></build>"
 
 
 class ReleaseArtifactsTest(unittest.TestCase):
@@ -42,11 +49,7 @@ class ReleaseArtifactsTest(unittest.TestCase):
              "consumer_fixture": "release/consumer"},
             {"path": "tools/internal", "publish": False},
         ]}
-        self.put("pom.xml", HEADER + f"<groupId>{GROUP}</groupId><artifactId>parent</artifactId>"
-                 f"<version>{VERSION}</version><packaging>pom</packaging>" + METADATA + """
-<properties><flink.version>2.1.3</flink.version><slf4j.version>2.0.17</slf4j.version>
-<junit.version>5.14.4</junit.version></properties>
-<modules><module>connector</module><module>tools/internal</module></modules></project>""")
+        self.put_root(PLUGINS)
         self.put("connector/pom.xml", self.child("connector", "../pom.xml"))
         self.put("tools/internal/pom.xml", self.child("internal", "../../pom.xml"))
         self.put("release/consumer/pom.xml", HEADER + "<groupId>test</groupId>"
@@ -59,6 +62,14 @@ class ReleaseArtifactsTest(unittest.TestCase):
         self.put(".mvn/wrapper/maven-wrapper.properties", "distributionUrl=https://example.invalid/maven.zip\n")
         self.save_inventory()
         self.make_artifacts()
+
+    def put_root(self, plugins):
+        self.put("pom.xml", HEADER + f"<groupId>{GROUP}</groupId><artifactId>parent</artifactId>"
+                 f"<version>{VERSION}</version><packaging>pom</packaging>" + METADATA + """
+<properties><flink.version>2.1.3</flink.version><slf4j.version>2.0.17</slf4j.version>
+<junit.version>5.14.4</junit.version></properties>
+<modules><module>connector</module><module>tools/internal</module></modules>""" + plugin_management(plugins)
+                 + "</project>")
 
     def put(self, path, content):
         target = self.root / path
@@ -289,6 +300,31 @@ class ReleaseArtifactsTest(unittest.TestCase):
         self.assertEqual("preserve", (self.output / "sentinel").read_text())
 
     def test_consumer_installs_only_public_main_artifacts_and_runs_outside_reactor(self):
+        commands = self.run_consumer()
+        self.assertEqual(3, len(commands))
+        installed = [next(arg for arg in command if arg.startswith("-Dfile=")) for command in commands[:2]]
+        self.assertTrue(installed[0].endswith(f"parent-{VERSION}.pom"))
+        self.assertTrue(installed[1].endswith(f"connector-{VERSION}.jar"))
+        self.assertFalse(any("tests.jar" in " ".join(command) or "-am" in command for command in commands))
+        self.assertEqual("test", commands[-1][-1])
+
+    def test_consumer_takes_plugin_versions_from_root_pom(self):
+        bumped = {"maven-install-plugin": "9.1.0", "maven-compiler-plugin": "9.2.0", "maven-surefire-plugin": "9.3.0"}
+        self.put_root(bumped)
+        self.make_artifacts()
+        commands = self.run_consumer()
+        for command in commands[:2]:
+            self.assertIn("org.apache.maven.plugins:maven-install-plugin:9.1.0:install-file", command)
+        self.assertIn("-Dmaven-compiler-plugin.version=9.2.0", commands[-1])
+        self.assertIn("-Dmaven-surefire-plugin.version=9.3.0", commands[-1])
+
+    def test_consumer_fails_before_subprocess_without_declared_plugin(self):
+        self.put_root({"maven-compiler-plugin": "3.16.0", "maven-surefire-plugin": "3.6.1"})
+        self.make_artifacts()
+        with self.assertRaisesRegex(release.ReleaseError, "maven-install-plugin"):
+            self.run_consumer()
+
+    def run_consumer(self):
         self.stage()
         commands = []
 
@@ -313,12 +349,7 @@ class ReleaseArtifactsTest(unittest.TestCase):
                 "SNOWFLAKE_URL": "must-remove", "SNOWFLAKE_LIVE_VALIDATION": "true", "RECON_LIVE_APPROVED": "true"}):
             result = release.consumer(self.root, self.output)
         self.assertEqual(["connector"], result["tested"])
-        self.assertEqual(3, len(commands))
-        installed = [next(arg for arg in command if arg.startswith("-Dfile=")) for command in commands[:2]]
-        self.assertTrue(installed[0].endswith(f"parent-{VERSION}.pom"))
-        self.assertTrue(installed[1].endswith(f"connector-{VERSION}.jar"))
-        self.assertFalse(any("tests.jar" in " ".join(command) or "-am" in command for command in commands))
-        self.assertEqual("test", commands[-1][-1])
+        return commands
 
     def test_consumer_rejects_tampering_before_subprocess(self):
         self.stage()
@@ -382,6 +413,48 @@ class RepositoryInventoryTest(unittest.TestCase):
                    for entry in release.expected_files(modules)}
         self.assertTrue(sources)
         self.assertFalse(any(path.startswith(("examples/", "tools/")) for path in sources), sources)
+
+
+class PluginVersionTest(unittest.TestCase):
+    def root(self, plugins_xml):
+        return release.xml(HEADER + "<build><pluginManagement><plugins>" + plugins_xml
+                           + "</plugins></pluginManagement></build></project>")
+
+    def plugin(self, artifact, version, group="<groupId>org.apache.maven.plugins</groupId>"):
+        return f"<plugin>{group}<artifactId>{artifact}</artifactId>{version}</plugin>"
+
+    def test_reads_literal_version_by_group_and_artifact(self):
+        pom = self.root(self.plugin("maven-compiler-plugin", "<version>3.16.0</version>")
+                        + self.plugin("maven-compiler-plugin", "<version>1.0</version>", "<groupId>other</groupId>"))
+        self.assertEqual("3.16.0", release.plugin_version(pom, "org.apache.maven.plugins", "maven-compiler-plugin"))
+        self.assertEqual("1.0", release.plugin_version(pom, "other", "maven-compiler-plugin"))
+
+    def test_missing_group_defaults_to_maven_plugins(self):
+        pom = self.root(self.plugin("maven-install-plugin", "<version>3.1.4</version>", group=""))
+        self.assertEqual("3.1.4", release.plugin_version(pom, "org.apache.maven.plugins", "maven-install-plugin"))
+
+    def test_ignores_plugins_outside_plugin_management(self):
+        pom = release.xml(HEADER + "<build><plugins>" + self.plugin("maven-install-plugin", "<version>3.1.4</version>")
+                          + "</plugins></build></project>")
+        with self.assertRaisesRegex(release.ReleaseError, "does not declare"):
+            release.plugin_version(pom, "org.apache.maven.plugins", "maven-install-plugin")
+
+    def test_rejects_missing_duplicate_and_non_literal_versions(self):
+        cases = {
+            "missing": ("", "does not declare"),
+            "duplicate": (self.plugin("maven-install-plugin", "<version>3.1.4</version>") * 2, "more than once"),
+            "property": (self.plugin("maven-install-plugin", "<version>${install.version}</version>"), "literal"),
+            "range": (self.plugin("maven-install-plugin", "<version>[3.1,4.0)</version>"), "literal"),
+            "empty": (self.plugin("maven-install-plugin", "<version> </version>"), "literal"),
+            "absent": (self.plugin("maven-install-plugin", ""), "literal"),
+        }
+        for name, (plugins, message) in cases.items():
+            with self.subTest(name), self.assertRaisesRegex(release.ReleaseError, message):
+                release.plugin_version(self.root(plugins), "org.apache.maven.plugins", "maven-install-plugin")
+
+    def test_install_goal_is_fully_qualified(self):
+        pom = self.root(self.plugin("maven-install-plugin", "<version>3.1.4</version>"))
+        self.assertEqual("org.apache.maven.plugins:maven-install-plugin:3.1.4:install-file", release.install_goal(pom))
 
 
 if __name__ == "__main__":
