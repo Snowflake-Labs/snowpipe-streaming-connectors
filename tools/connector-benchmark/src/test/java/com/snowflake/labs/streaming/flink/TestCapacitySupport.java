@@ -40,7 +40,8 @@ final class TestCapacitySupport {
     return sample;
   }
   static void export(Path output) {
-    if (CapacityLive.enabled() && !Boolean.getBoolean("capacity.packaged.smoke")) { return; }
+    if (CapacityLive.enabled() && !Boolean.getBoolean("capacity.packaged.smoke")
+        && !Boolean.getBoolean("capacity.offline")) { return; }
     List<Map<String, Object>> rows = new ArrayList<>();
     List<Map<String, Object>> rejected = new ArrayList<>();
     try {
