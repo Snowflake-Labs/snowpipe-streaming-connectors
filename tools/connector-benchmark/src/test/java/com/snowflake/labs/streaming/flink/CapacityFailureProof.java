@@ -31,8 +31,13 @@ public final class CapacityFailureProof {
       entry.setAccessible(true);
       entry.invoke(null);
     }
+    java.util.Properties build = new java.util.Properties();
+    try (var input = CapacityFailureProof.class.getResourceAsStream("/benchmark-build.properties")) {
+      if (input == null) { throw new IllegalStateException("Missing build versions"); }
+      build.load(input);
+    }
     CapacityWorkload.write(CapacityProcess.directory().resolve("native-bootstrap.json"),
-        Map.of("sdk", "1.8.1", "level", System.getProperty("SS_LOG_LEVEL"),
+        Map.of("sdk", build.getProperty("sdk"), "level", System.getProperty("SS_LOG_LEVEL"),
             "target", System.getProperty("SS_LOG_TARGET"), "clientCreated", false));
     CapacityConfig config = CapacityLive.config();
     String run = CapacityLive.plan().path("runId").asText();

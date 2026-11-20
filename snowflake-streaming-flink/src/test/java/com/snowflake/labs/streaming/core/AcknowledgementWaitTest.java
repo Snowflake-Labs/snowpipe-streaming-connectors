@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -256,21 +257,54 @@ class AcknowledgementWaitTest {
   }
 
   @Test
-  void hungSdkCommitWaitIsBoundedByTheGraceGuard() throws Exception {
-    try (ChannelWriter writer = ChannelWriter.open(pool, spec, "app_0")) {
-      client().holdCommits = true;
-      client().stallCommitWaits = true;
+  void hungBulkObservationTimesOutWithoutCancellingInFlightPoll() throws Exception {
+    ChannelWriter writer = ChannelWriter.open(pool, spec, "app_0");
+    FakeIngestClient client = client();
+    CompletableFuture<Void> release = new CompletableFuture<>();
+    CountDownLatch entered = new CountDownLatch(1);
+    client.batchStatus = names -> {
+      entered.countDown();
+      release.join();
+      return client.batchSnapshot(names);
+    };
+    try {
       writer.append(row(1));
       long start = System.nanoTime();
-      assertThatThrownBy(() -> writer.flushAndAwaitCommit(Duration.ofMillis(50)))
-          .isInstanceOf(IOException.class)
-          .hasMessageStartingWith("Timed out after PT0.05S waiting for Snowflake to commit offset token 1 on"
-              + " channel app_0 (last committed 0); the SDK commit wait did not complete")
-          .hasMessageContaining("sdkFutureGuard=PT5S").hasMessageContaining("elapsedMs=")
+      Future<Object> flushing = executor.submit(() -> {
+        writer.flushAndAwaitCommit(Duration.ofSeconds(1));
+        return null;
+      });
+      assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+      assertThatThrownBy(() -> flushing.get(5, TimeUnit.SECONDS))
+          .cause().isInstanceOf(IOException.class)
+          .hasMessageStartingWith("Timed out after PT1S waiting for Snowflake to commit offset token 1 on"
+              + " channel app_0 (last committed 0)")
+          .hasMessageNotContaining("sdkFutureGuard").hasMessageContaining("elapsedMs=")
           .hasCauseInstanceOf(TimeoutException.class);
-      assertThat(elapsedMillis(start)).isBetween(5_000L, 15_000L);
-      assertThat(client().channel("app_0").pendingCommitWait()).isNotCancelled();
+      assertThat(elapsedMillis(start)).isLessThan(5_000L);
+      assertThat(release).isNotDone().isNotCancelled();
+      assertThat(writer.getLastCommittedOffset()).isZero();
+      writer.close();
+      assertThat(pool.leaseCount(spec)).isZero();
+      assertThat(client.isClosed()).isFalse();
+      assertThat(client.batchStatusCalls).hasValue(1);
+      assertThat(client.channel("app_0").commitWaitCalls).isZero();
+      assertThat(client.channel("app_0").statusReads).isZero();
+    } finally {
+      release.complete(null);
+      writer.close();
+      awaitClientClosed(client);
     }
+    assertThat(writer.getLastCommittedOffset()).isZero();
+    assertThat(pool.leaseCount(spec)).isZero();
+  }
+
+  private static void awaitClientClosed(FakeIngestClient client) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (!client.isClosed() && System.nanoTime() < deadline) {
+      Thread.sleep(5);
+    }
+    assertThat(client.isClosed()).isTrue();
   }
 
   @Test
@@ -304,22 +338,18 @@ class AcknowledgementWaitTest {
   void sdkCommitFailureOnSourceChannelKeepsTheSdkCause() throws Exception {
     try (SourceAlignedWriter writer = new SourceAlignedWriter(pool, spec, "app")) {
       writer.append(row(1), "p0", token(1));
-      client().holdCommits = true;
-      client().stallCommitWaits = true;
-      AtomicReference<Thread> thread = new AtomicReference<>();
-      Future<Object> flushing = submit(thread, () -> {
-        writer.flushAndAwaitCommit(Duration.ofMinutes(2));
-        return null;
-      });
-      awaitWaiting(thread);
+      FakeIngestClient client = client();
       SFException original = new SFException(ErrorCode.INVALID_CHANNEL_ERROR, "channel invalidated");
-      client().channel("app_p0").pendingCommitWait().completeExceptionally(original);
-      assertThatThrownBy(() -> flushing.get(5, TimeUnit.SECONDS))
-          .cause().isInstanceOf(IOException.class)
+      client.batchStatus = names -> { throw original; };
+      assertThatThrownBy(() -> writer.flushAndAwaitCommit(Duration.ofSeconds(5)))
+          .isInstanceOf(IOException.class)
           .hasMessageContaining("Waiting for Snowflake to commit offset token " + token(1)
               + " on channel app_p0 (last committed none) failed:")
           .hasMessageContaining("sdkCode=InvalidChannelError")
           .hasCause(original);
+      assertThat(client.batchStatusCalls).hasValue(1);
+      assertThat(client.channel("app_p0").commitWaitCalls).isZero();
+      assertThat(client.channel("app_p0").statusReads).isZero();
     }
   }
 
@@ -355,31 +385,51 @@ class AcknowledgementWaitTest {
           .isInstanceOf(IOException.class)
           .hasMessageStartingWith("Waiting for Snowflake to commit offset token 1 on channel app_0"
               + " (last committed 0) failed:")
+          .hasMessageContaining("sdkCode=ClosedChannelError")
           .hasCauseInstanceOf(SFException.class);
       closer.get(5, TimeUnit.SECONDS);
       assertThat(writer.getLastCommittedOffset()).isZero();
+      assertThat(client().channel("app_0").commitWaitCalls).isZero();
+      assertThat(client().channel("app_0").statusReads).isZero();
     }
   }
 
   @Test
   void interruptedNamedCommitWaitPropagatesWithoutCancellingSdkFuture() throws Exception {
     ChannelWriter writer = ChannelWriter.open(pool, spec, "app_0");
-    client().holdCommits = true;
-    client().stallCommitWaits = true;
+    FakeIngestClient client = client();
+    client.holdCommits = true;
+    CompletableFuture<Void> release = new CompletableFuture<>();
+    CountDownLatch entered = new CountDownLatch(1);
+    client.batchStatus = names -> {
+      entered.countDown();
+      release.join();
+      return client.batchSnapshot(names);
+    };
     writer.append(row(1));
     AtomicReference<Thread> thread = new AtomicReference<>();
     Future<Object> flushing = submit(thread, () -> {
       writer.flushAndAwaitCommit(Duration.ofMinutes(2));
       return null;
     });
-    awaitWaiting(thread);
-    thread.get().interrupt();
-    assertThatThrownBy(() -> flushing.get(5, TimeUnit.SECONDS))
-        .cause().isInstanceOf(InterruptedException.class);
-    assertThat(client().channel("app_0").pendingCommitWait()).isNotDone().isNotCancelled();
-    assertThat(writer.getLastCommittedOffset()).isZero();
-    writer.close();
+    try {
+      assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+      thread.get().interrupt();
+      assertThatThrownBy(() -> flushing.get(5, TimeUnit.SECONDS))
+          .cause().isInstanceOf(InterruptedException.class);
+      assertThat(release).isNotDone().isNotCancelled();
+      assertThat(writer.getLastCommittedOffset()).isZero();
+      writer.close();
+      assertThat(pool.leaseCount(spec)).isZero();
+      assertThat(client.isClosed()).isFalse();
+      assertThat(client.channel("app_0").commitWaitCalls).isZero();
+      assertThat(client.channel("app_0").statusReads).isZero();
+    } finally {
+      release.complete(null);
+      writer.close();
+      awaitClientClosed(client);
+    }
     assertThat(pool.leaseCount(spec)).isZero();
-    assertThat(client().isClosed()).isTrue();
+    assertThat(release).isCompleted().isNotCancelled();
   }
 }

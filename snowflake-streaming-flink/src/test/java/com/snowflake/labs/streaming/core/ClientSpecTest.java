@@ -1,6 +1,7 @@
 package com.snowflake.labs.streaming.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.snowflake.labs.streaming.core.testing.FakeIngestClient;
 import com.snowflake.labs.streaming.core.testing.FakeIngestClientFactory;
@@ -8,8 +9,10 @@ import com.snowflake.labs.streaming.core.testing.TestKeys;
 import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import org.apache.flink.util.InstantiationUtil;
 import org.junit.jupiter.api.Test;
 
 class ClientSpecTest {
@@ -17,6 +20,34 @@ class ClientSpecTest {
     return new ClientSpec("app", new ConnectionConfig("acct.snowflakecomputing.com", "u", "r",
         TestKeys.pkcs8Pem(), null), new ChannelTarget("DB", "PUBLIC", "T", null),
         properties, overrides, "test", FakeIngestClientFactory.INSTANCE);
+  }
+
+  private static ClientSpec spec(Duration pollInterval) {
+    return new ClientSpec("app", new ConnectionConfig("acct.snowflakecomputing.com", "u", "r",
+        TestKeys.pkcs8Pem(), null), new ChannelTarget("DB", "PUBLIC", "T", null),
+        Map.of(), Map.of(), "test", FakeIngestClientFactory.INSTANCE, pollInterval);
+  }
+
+  @Test
+  void pollIntervalDefaultsValidationIdentityAndSerialization() throws Exception {
+    ClientSpec defaults = spec(Map.of(), Map.of());
+    ClientSpec explicitDefault = spec(Duration.ofMillis(100));
+    ClientSpec custom = spec(Duration.ofMillis(500));
+    assertThat(defaults.getCommitStatusPollInterval()).isEqualTo(Duration.ofMillis(100));
+    assertThat(defaults).isEqualTo(explicitDefault).hasSameHashCodeAs(explicitDefault);
+    assertThat(custom.getCommitStatusPollInterval()).isEqualTo(Duration.ofMillis(500));
+    assertThat(custom).isNotEqualTo(defaults);
+    ClientSpec copy = InstantiationUtil.clone(custom, getClass().getClassLoader());
+    assertThat(copy).isEqualTo(custom).hasSameHashCodeAs(custom);
+    assertThat(copy.getCommitStatusPollInterval()).isEqualTo(Duration.ofMillis(500));
+
+    assertThatThrownBy(() -> spec((Duration) null))
+        .isInstanceOf(NullPointerException.class).hasMessageContaining("commitStatusPollInterval");
+    for (Duration invalid : List.of(Duration.ZERO, Duration.ofMillis(-1), Duration.ofNanos(999_999),
+        Duration.ofSeconds(1).plusNanos(1), Duration.ofSeconds(Long.MAX_VALUE))) {
+      assertThatThrownBy(() -> spec(invalid))
+          .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("commitStatusPollInterval");
+    }
   }
 
   @Test

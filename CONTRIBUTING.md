@@ -101,10 +101,12 @@ distribution URL, update its SHA-256 checksum from the verified Apache distribut
 ## Flink test coverage and evidence
 
 The offline build runs unit and Flink MiniCluster tests against in-memory SDK fakes, covering held or
-failed appends, per-append deadlines, idle-input failures, out-of-order elastic acknowledgements, failed commit waits,
-interruption and job cancellation, restart replay, source-position ordering, channel reuse at different
-parallelism, and worker-side customizers. Tests also separate simulated durability from materialization/rejection
-and verify diagnostic safety, status uncertainty and writer-attempt-local counters.
+failed appends, per-append deadlines, idle-input failures, out-of-order elastic acknowledgements,
+batched named-channel commit-status polling, failed commit waits, interruption and job cancellation,
+restart replay, source-position ordering, channel reuse at different parallelism, and worker-side
+customizers. Tests also separate
+simulated durability from materialization/rejection and verify diagnostic safety, status uncertainty
+and writer-attempt-local counters.
 These are deterministic connector tests, not live verification of SDK retry behavior or server
 status freshness.
 

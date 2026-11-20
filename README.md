@@ -21,8 +21,7 @@ see the [changelog](CHANGELOG.md) for changes and upgrade notes.
 
 All published connectors share one project release version, independent of the engine versions they
 support. Install only the connector you need. See [Versioning and releases](RELEASING.md) for the
-shared compatibility policy and automated release process. Publication remains disabled until an
-administrator completes the activation prerequisites in that guide.
+shared compatibility policy and automated release process.
 
 ## Development
 

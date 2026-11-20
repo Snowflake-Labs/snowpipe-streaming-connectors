@@ -13,6 +13,7 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ConcurrentHashMap;
@@ -169,7 +170,7 @@ class SnowflakeSinkMiniClusterTest {
     env.enableCheckpointing(60_000);
     env.fromSequence(1, RECORDS).setParallelism(1)
         .map(new PartitionRecords(true)).setParallelism(1)
-        .keyBy(record -> record.f0).sinkTo(exactlyOnceSink("exact"));
+        .keyBy(record -> record.f0).sinkTo(exactlyOnceSink("exact", Duration.ofMinutes(2)));
     env.execute("exactly once recovery");
     assertThat(FailOnce.FAILED.get()).isTrue();
     assertThat(PartitionRecords.REPLAYED.get()).isPositive();
@@ -360,23 +361,27 @@ class SnowflakeSinkMiniClusterTest {
   @Test
   void cancellingAJobBlockedOnAHungCommitWaitReleasesTheClient() throws Exception {
     FakeIngestClientFactory.holdCommits = true;
-    FakeIngestClientFactory.stallCommitWaits = true;
     StreamExecutionEnvironment env = env();
     env.setParallelism(1);
     // The default two-minute commit wait: only cancellation can end it within the test.
     env.fromSequence(1, 1_000_000).map(new Throttle())
         .sinkTo(SnowflakeSinkBuilderTest.validBuilder().statefulChannels().build("hung"));
-    JobClient job = env.executeAsync("hung commit wait");
+    JobClient job = env.executeAsync("hung bulk commit observation");
+    CompletableFuture<Void> release = new CompletableFuture<>();
     try {
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-      while (System.nanoTime() < deadline && (FakeIngestClientFactory.created().isEmpty()
-          || FakeIngestClientFactory.created().get(0).channel("hung_0") == null
-          || FakeIngestClientFactory.created().get(0).channel("hung_0").pendingCommitWait() == null)) {
+      while (System.nanoTime() < deadline && FakeIngestClientFactory.created().isEmpty()) {
         Thread.sleep(5);
       }
       FakeIngestClient client = FakeIngestClientFactory.created().get(0);
-      CompletableFuture<Void> pending = client.channel("hung_0").pendingCommitWait();
-      assertThat(pending).isNotNull();
+      CountDownLatch entered = new CountDownLatch(1);
+      client.batchStatus = names -> {
+        entered.countDown();
+        release.join();
+        return client.batchSnapshot(names);
+      };
+      assertThat(entered.await(30, TimeUnit.SECONDS)).isTrue();
+      int calls = client.batchStatusCalls.get();
 
       long start = System.nanoTime();
       job.cancel().get(30, TimeUnit.SECONDS);
@@ -385,12 +390,27 @@ class SnowflakeSinkMiniClusterTest {
         Thread.sleep(10);
       }
       assertThat(job.getJobStatus().get(10, TimeUnit.SECONDS)).isEqualTo(JobStatus.CANCELED);
+      assertThat(release).isNotDone().isNotCancelled();
+      assertThat(client.isClosed()).isFalse();
+      assertThat(client.batchStatusCalls).hasValue(calls);
+      assertThat(client.channel("hung_0").commitWaitCalls).isZero();
+      assertThat(client.channel("hung_0").statusReads).isZero();
+      release.complete(null);
+      while (System.nanoTime() - start < TimeUnit.SECONDS.toNanos(30) && !client.isClosed()) {
+        Thread.sleep(10);
+      }
       assertThat(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - start)).isLessThan(30);
       assertThat(client.isClosed()).isTrue();
-      assertThat(pending).isNotDone().isNotCancelled();
+      assertThat(release).isDone().isNotCancelled();
       assertThat(FakeSnowflake.totalCommittedRows()).isZero();
     } finally {
+      release.complete(null);
       cancelIfRunning(job);
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      while (System.nanoTime() < deadline
+          && FakeIngestClientFactory.created().stream().anyMatch(client -> !client.isClosed())) {
+        Thread.sleep(5);
+      }
     }
   }
 

@@ -76,11 +76,14 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
 - **No warehouse dependency.** Use the SDK for runtime ingestion and status inspection, not
   SQL/JDBC queries of destination tables, error tables or metadata views. Keep reconciliation and
   rejected-row repair outside the sink.
-- **SDK-owned transport, buffering and retries.** Do not duplicate this machinery. SDK status
-  inspection is distinct from warehouse querying, but does not justify new polling or an observer
-  client. Evaluate blocking, shared-client effects and observation scope before proposing either.
+- **SDK-owned transport, buffering and retries.** Do not duplicate this machinery. For named
+  channels, coalesce commit waits per shared client with single-flight periodic
+  `client.getChannelStatus(List<String>)` batches (up to 1,000 channels, stopping immediately when
+  idle) and reuse the returned `ChannelStatus` for rejection inspection; do not poll elastic status
+  or create a separate observer client.
 - **Share SDK clients per pipe and matching configuration within a JVM.** `IngestClientPool`
-  keys include logical clientId, connection settings, callback presence, properties and overrides.
+  keys include logical clientId, connection settings, callback presence, properties, overrides and
+  `commitStatusPollInterval` (normalized to the 100 ms default on elastic-only sinks).
   clientId defaults to appId, works without a customizer, and prefixes unique runtime SDK names.
   appId independently owns stable channel names. Clients own native buffers.
 - **Guarantee first.** Default at-least-once uses the shared elastic channel, with bounded
@@ -118,7 +121,7 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
 - **Java 11 source level** in shared code, which is the SDK's minimum. An engine module may raise
   it.
 
-## SDK facts verified against 1.8.1
+## SDK facts verified against 1.9.3
 
 - **Client builders.** `SnowflakeStreamingIngestClientFactory.tableBuilder(client, db, schema,
   table)` targets the table's default pipe, `<TABLE>-STREAMING`. `builder(...)` takes a pipe name.
@@ -129,12 +132,14 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
   - `clientProperty` routes to `setProperties`; `parameterOverride` to `setParameterOverrides`.
     Serializable lambdas (`customizeClient(callback)`) run on the task manager after these setters, before
     `build()`. Do not add unreleased SDK calls to the connector; applications own their
-    customizer's compatibility. Authentication is `privateKey`, a customizer, or both; there is
-    no separate connection object, so `url`, `user` and `role` are always builder settings.
+    customizer's compatibility. Authentication is `privateKey`, a customizer (such as
+    `builder.setAuthTokenProvider(...)`), or both; `url` and `user` are always required.
     The non-secret sink clientId controls pooling; different credentials or callback behavior require
     different IDs. Capture settings only, not a live SDK/provider client.
-- **Channel calls.** `channel.waitForCommit(Predicate<String>, Duration)` waits for a committed
-  offset token. `ChannelStatus.getRowsErrorCount()` reports rows the server rejected.
+- **Channel calls.** `client.getChannelStatus(List<String>)` reads the SDK's native status cache for
+  up to 1,000 named channels per JNI call (which the SDK refreshes in 100-channel HTTP requests, with
+  a 300-second cold-entry initialization timeout and client invalidation after 5 failed refresh
+  cycles); `ChannelStatus.getRowsErrorCount()` reports rows the server rejected.
 - **Errors.** `SFException.getErrorCodeName()` returns names like `InvalidChannelError`, not the
   enum constant names.
 

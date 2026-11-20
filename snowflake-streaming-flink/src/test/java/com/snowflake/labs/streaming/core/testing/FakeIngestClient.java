@@ -1,5 +1,6 @@
 package com.snowflake.labs.streaming.core.testing;
 
+import com.snowflake.ingest.streaming.ChannelStatus;
 import com.snowflake.ingest.streaming.ChannelStatusBatch;
 import com.snowflake.ingest.streaming.OpenChannelResult;
 import com.snowflake.ingest.streaming.SFException;
@@ -12,6 +13,8 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 /** Fake SDK client backed by {@link FakeSnowflake}. */
 public final class FakeIngestClient implements SnowflakeStreamingIngestClient {
@@ -36,6 +39,9 @@ public final class FakeIngestClient implements SnowflakeStreamingIngestClient {
   public volatile RuntimeException closeFailure;
   public int openCalls;
   public int closeCalls;
+  public final AtomicInteger batchStatusCalls = new AtomicInteger();
+  public volatile RuntimeException batchStatusFailure;
+  public volatile Function<List<String>, ChannelStatusBatch> batchStatus;
 
   /** When set, unsatisfied commit waits stay pending instead of timing out, like a hung SDK. */
   public volatile boolean stallCommitWaits = FakeIngestClientFactory.stallCommitWaits;
@@ -137,7 +143,21 @@ public final class FakeIngestClient implements SnowflakeStreamingIngestClient {
 
   @Override
   public ChannelStatusBatch getChannelStatus(List<String> channelNames) {
-    throw new UnsupportedOperationException();
+    batchStatusCalls.incrementAndGet();
+    RuntimeException failure = batchStatusFailure;
+    if (failure != null) {
+      throw failure;
+    }
+    Function<List<String>, ChannelStatusBatch> response = batchStatus;
+    return response == null ? batchSnapshot(channelNames) : response.apply(List.copyOf(channelNames));
+  }
+
+  public ChannelStatusBatch batchSnapshot(List<String> channelNames) {
+    Map<String, ChannelStatus> statuses = new HashMap<>();
+    for (String channelName : channelNames) {
+      statuses.put(channelName, FakeSnowflake.channel(channelName).status(database, schema, pipe));
+    }
+    return new ChannelStatusBatch(statuses);
   }
 
   @Override

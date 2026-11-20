@@ -25,7 +25,7 @@ sink setup, start with the [README](../README.md).
 | `user` | yes | Snowflake user. |
 | `role` | no | Role to ingest with. Defaults to the user's default role. |
 | `clientId` | no | Non-secret logical client identity and SDK name prefix; defaults to `build(appId)`. Matching IDs, targets and settings share a client within a JVM. Independent of channel names. |
-| `privateKey` | without `customizeClient` | PKCS#8 private key, as PEM or base64. |
+| `privateKey` | yes, unless External OAuth is used | PKCS#8 private key, as PEM or base64. |
 | `keyPassphrase` | no | Passphrase for an encrypted private key. |
 | `database`, `schema`, `table` | yes | Target table. |
 | `pipe` | no | Named pipe to stream through. Defaults to the table's default pipe, `<TABLE>-STREAMING`. Quote case-sensitive names, for example `"\"events_pipe\""`. |
@@ -34,9 +34,10 @@ sink setup, start with the [README](../README.md).
 | `statefulChannels()` | no | Opts into one ordered named channel per subtask. Redundant with `exactlyOnce`. |
 | `includeConnectorPushTime()` | no | Adds `RECORD_METADATA.SnowflakeConnectorPushTime` to every row. Off by default. See [Record metadata](#record-metadata). |
 | `exactlyOnce(extractor)` | no | Enables source-aligned exactly-once and implies stateful channels. Cannot combine with `NONE`. |
-| `customizeClient(callback)` | without `privateKey` | Runs a serializable lambda on the SDK builder before building each client. See [Authentication](#authentication). |
+| `customizeClient(callback)` | no | Advanced: runs a serializable lambda on the SDK builder before building each client (for example, when External OAuth is used instead of `privateKey`). See [Authentication](#authentication). |
 | `snowflakeAckTimeout` | no | Elastic modes only: fixed time from each append submission to its durable acknowledgement, including during idle input and with `NONE` (default 10 minutes). Other acknowledgements do not reset it. |
 | `snowflakeCommitTimeout` | no | Named-channel modes only: fixed deadline per channel's commit wait (default 2 minutes). |
+| `commitStatusPollInterval` | no | Advanced; default 100 ms suits most workloads and rarely needs adjustment; ignored by elastic-only sinks. |
 | `clientProperty(key, value)` | no | Passes to SDK `setProperties`, overriding the sink's own property with the same name. |
 | `parameterOverride(key, value)` | no | Passes to SDK `setParameterOverrides`, separately from client properties. |
 | `build(appId)` | yes | Builds the sink. `appId` names its channels. See [Channels](#channels). |
@@ -196,10 +197,13 @@ An elastic drain retains every append's original deadline rather than starting a
 fail otherwise healthy ingestion. Do not use earlier progress-timeout probe results to select a
 minimum for this per-append contract.
 
-Named-channel waits use `snowflakeCommitTimeout`: the SDK receives that deadline, and the sink allows
-five more seconds for an SDK future that never completes. Source-aligned channels are waited on
-sequentially, so allow for the sum of their waits, not just one channel's timeout. Size task-manager
-memory for both JVM heap and SDK native buffers; the in-flight row-count bound is not a byte limit.
+Named-channel waits enforce a strict per-channel `snowflakeCommitTimeout`. Each shared SDK client
+coalesces concurrent named-channel waits into periodic batched `getChannelStatus` checks (every
+100 ms by default, up to 1,000 channels per call) and stops polling immediately when no checkpoint
+or end-of-input drain is waiting. That same batch status snapshot supplies post-commit row-error
+inspection without extra per-channel status reads, while source-aligned partitions within a subtask
+still drain sequentially. Size task-manager memory for both JVM heap and SDK native buffers; the
+in-flight row-count bound is not a byte limit.
 
 **Named-channel checkpoints last as long as Snowflake's commit.** With `statefulChannels()` or
 `exactlyOnce`, each checkpoint blocks the writer, and any operator chained to it, until Snowflake
@@ -239,19 +243,21 @@ Use a new `appId` when switching between subtask-sequence and source-position to
 builder.url(url).user("FLINK_USER").role("FLINK_INGEST").privateKey(privateKeyPem);
 ```
 
-Use `customizeClient(callback)` to resolve runtime credentials or configure the SDK builder on the
-task manager. `ClientBuilderCustomizer` is a serializable functional interface. The callback runs
-once per SDK client, after connection properties and parameter overrides are applied and before
-the connector calls `build()`.
+When External OAuth or custom worker-local credential resolution is used instead of `privateKey`,
+pass a serializable `ClientBuilderCustomizer` lambda to `customizeClient(callback)` (for example,
+configuring `authorization_type` and `setAuthTokenProvider(...)` on the SDK builder). `url` and
+`user` are still required; `role` remains optional. Because `setAuthTokenProvider(...)` leaves the
+SDK's `authorization_type` at its `"JWT"` default (which rejects `user`), OAuth token providers must
+also set `.clientProperty("authorization_type", "OAuth")`. The callback runs once per SDK client,
+after connection properties and parameter overrides are applied and before the connector calls
+`build()`.
 
 - Capture serializable settings, not live clients or the enclosing application configuration.
   Flink serializes the callback and its captures into the job graph. Create credential providers
   and library clients inside the callback.
 - The callback can contain multiple statements. It configures the builder; do not call `build()` there.
 - Repeated `customizeClient` calls replace the callback rather than composing it.
-- Use only APIs available in the SDK you deploy. The declared SDK dependency is 1.8.1; it does not
-  provide a token-provider API. Applications supplying an alternate SDK must compile and test their
-  customizer against that exact version. No token-provider compatibility is implied.
+- Use only APIs available in the SDK you deploy (declared baseline `1.9.3`).
 
 ## Client identity and sharing
 
@@ -285,10 +291,10 @@ Named committed tokens establish progress but do not prove every row was inserte
 |---|---|---|---|
 | Serializer, client-open or synchronous append error | Fails the task when raised | Same | Same, including position-extractor and ordering errors |
 | Failed acknowledgement or commit | Surfaces during write, drain or the existing deadline timer | Surfaces during commit wait | Same, with sequential per-channel waits |
-| Timeout | Hard per-append `snowflakeAckTimeout`, including idle input and NONE | Per-channel `snowflakeCommitTimeout`, plus five-second SDK-future guard | Same per channel, not an aggregate deadline |
+| Timeout | Hard per-append `snowflakeAckTimeout`, including idle input and NONE | Strict per-channel `snowflakeCommitTimeout` | Same per channel, not an aggregate deadline |
 | Checkpoint / end of input | AT_LEAST_ONCE drains; NONE skips checkpoint drain; both drain at end of input | Same distinction, waiting for committed tokens | Waits for every open source channel |
 | Server rejection | Not observed by this connector; can occur after acknowledgement | WARN and continue after a successful new-data commit wait; NONE observes only at end of input | Same; restart may skip rejected positions already committed |
-| Status-read failure after commit | No connector status polling | WARN: rejection state UNKNOWN; commit remains successful | Same |
+| Status inspection failure after commit | No elastic status polling | WARN: rejection state UNKNOWN; commit remains successful | Same |
 | Close / cancellation | Release lease; retain SDK futures; cancel only Flink timer | Close named channel without waiting for flush, then release lease | Close owned channels and release leases |
 
 The connector does not add transport retries or reopen failed channels in place. The SDK owns
@@ -301,7 +307,7 @@ The [named-channel documentation](https://docs.snowflake.com/en/user-guide/snowp
 describes SDK send retries for HTTP 408, 429 and 5xx; the
 [elastic documentation](https://docs.snowflake.com/en/user-guide/snowpipe-streaming/snowpipe-streaming-elastic-channels-error-handling)
 describes internal transient network/service retries. The local tests inject errors after the SDK
-boundary; they do not verify native SDK 1.8.1 retry schedules or limits. Generic retry/reopen examples
+boundary; they do not verify native SDK 1.9.3 retry schedules or limits. Generic retry/reopen examples
 in those docs are not instructions to add a second retry loop to this sink.
 
 ### Rejections and unknown status
@@ -312,19 +318,19 @@ processing watermark. The first total includes channel history: it is not
 necessarily the number rejected by this writer attempt. An offset upper bound is not an exact
 rejected-record identifier. Repeated checks with an unchanged count do not repeat the warning.
 
-A status-read failure produces one WARN per unavailable episode. The retained count is explicitly
-stale or unobserved, not evidence of zero rejections. The next successful existing check produces
-an INFO recovery message. There is no extra retry, background status poll or status read on an
-empty flush. Row-status observations are therefore incomplete; a successful flush is not a data
-reconciliation result. Elastic status is not polled or attributed to individual writers.
-The post-commit check observes rejection counts; it does not independently classify channel-status
-codes. Channel failures still rely on exceptions surfaced by SDK operations.
+The post-commit check reuses the batch `ChannelStatus` snapshot that satisfied the commit wait to
+observe rejection counts without a second status RPC. If inspecting that status fails, the writer
+logs one WARN per unavailable episode (and one INFO when observation recovers); the retained count is
+explicitly stale or unobserved, not evidence of zero rejections. There is no status read on an empty
+flush or when no commit wait is active, so row-status observations remain incomplete and a successful
+flush is not a data reconciliation result. Elastic status is not polled or attributed to individual
+writers.
 
 The sink requires no warehouse and executes no SQL or JDBC queries for ingestion monitoring,
 destination checks, error-table inspection or reconciliation. SDK streaming status APIs are a
 separate category, but calling them is not necessarily passive. Elastic status polling is not
 enabled: safe bounded acquisition and complete rejection visibility remain unresolved for SDK
-1.8.1. No separate observer client or monitoring subsystem is created.
+1.9.3. No separate observer client or monitoring subsystem is created.
 
 Enable and monitor Snowflake error logging through your normal account-change process, and retain
 source records for reconciliation. To repair rejected rows, identify them using authorized error
@@ -367,7 +373,7 @@ do not sum them.
 | `numRecordsSend` | SDK append calls that returned normally. Includes an immediately exceptional returned acknowledgement future and submissions followed by timer failure. Excludes synchronous append throws, serializer-null skips and committed replay skips. Not durability or materialization. |
 | `numRecordsSendErrors` | One per record-specific serialization, position-validation/ordering, synchronous append exception or failed elastic acknowledgement. Re-observation by another write, flush or timer adds nothing. Flink's `numRecordsOutErrors` is an alias of this counter, not an additional total. |
 | `numIngestLifecycleFailures` | At most one per writer attempt for a non-record failure: initialization (including lazy channel open), flush/commit, acknowledgement deadline, timer infrastructure or a JVM `Error`. Re-observing a record failure does not increment it. |
-| `numIngestStatusReadErrors` | Each failed existing named-channel status-read attempt. Warning suppression does not suppress this count. No new status reads are scheduled. |
+| `numIngestStatusReadErrors` | Each failed post-commit named-channel status inspection. Warning suppression does not suppress this count. |
 | `numIngestCleanupErrors` | Each distinct channel/client cleanup failure. A shared-client close failure is counted only by the final releasing writer. Repeated close calls do not repeat cleanup. |
 
 An acknowledgement deadline means an uncertain outcome; it does not turn all outstanding appends
@@ -396,6 +402,10 @@ and restrict access to the Flink cluster. Pool diagnostics omit credential and t
 - Exactly-once is limited to the source-aligned, record-at-a-time pipelines described above.
   Exactly-once through Flink state is planned.
 - Delivery guarantees require Flink checkpointing.
+- Shared sources compile at Java 11, while the verified build/runtime path uses Flink 2.1.3 on JDK 21
+  and the [recorded measurements](../../scripts/measurement.md#recorded-results) used Linux ARM64
+  (Temurin 21.0.6+7). Savepoint restore/rescale, process-loss recovery and other engine/platform
+  combinations have not been qualified.
 - Elastic channels into interactive tables are unverified. The
   [elastic documentation](https://docs.snowflake.com/en/user-guide/snowpipe-streaming/snowpipe-streaming-elastic-channels-overview)
   lists standard and Snowflake-managed Iceberg tables, not interactive tables.

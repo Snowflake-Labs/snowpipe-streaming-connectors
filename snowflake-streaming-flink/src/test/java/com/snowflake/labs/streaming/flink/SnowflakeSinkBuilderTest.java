@@ -37,6 +37,7 @@ class SnowflakeSinkBuilderTest {
     assertThat(sink.getClientSpec().getTarget().usesDefaultPipe()).isTrue();
     assertThat(sink.getAppId()).isEqualTo("job-1");
     assertThat(sink.getClientSpec().getClientId()).isEqualTo("job-1");
+    assertThat(sink.getClientSpec().getCommitStatusPollInterval()).isEqualTo(Duration.ofMillis(100));
     assertThat(sink.getClientSpec().getParameterOverrides()).isEmpty();
     try (var lease = com.snowflake.labs.streaming.core.IngestClientPool.shared().acquire(sink.getClientSpec())) {
       assertThat(((com.snowflake.labs.streaming.core.testing.FakeIngestClient) lease.client())
@@ -138,8 +139,36 @@ class SnowflakeSinkBuilderTest {
   void requiresAPrivateKeyOrACustomizer() {
     assertThatThrownBy(() -> validBuilder().privateKey(null).build("job"))
         .hasMessageContaining("privateKey").hasMessageContaining("customizeClient");
-    assertThatThrownBy(() -> validBuilder().privateKey(null).customizeClient(builder -> {})
-        .user(null).build("job")).hasMessageContaining("user");
+    assertThatThrownBy(() -> validBuilder().privateKey(null).user(null)
+        .customizeClient(builder -> {}).build("job"))
+        .hasMessageContaining("user");
+    assertThatThrownBy(() -> validBuilder().privateKey(null).keyPassphrase("secret")
+        .customizeClient(builder -> {}).build("job"))
+        .hasMessageContaining("keyPassphrase");
+  }
+
+  @Test
+  void sdkAuthTokenProviderRequiresOAuthAuthorizationTypeWhenUserIsSet() {
+    SnowflakeSinkBuilder<Long> base = validBuilder()
+        .url("https://consumer-test.invalid")
+        .privateKey(null)
+        .user("test-user")
+        .ingestClientFactory(com.snowflake.labs.streaming.core.SdkIngestClientFactory.INSTANCE)
+        .customizeClient(b -> b.setAuthTokenProvider(() -> {
+          throw new IllegalStateException("provider-invoked");
+        }));
+
+    SnowflakeSink<Long> withoutOAuth = base.build("jwt-default-job");
+    assertThatThrownBy(() ->
+        com.snowflake.labs.streaming.core.IngestClientPool.shared().acquire(withoutOAuth.getClientSpec()))
+        .isInstanceOf(com.snowflake.ingest.streaming.SFException.class)
+        .hasMessageContaining("user must not be set when an auth token provider is configured")
+        .hasNoSuppressedExceptions();
+
+    SnowflakeSink<Long> withOAuth = base.clientProperty("authorization_type", "OAuth").build("oauth-job");
+    assertThatThrownBy(() ->
+        com.snowflake.labs.streaming.core.IngestClientPool.shared().acquire(withOAuth.getClientSpec()))
+        .hasStackTraceContaining("provider-invoked");
   }
 
   @Test
@@ -214,6 +243,32 @@ class SnowflakeSinkBuilderTest {
         .hasMessageContaining("snowflakeAckTimeout");
     assertThatThrownBy(() -> validBuilder().snowflakeCommitTimeout(null))
         .hasMessageContaining("snowflakeCommitTimeout");
+  }
+
+  @Test
+  void commitStatusPollIntervalValidationNormalizationAndIdentity() throws Exception {
+    SnowflakeSinkBuilder<Long> builder = validBuilder().commitStatusPollInterval(Duration.ofMillis(500));
+    SnowflakeSink<Long> elastic = builder.build("job");
+    assertThat(elastic.getClientSpec().getCommitStatusPollInterval()).isEqualTo(Duration.ofMillis(100));
+    assertThat(elastic.getClientSpec()).isEqualTo(validBuilder().build("job").getClientSpec())
+        .hasSameHashCodeAs(validBuilder().build("job").getClientSpec());
+
+    SnowflakeSink<Long> stateful = builder.statefulChannels().build("job");
+    SnowflakeSink<Long> exact = validBuilder().exactlyOnce(v -> SourcePosition.of("p", v))
+        .commitStatusPollInterval(Duration.ofMillis(500)).build("job");
+    assertThat(stateful.getClientSpec().getCommitStatusPollInterval()).isEqualTo(Duration.ofMillis(500));
+    assertThat(stateful.getClientSpec()).isEqualTo(exact.getClientSpec())
+        .isNotEqualTo(elastic.getClientSpec());
+    assertThat(InstantiationUtil.clone(stateful, getClass().getClassLoader()).getClientSpec())
+        .isEqualTo(stateful.getClientSpec());
+
+    assertThatThrownBy(() -> validBuilder().commitStatusPollInterval(null))
+        .isInstanceOf(NullPointerException.class).hasMessageContaining("commitStatusPollInterval");
+    for (Duration invalid : java.util.List.of(Duration.ZERO, Duration.ofMillis(-1),
+        Duration.ofNanos(999_999), Duration.ofSeconds(1).plusNanos(1), Duration.ofSeconds(Long.MAX_VALUE))) {
+      assertThatThrownBy(() -> validBuilder().commitStatusPollInterval(invalid))
+          .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("commitStatusPollInterval");
+    }
   }
 
   @Test

@@ -3,6 +3,8 @@ package com.snowflake.labs.streaming.flink;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.snowflake.ingest.streaming.ChannelStatus;
+import com.snowflake.ingest.streaming.ChannelStatusBatch;
 import com.snowflake.ingest.streaming.ErrorCode;
 import com.snowflake.ingest.streaming.SFException;
 import com.snowflake.labs.streaming.core.testing.CapturedLogs;
@@ -197,7 +199,10 @@ class SnowflakeSinkWriterTest {
       if (mode.elastic()) {
         assertThat(fake().ack(0)).isNotDone().isNotCancelled();
       } else {
-        assertThat(client().channel(mode.channelName()).pendingCommitWait()).isNotDone().isNotCancelled();
+        assertThat(client().channel(mode.channelName()).bufferedRowCount()).isEqualTo(1);
+        assertThat(client().channel(mode.channelName()).appendCalls).isEqualTo(1);
+        assertThat(client().channel(mode.channelName()).commitWaitCalls).isZero();
+        assertThat(client().channel(mode.channelName()).statusReads).isZero();
       }
       assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isZero();
     }
@@ -423,7 +428,9 @@ class SnowflakeSinkWriterTest {
       if (mode.elastic()) {
         assertThat(fake().statusReads).isZero();
       } else {
-        assertThat(client().channel(name).statusReads).isEqualTo(1);
+        assertThat(client().channel(name).statusReads).isZero();
+        assertThat(client().channel(name).commitWaitCalls).isZero();
+        assertThat(client().batchStatusCalls).hasValue(1);
       }
     }
   }
@@ -434,15 +441,33 @@ class SnowflakeSinkWriterTest {
     try (CapturedLogs logs = new CapturedLogs();
         SinkWriter<Long> writer = mode.builder().build("failure").createWriter(context())) {
       writer.write(1L, null);
-      client().channel(mode.channelName()).statusFailure = new IllegalStateException("status unavailable");
+      RuntimeException failure = new IllegalStateException("status unavailable");
+      FakeIngestClient client = client();
+      client.batchStatus = names -> {
+        ChannelStatus status = client.batchSnapshot(names).getChannelStatusBatch().get(mode.channelName());
+        ChannelStatus advisoryFailure = new ChannelStatus(status.getDatabaseName(), status.getSchemaName(),
+            status.getPipeName(), status.getChannelName(), status.getStatusCode(),
+            status.getLatestCommittedOffsetToken(), status.getCreatedOn(), status.getRowsInsertedCount(),
+            status.getRowsParsedCount(), 0, status.getLastErrorOffsetTokenUpperBound(),
+            status.getLastErrorMessage(), status.getLastErrorTimestamp(), status.getServerAvgProcessingLatency(),
+            status.getLastRefreshedOn()) {
+          @Override
+          public long getRowsErrorCount() { throw failure; }
+        };
+        return new ChannelStatusBatch(Map.of(mode.channelName(), advisoryFailure));
+      };
       writer.flush(true);
-      assertThat(client().channel(mode.channelName()).statusReads).isEqualTo(1);
+      assertThat(client.channel(mode.channelName()).statusReads).isZero();
+      assertThat(client.channel(mode.channelName()).commitWaitCalls).isZero();
+      assertThat(client.batchStatusCalls).hasValue(1);
       assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isZero();
       assertThat(metrics.count("numIngestStatusReadErrors")).isEqualTo(1);
       writer.flush(true);
+      assertThat(client.batchStatusCalls).hasValue(1);
       assertThat(metrics.count("numIngestStatusReadErrors")).isEqualTo(1);
       writer.write(2L, null);
       writer.flush(true);
+      assertThat(client.batchStatusCalls).hasValue(2);
       assertThat(metrics.count("numIngestStatusReadErrors")).isEqualTo(2);
       assertThat(metrics.count("numIngestLifecycleFailures")).isZero();
     }
@@ -454,10 +479,11 @@ class SnowflakeSinkWriterTest {
     try (SinkWriter<Long> writer = mode.builder().build("failure").createWriter(context())) {
       writer.write(1L, null);
       client().holdCommits = true;
-      IOException failure = new IOException("synthetic commit failure");
-      client().channel(mode.channelName()).commitFailure = failure;
+      SFException failure = new SFException(ErrorCode.INVALID_CHANNEL_ERROR, "synthetic commit failure");
+      client().batchStatus = names -> { throw failure; };
       if (mode.none()) {
         writer.flush(false);
+        assertThat(client().batchStatusCalls).hasValue(0);
       } else {
         assertThatThrownBy(() -> writer.flush(false)).hasCause(failure);
       }
@@ -465,6 +491,9 @@ class SnowflakeSinkWriterTest {
       assertThat(metrics.getNumRecordsSendErrorsCounter().getCount()).isZero();
       assertThat(metrics.count("numIngestLifecycleFailures")).isEqualTo(1);
       assertThat(client().openCalls).isEqualTo(1);
+      assertThat(client().channel(mode.channelName()).bufferedRowCount()).isEqualTo(1);
+      assertThat(client().channel(mode.channelName()).commitWaitCalls).isZero();
+      assertThat(client().channel(mode.channelName()).statusReads).isZero();
     }
     assertThat(client().isClosed()).isTrue();
   }
