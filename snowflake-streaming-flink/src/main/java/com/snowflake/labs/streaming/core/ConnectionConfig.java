@@ -12,8 +12,7 @@ import java.util.Properties;
  * Account, identity and authentication settings for a Snowpipe Streaming client.
  *
  * <p>Authentication is a private key, a {@link ClientBuilderCustomizer} that supplies it on the
- * task manager (for example an OAuth token provider), or both. Everything here travels with the
- * job graph.
+ * task manager, or both. Everything here travels with the job graph.
  */
 public final class ConnectionConfig implements Serializable {
   private static final long serialVersionUID = 1L;

@@ -93,7 +93,8 @@ additional Java/Flink versions. Dependency downloads and local Flink sockets are
 "offline" means no live service access. The SBOM excludes test/provided/system scopes; native and
 shaded dependency coverage and license review remain gaps. See [release limits](RELEASING.md#ci-checks-and-limits).
 
-Dependabot proposes weekly Maven and GitHub Actions updates. Review and test these changes before
+Dependabot proposes weekly Maven updates; GitHub Actions references are pinned to the Snowflake-Labs
+organization allowlist and updated manually when that allowlist changes. Review and test these changes before
 merging; a newer dependency is not automatically compatible. When updating the Maven wrapper's
 distribution URL, update its SHA-256 checksum from the verified Apache distribution as well.
 
@@ -189,6 +190,8 @@ Keep engine-independent code in `core` and Flink-specific code in `flink`.
 Record user-visible changes under `Unreleased` in [CHANGELOG.md](CHANGELOG.md), not in the README.
 
 For user-visible changes, identify affected connectors, compatibility impact and migration steps.
+Describe issues, pull requests, commits and examples in general product terms using placeholder
+account and table names, so every contribution is self-contained for open-source readers.
 The [shared-version policy](RELEASING.md#shared-version-policy) applies across published connectors;
 maintainers select the release version from the accumulated changes. Do not bump versions or create
 tags automatically for each PR. Maintainers use **Prepare release**, review and merge its PR, then

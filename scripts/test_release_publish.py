@@ -15,6 +15,7 @@ from unittest.mock import patch
 import urllib.error
 import zipfile
 
+import release_pr
 import release_publish as release
 
 
@@ -25,6 +26,7 @@ BASE = "c" * 40
 KEY = "D" * 40
 DEPLOYMENT = "12345678-1234-1234-1234-123456789abc"
 REPO = "Snowflake-Labs/snowflake-streaming-connectors"
+RENAMED_REPO = "Snowflake-Labs/snowpipe-streaming-connectors"
 PARENT = "example-parent"
 CONNECTOR = "example-connector"
 
@@ -91,14 +93,9 @@ def signed_bundle(stage, version=VERSION):
         return release.bundle(stage, version, COMMIT, KEY)
 
 
-def receipt(stage, provenance, **changes):
-    info = release.inspect_stage(stage)
-    value = {"version": info["version"], "source_sha": COMMIT, "zip_sha256": provenance["zip_sha256"],
-             "deployment_name": provenance["deployment_name"], "deployment_id": DEPLOYMENT,
-             "state": "UPLOADED"}
-    value.update(changes)
-    release.save_receipt(info, value)
-    return value
+def unsigned_bundle(stage, version=VERSION):
+    with fixture_inventory(version), patch.object(release, "preflight"):
+        return release.bundle(stage, version, COMMIT, "")
 
 
 class OfflineTest(unittest.TestCase):
@@ -227,11 +224,22 @@ class ResolveTests(OfflineTest):
         with self.assertRaises(release.ReleaseError):
             release.sha("A" * 40)
 
-    def test_canonical_repository_only_before_api_reads(self):
-        for repo in ("owner/connectors", "fork/snowflake-streaming-connectors", "", REPO + "/extra"):
+    def test_canonical_repository_allowlist_and_rejections(self):
+        for configured, expected in (
+            (REPO, REPO),
+            (REPO.lower(), REPO),
+            (RENAMED_REPO, RENAMED_REPO),
+            (RENAMED_REPO.lower(), RENAMED_REPO),
+        ):
+            with patch.dict(os.environ, {"GITHUB_REPOSITORY": configured}):
+                self.assertEqual(release.repository(), expected)
+                self.assertEqual(release_pr.repository(), expected)
+        for repo in ("owner/connectors", "fork/snowflake-streaming-connectors", "fork/snowpipe-streaming-connectors", "", REPO + "/extra"):
             with patch.dict(os.environ, {"GITHUB_REPOSITORY": repo}), patch.object(release, "gh_api") as api:
                 with self.assertRaisesRegex(release.ReleaseError, "canonical"):
                     release.resolve(7)
+                with self.assertRaisesRegex(ValueError, "canonical"):
+                    release_pr.repository(required=True)
                 api.assert_not_called()
 
     def test_remote_inventory_derives_multiple_connector_poms_at_fixed_commit(self):
@@ -256,11 +264,22 @@ class ResolveTests(OfflineTest):
                 self.assertRaisesRegex(release.ReleaseError, "already exists"):
             self.resolve()
 
-    def test_tag_absence_reads_canonical_ref_and_fails_on_unreadable(self):
+    def test_tag_absence_and_same_commit_annotated_tag_idempotence(self):
         self.tag_absence.stop()
-        for response in ({"ref": "refs/tags/v" + VERSION},):
+        tag_sha = "f" * 40
+        for response in ({"ref": "refs/tags/v" + VERSION}, {"ref": "refs/tags/v" + VERSION, "object": {"type": "commit", "sha": COMMIT}}):
             with patch.object(release, "gh_api", return_value=response), self.assertRaisesRegex(release.ReleaseError, "already exists"):
-                release.no_remote_release_tag(VERSION)
+                release.no_remote_release_tag(VERSION, COMMIT)
+        with patch.object(release, "gh_api", side_effect=[
+            {"ref": "refs/tags/v" + VERSION, "object": {"type": "tag", "sha": tag_sha}},
+            {"object": {"type": "commit", "sha": COMMIT}},
+        ]):
+            self.assertEqual(release.no_remote_release_tag(VERSION, COMMIT), tag_sha)
+        with patch.object(release, "gh_api", side_effect=[
+            {"ref": "refs/tags/v" + VERSION, "object": {"type": "tag", "sha": tag_sha}},
+            {"object": {"type": "commit", "sha": SOURCE}},
+        ]), self.assertRaisesRegex(release.ReleaseError, "already exists"):
+            release.no_remote_release_tag(VERSION, COMMIT)
         with patch.object(release, "gh_api", return_value=None) as api:
             release.no_remote_release_tag(VERSION)
             api.assert_called_once_with(f"repos/{REPO}/git/ref/tags/v{VERSION}", missing_ok=True)
@@ -307,17 +326,45 @@ class PreflightTests(OfflineTest):
         for flag in ("false", "TRUE", "1", ""):
             with patch.dict(os.environ, {"RELEASE_PUBLISH_ENABLED": flag}), patch.object(release, "gh_api") as api:
                 with self.assertRaisesRegex(release.ReleaseError, "must equal true"):
-                    release.preflight()
+                    release.preflight("github")
+                with self.assertRaisesRegex(release.ReleaseError, "must equal true"):
+                    release.preflight("maven-central")
                 api.assert_not_called()
 
-    def test_public_protected_reviewed_repository(self):
-        with patch.dict(os.environ, {"RELEASE_PUBLISH_ENABLED": "true"}), patch.object(release, "gh_api", side_effect=self.responses) as api:
-            self.assertEqual(release.preflight()["repository"], REPO)
-            self.assertEqual(api.call_count, 3)
-            self.assertFalse(any(call.args[0].endswith("/protection") for call in api.call_args_list))
+    def test_github_preflight_allows_private_and_public_protected_repositories(self):
+        for repo_info in ({"private": True, "visibility": "private"}, {"private": False, "visibility": "public"}):
+            values = [repo_info, self.responses[1], self.responses[2]]
+            with self.subTest(repo_info=repo_info), patch.dict(os.environ, {"RELEASE_PUBLISH_ENABLED": "true"}), \
+                    patch.object(release, "gh_api", side_effect=values) as api:
+                result = release.preflight("github")
+                self.assertEqual(result, {"repository": REPO, "environment": "github-release", "target": "github", "enabled": True})
+                self.assertEqual(api.call_count, 3)
+                self.assertIn(f"repos/{REPO}/environments/github-release", [call.args[0] for call in api.call_args_list])
+                self.assertFalse(any(call.args[0].endswith("/protection") for call in api.call_args_list))
+
+    def test_maven_central_preflight_requires_public_repo_enabled_flag_and_fingerprint(self):
+        env = {"RELEASE_PUBLISH_ENABLED": "true", "MAVEN_CENTRAL_ENABLED": "true", "RELEASE_SIGNING_FINGERPRINT": KEY}
+        with patch.dict(os.environ, env), patch.object(release, "gh_api", side_effect=copy.deepcopy(self.responses)) as api:
+            result = release.preflight("maven-central")
+            self.assertEqual(result, {"repository": REPO, "environment": "maven-central", "target": "maven-central", "enabled": True})
+            self.assertIn(f"repos/{REPO}/environments/maven-central", [call.args[0] for call in api.call_args_list])
+        for bad_env in (
+            {"RELEASE_PUBLISH_ENABLED": "true", "MAVEN_CENTRAL_ENABLED": "false", "RELEASE_SIGNING_FINGERPRINT": KEY},
+            {"RELEASE_PUBLISH_ENABLED": "true", "RELEASE_SIGNING_FINGERPRINT": KEY},
+            {"RELEASE_PUBLISH_ENABLED": "true", "MAVEN_CENTRAL_ENABLED": "true", "RELEASE_SIGNING_FINGERPRINT": ""},
+            {"RELEASE_PUBLISH_ENABLED": "true", "MAVEN_CENTRAL_ENABLED": "true", "RELEASE_SIGNING_FINGERPRINT": "bad"},
+        ):
+            with self.subTest(bad_env=bad_env), patch.dict(os.environ, bad_env, clear=False), \
+                    patch.object(release, "gh_api") as api, self.assertRaises(release.ReleaseError):
+                release.preflight("maven-central")
+            api.assert_not_called()
+        private_responses = [{"private": True, "visibility": "private"}, self.responses[1], self.responses[2]]
+        with patch.dict(os.environ, env), patch.object(release, "gh_api", side_effect=private_responses), \
+                self.assertRaisesRegex(release.ReleaseError, "public OSS"):
+            release.preflight("maven-central")
 
     def test_missing_unreadable_or_unsafe_gates(self):
-        cases = [(0, {"private": True, "visibility": "private"}), (0, {}), (1, {}),
+        cases = [(0, {}), (1, {}),
                  (1, {"protection_rules": [{"type": "required_reviewers", "reviewers": [], "prevent_self_review": True}]}),
                  (1, {"protection_rules": [{"type": "required_reviewers", "reviewers": [{}], "prevent_self_review": False}]}),
                  (2, {"protected": False}), (2, {})]
@@ -326,10 +373,10 @@ class PreflightTests(OfflineTest):
             values[index] = response
             with self.subTest(index=index, response=response), patch.dict(os.environ, {"RELEASE_PUBLISH_ENABLED": "true"}), \
                     patch.object(release, "gh_api", side_effect=values), self.assertRaises(release.ReleaseError):
-                release.preflight()
+                release.preflight("github")
         with patch.dict(os.environ, {"RELEASE_PUBLISH_ENABLED": "true"}), \
                 patch.object(release, "gh_api", side_effect=release.ReleaseError("unreadable")), self.assertRaises(release.ReleaseError):
-            release.preflight()
+            release.preflight("github")
 
 
 class StageFixture(OfflineTest):
@@ -431,6 +478,24 @@ class StageTests(StageFixture):
         self.assertEqual(original_zip, (self.stage / "_publish/bundle.zip").read_bytes())
         self.assertEqual(len(release.release_assets(info)), 80)
 
+    def test_unsigned_github_bundle_and_maven_central_signing_enforcement(self):
+        with patch.object(release, "preflight"), patch.object(release, "sign_file") as sign:
+            with self.assertRaisesRegex(release.ReleaseError, "fingerprint"):
+                release.bundle(self.stage, VERSION, COMMIT, "", target="maven-central")
+            provenance = release.bundle(self.stage, VERSION, COMMIT, "", target="github")
+            sign.assert_not_called()
+        self.assertIsNone(provenance["fingerprint"])
+        self.assertIsNone(provenance["zip_sha256"])
+        self.assertIsNone(provenance["deployment_name"])
+        self.assertFalse((self.stage / "_publish/bundle.zip").exists())
+        info = release.inspect_stage(self.stage)
+        self.assertEqual(release.load_bundle(info, require_signed=False), provenance)
+        with self.assertRaisesRegex(release.ReleaseError, "GPG signature"):
+            release.load_bundle(info, require_signed=True)
+        assets = release.release_assets(info)
+        self.assertEqual(len(assets), 55)
+        self.assertFalse(any(name.endswith(".asc") or ".asc." in name for name in assets))
+
     def test_unsafe_or_changed_stage_rejected_before_signing(self):
         cases = [lambda: (self.stage / "extra").write_bytes(b"extra"),
                  lambda: (self.stage / "assets/LICENSE").write_bytes(b"changed"),
@@ -515,8 +580,9 @@ class StageTests(StageFixture):
     def test_every_publication_entrypoint_checks_checkout_before_external_effects(self):
         signed_bundle(self.stage)
         operations = [lambda: release.bundle(self.stage, VERSION, COMMIT, KEY),
-                      lambda: release.tag(VERSION, COMMIT, KEY), lambda: release.publish(self.stage),
-                      lambda: release.resume(self.stage, DEPLOYMENT), lambda: release.finalize(self.stage, VERSION, COMMIT)]
+                      lambda: release.tag(VERSION, COMMIT, KEY),
+                      lambda: release.publish(self.stage),
+                      lambda: release.finalize(self.stage, VERSION, COMMIT)]
         for operation in operations:
             with patch.object(release, "preflight"), \
                     patch.object(release, "verify_checkout", side_effect=release.ReleaseError("wrong checkout")) as checkout, \
@@ -538,6 +604,7 @@ class SigningTests(OfflineTest):
             subprocess.run(["git", "init", "--quiet", temporary], check=True)
             with patch.object(release, "ROOT", Path(temporary)):
                 self.assertIsNone(release.local_tag(VERSION, COMMIT, KEY))
+                self.assertIsNone(release.local_tag(VERSION, COMMIT, ""))
 
     def test_local_tag_verifies_target_annotation_and_pinned_fingerprint(self):
         object_id = "e" * 40
@@ -553,6 +620,37 @@ class SigningTests(OfflineTest):
             bad[index] = subprocess.CompletedProcess([], 0, changed, b"")
             with patch.object(release, "run", side_effect=bad), self.assertRaises(release.ReleaseError):
                 release.local_tag(VERSION, COMMIT, KEY)
+
+    def test_unsigned_local_and_remote_tag_creation(self):
+        object_id = "e" * 40
+        unsigned_responses = [subprocess.CompletedProcess([], 0, b"", b""),
+                              subprocess.CompletedProcess([], 0, object_id.encode(), b""),
+                              subprocess.CompletedProcess([], 0, b"tag\n", b""),
+                              subprocess.CompletedProcess([], 0, f"object {COMMIT}\ntype commit\ntag v{VERSION}\ntagger bot\n\nRelease v{VERSION}\n".encode(), b"")]
+        with patch.object(release, "run", side_effect=unsigned_responses):
+            self.assertEqual(release.local_tag(VERSION, COMMIT, ""), object_id)
+        signed_payload = list(unsigned_responses)
+        signed_payload[3] = subprocess.CompletedProcess([], 0, f"object {COMMIT}\ntype commit\ntag v{VERSION}\ntagger bot\n-----BEGIN PGP SIGNATURE-----\n".encode(), b"")
+        with patch.object(release, "run", side_effect=signed_payload), self.assertRaisesRegex(release.ReleaseError, "RELEASE_SIGNING_FINGERPRINT"):
+            release.local_tag(VERSION, COMMIT, "")
+
+        def process(arguments, **kwargs):
+            if arguments[1:3] == ["cat-file", "-t"]:
+                return subprocess.CompletedProcess(arguments, 0, b"commit\n", b"")
+            if arguments[1] == "mktag":
+                self.assertIn(f"object {COMMIT}\ntype commit\ntag v{VERSION}\n".encode(), kwargs["data"])
+                self.assertNotIn(b"-----BEGIN PGP SIGNATURE-----", kwargs["data"])
+                return subprocess.CompletedProcess(arguments, 0, (object_id + "\n").encode(), b"")
+            return subprocess.CompletedProcess(arguments, 0, b"", b"")
+
+        with patch.object(release, "preflight"), patch.object(release, "verify_git_origin"), \
+                patch.object(release, "local_tag", side_effect=[None, object_id]), \
+                patch.object(release, "remote_tag", side_effect=[None, object_id]), \
+                patch.object(release, "sign_file") as sign, \
+                patch.object(release, "run", side_effect=process):
+            result = release.tag(VERSION, COMMIT, "")
+            self.assertEqual(result, {"tag": "v" + VERSION, "object": object_id, "sha": COMMIT, "signed": False})
+            sign.assert_not_called()
 
     def test_passphrase_only_stdin_and_pin_verification(self):
         responses = [subprocess.CompletedProcess([], 0, b"-----BEGIN PGP SIGNATURE-----\nfixture", b""),
@@ -595,7 +693,8 @@ class SigningTests(OfflineTest):
                 patch.object(release, "remote_tag", side_effect=[None, object_id]), \
                 patch.object(release, "sign_file", return_value=b"-----BEGIN PGP SIGNATURE-----\nfixture"), \
                 patch.object(release, "run", side_effect=process) as mocked:
-            self.assertEqual(release.tag(VERSION, COMMIT, KEY)["object"], object_id)
+            result = release.tag(VERSION, COMMIT, KEY)
+            self.assertEqual(result, {"tag": "v" + VERSION, "object": object_id, "sha": COMMIT, "signed": True})
         calls = [call.args[0] for call in mocked.call_args_list]
         self.assertIn(["git", "update-ref", "refs/tags/v" + VERSION, object_id, "0" * 40], calls)
         self.assertIn(["git", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
@@ -608,9 +707,11 @@ class SigningTests(OfflineTest):
             with patch.object(release, "run", return_value=subprocess.CompletedProcess([], 0, url.encode(), b"")):
                 with self.assertRaisesRegex(release.ReleaseError, "exact approved"):
                     release.verify_git_origin()
-        with patch.object(release, "run", return_value=subprocess.CompletedProcess([], 0, f"https://github.com/{REPO}.git\n".encode(), b"")) as process:
-            release.verify_git_origin()
-            self.assertEqual(process.call_count, 2)
+        for repo in (REPO, RENAMED_REPO):
+            with patch.dict(os.environ, {"GITHUB_REPOSITORY": repo}), \
+                    patch.object(release, "run", return_value=subprocess.CompletedProcess([], 0, f"https://github.com/{repo}.git\n".encode(), b"")) as process:
+                release.verify_git_origin()
+                self.assertEqual(process.call_count, 2)
 
 
 class CentralTests(StageFixture):
@@ -621,46 +722,38 @@ class CentralTests(StageFixture):
     def state(self, state):
         return release.json_bytes({"deploymentId": DEPLOYMENT, "deploymentName": self.provenance["deployment_name"], "deploymentState": state})
 
-    def test_disabled_publish_and_resume_do_not_read_tokens_or_network(self):
+    def test_disabled_publish_does_not_read_tokens_or_network(self):
         with patch.object(release, "central_authorization") as credentials, patch.object(release, "http") as network:
-            for operation in (lambda: release.publish(self.stage), lambda: release.resume(self.stage, DEPLOYMENT)):
-                with self.assertRaisesRegex(release.ReleaseError, "must equal true"):
-                    operation()
+            with self.assertRaisesRegex(release.ReleaseError, "must equal true"):
+                release.publish(self.stage)
             credentials.assert_not_called()
             network.assert_not_called()
 
-    def test_upload_receipt_persisted_before_poll_and_no_retry(self):
+    def test_unsigned_stage_refused_by_publish_before_network(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary).resolve()
+            fixture(stage)
+            unsigned_bundle(stage)
+            with patch.object(release, "preflight"), patch.object(release, "central_authorization") as credentials, \
+                    patch.object(release, "http") as network:
+                with self.assertRaisesRegex(release.ReleaseError, "GPG signature"):
+                    release.publish(stage)
+                credentials.assert_not_called()
+                network.assert_not_called()
+
+    def test_upload_sends_user_managed_bundle_without_writing_receipt(self):
         def request(method, url, **kwargs):
-            before = json.loads((self.stage / "_publish/receipt.json").read_bytes())
-            self.assertEqual(before["state"], "UPLOAD_ATTEMPTED")
-            self.assertIsNone(before["deployment_id"])
             self.assertIn("publishingType=USER_MANAGED", url)
             self.assertIn(b'name="bundle"', kwargs["body"])
             return DEPLOYMENT.encode()
         with patch.object(release, "preflight"), patch.object(release, "central_authorization", return_value="Bearer fixture"), \
-                patch.object(release, "http", side_effect=request) as network, patch.object(release, "poll", return_value={}) as poll:
-            release.publish(self.stage)
-            saved = json.loads((self.stage / "_publish/receipt.json").read_bytes())
-            self.assertEqual(saved["deployment_id"], DEPLOYMENT)
-            self.assertNotIn("fixture", json.dumps(saved))
+                patch.object(release, "http", side_effect=request) as network, patch.object(release, "poll", return_value={"central_verified": True}) as poll:
+            self.assertTrue(release.publish(self.stage)["central_verified"])
+            self.assertFalse((self.stage / "_publish/receipt.json").exists())
             self.assertEqual(poll.call_count, 1)
-            with self.assertRaisesRegex(release.ReleaseError, "already attempted"):
-                release.publish(self.stage)
-            self.assertEqual(network.call_count, 1)
-
-    def test_ambiguous_upload_is_blocked_from_retry_or_resume(self):
-        with patch.object(release, "preflight"), patch.object(release, "central_authorization", return_value="Bearer fixture"), \
-                patch.object(release, "http", side_effect=release.ReleaseError("timeout")) as network:
-            with self.assertRaisesRegex(release.ReleaseError, "timeout"):
-                release.publish(self.stage)
-            with self.assertRaisesRegex(release.ReleaseError, "already attempted"):
-                release.publish(self.stage)
-            with self.assertRaisesRegex(release.ReleaseError, "ambiguous uploads"):
-                release.resume(self.stage, DEPLOYMENT)
             self.assertEqual(network.call_count, 1)
 
     def test_publishing_then_published_verifies_every_original(self):
-        current = receipt(self.stage, self.provenance, publish_attempted=True)
         info = release.inspect_stage(self.stage)
         statuses = iter([self.state("PUBLISHING"), self.state("PUBLISHED")])
         public_reads = []
@@ -674,60 +767,41 @@ class CentralTests(StageFixture):
             self.assertIn("/status?", url)
             return next(statuses)
         with patch.object(release, "http", side_effect=request), patch.object(release.time, "sleep"):
-            result = release.poll(info, self.provenance, current, "Bearer fixture")
+            result = release.poll(info, self.provenance, DEPLOYMENT, "Bearer fixture")
         self.assertTrue(result["central_verified"])
         self.assertEqual(set(public_reads), set(info["maven"]))
 
-    def test_validated_publishes_only_once_and_persists_attempt_first(self):
-        current = receipt(self.stage, self.provenance)
+    def test_validated_publishes_only_once(self):
         info = release.inspect_stage(self.stage)
         statuses = iter(["VALIDATED", "VALIDATED", "PUBLISHING", "PUBLISHED"])
         def request(method, url, **kwargs):
             if "/status?" in url:
                 return self.state(next(statuses))
             self.assertEqual(url, release.CENTRAL + "/deployment/" + DEPLOYMENT)
-            self.assertTrue(json.loads((self.stage / "_publish/receipt.json").read_bytes())["publish_attempted"])
             return b""
         with patch.object(release, "http", side_effect=request) as network, patch.object(release.time, "sleep"), \
                 patch.object(release, "verify_central"):
-            self.assertTrue(release.poll(info, self.provenance, current, "Bearer fixture")["central_verified"])
+            self.assertTrue(release.poll(info, self.provenance, DEPLOYMENT, "Bearer fixture")["central_verified"])
         self.assertEqual(len([call for call in network.call_args_list if "/deployment/" in call.args[1]]), 1)
 
     def test_failed_unknown_and_mismatched_status_stop(self):
         for data in (self.state("FAILED"), self.state("UNRECOGNIZED"), self.state("PUBLISHED").replace(VERSION.encode(), b"9.9.9")):
-            current = receipt(self.stage, self.provenance)
             with patch.object(release, "http", return_value=data) as network, self.assertRaises(release.ReleaseError):
-                release.poll(release.inspect_stage(self.stage), self.provenance, current, "Bearer fixture")
+                release.poll(release.inspect_stage(self.stage), self.provenance, DEPLOYMENT, "Bearer fixture")
             self.assertEqual(network.call_count, 1)
 
-    def test_poll_bounded_and_resume_never_uploads(self):
-        receipt(self.stage, self.provenance, publish_attempted=True)
-        with patch.object(release, "preflight"), patch.object(release, "central_authorization", return_value="Bearer fixture"), \
-                patch.object(release, "http", return_value=self.state("PUBLISHING")) as network, \
+    def test_poll_bounded_at_twenty_minutes(self):
+        with patch.object(release, "http", return_value=self.state("PUBLISHING")) as network, \
                 patch.object(release.time, "monotonic", side_effect=[0, 0, 0, 1200, 1200]), patch.object(release.time, "sleep"):
             with self.assertRaisesRegex(release.ReleaseError, "20 minutes"):
-                release.resume(self.stage, DEPLOYMENT)
+                release.poll(release.inspect_stage(self.stage), self.provenance, DEPLOYMENT, "Bearer fixture")
         self.assertEqual(network.call_count, 1)
         self.assertIn("/status?", network.call_args.args[1])
 
-    def test_already_attempted_validated_waits_until_deadline_without_publish_post(self):
-        current = receipt(self.stage, self.provenance, publish_attempted=True)
-        with patch.object(release, "http", return_value=self.state("VALIDATED")) as network, \
-                patch.object(release.time, "monotonic", side_effect=[0, 0, 0, 1200, 1200]), patch.object(release.time, "sleep"):
-            with self.assertRaisesRegex(release.ReleaseError, "20 minutes"):
-                release.poll(release.inspect_stage(self.stage), self.provenance, current, "Bearer fixture")
-        self.assertEqual(network.call_count, 1)
-        self.assertIn("/status?", network.call_args.args[1])
-        saved = json.loads((self.stage / "_publish/receipt.json").read_bytes())
-        self.assertTrue(saved["publish_attempted"])
-        self.assertEqual(saved["state"], "VALIDATED")
-
-    def test_central_byte_mismatch_never_marks_verified(self):
-        current = receipt(self.stage, self.provenance)
+    def test_central_byte_mismatch_fails_closed(self):
         with patch.object(release, "http", side_effect=[self.state("PUBLISHED"), b"wrong bytes"]):
             with self.assertRaisesRegex(release.ReleaseError, "bytes differ"):
-                release.poll(release.inspect_stage(self.stage), self.provenance, current, "Bearer fixture")
-        self.assertNotIn("central_verified", json.loads((self.stage / "_publish/receipt.json").read_bytes()))
+                release.poll(release.inspect_stage(self.stage), self.provenance, DEPLOYMENT, "Bearer fixture")
 
 
 class HttpTests(OfflineTest):
@@ -762,10 +836,9 @@ class FinalizeTests(StageFixture):
             selected = VERSION + "-rc.1"
             self.enterContext(fixture_inventory(selected))
             fixture(stage, selected)
-            provenance = signed_bundle(stage, selected)
-            receipt(stage, provenance, state="PUBLISHED", central_verified=True)
+            signed_bundle(stage, selected)
             draft = {"id": 42, "draft": True, "tag_name": "v" + selected, "prerelease": True}
-            with patch.object(release, "preflight"), patch.object(release, "verify_central"), patch.object(release, "verify_git_origin"), \
+            with patch.object(release, "preflight"), patch.object(release, "verify_git_origin"), \
                     patch.object(release, "local_tag", return_value="e" * 40), patch.object(release, "remote_tag", return_value="e" * 40), \
                     patch.object(release, "gh_api", side_effect=[None, draft, draft | {"draft": False}]), \
                     patch.object(release, "changelog_notes", return_value="notes"), patch.object(release, "verify_release_assets"), \
@@ -778,18 +851,37 @@ class FinalizeTests(StageFixture):
     def setUp(self):
         super().setUp()
         self.provenance = signed_bundle(self.stage)
-        receipt(self.stage, self.provenance, state="PUBLISHED", central_verified=True)
         self.assets = release.release_assets(release.inspect_stage(self.stage))
         self.remote = {"id": 42, "draft": False, "tag_name": "v" + VERSION, "prerelease": False, "html_url": "https://example.test/release"}
 
     def test_existing_complete_release_idempotent(self):
-        with patch.object(release, "preflight"), patch.object(release, "verify_central"), patch.object(release, "verify_git_origin"), \
+        with patch.object(release, "preflight"), patch.object(release, "verify_git_origin"), \
                 patch.object(release, "local_tag", return_value="e" * 40), patch.object(release, "remote_tag", return_value="e" * 40), \
                 patch.object(release, "gh_api", return_value=self.remote), patch.object(release, "verify_release_assets") as verify, \
                 patch.object(release, "run") as process:
-            self.assertTrue(release.finalize(self.stage, VERSION, COMMIT)["central_verified"])
+            result = release.finalize(self.stage, VERSION, COMMIT)
+            self.assertEqual(result, {"tag": "v" + VERSION, "sha": COMMIT, "release_url": "https://example.test/release", "signed": True})
             verify.assert_called_once()
             process.assert_not_called()
+
+    def test_unsigned_github_release_finalization(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary).resolve()
+            fixture(stage)
+            unsigned_bundle(stage)
+            draft = self.remote | {"draft": True}
+            with patch.object(release, "preflight"), patch.object(release, "verify_git_origin"), \
+                    patch.object(release, "local_tag", return_value="e" * 40) as local_tag, \
+                    patch.object(release, "remote_tag", return_value="e" * 40), \
+                    patch.object(release, "gh_api", side_effect=[None, draft, self.remote]), \
+                    patch.object(release, "changelog_notes", return_value="notes"), \
+                    patch.object(release, "verify_release_assets") as verify, \
+                    patch.object(release, "run") as process:
+                result = release.finalize(stage, VERSION, COMMIT)
+            self.assertEqual(result, {"tag": "v" + VERSION, "sha": COMMIT, "release_url": "https://example.test/release", "signed": False})
+            local_tag.assert_called_once_with(VERSION, COMMIT, None)
+            verify.assert_called_once()
+            self.assertEqual(len(process.call_args_list[1].args[0]) - 6, 55)
 
     def test_partial_release_refused_without_mutations(self):
         with patch.object(release, "gh_api", return_value=[]), patch.object(release, "run") as process:
@@ -808,7 +900,7 @@ class FinalizeTests(StageFixture):
 
     def test_create_draft_verify_uploads_then_finalize(self):
         draft = self.remote | {"draft": True}
-        with patch.object(release, "preflight"), patch.object(release, "verify_central"), patch.object(release, "verify_git_origin"), \
+        with patch.object(release, "preflight"), patch.object(release, "verify_git_origin"), \
                 patch.object(release, "local_tag", return_value="e" * 40), patch.object(release, "remote_tag", return_value="e" * 40), \
                 patch.object(release, "gh_api", side_effect=[None, draft, self.remote]), \
                 patch.object(release, "changelog_notes", return_value="notes"), patch.object(release, "verify_release_assets") as verify, \
@@ -822,15 +914,10 @@ class FinalizeTests(StageFixture):
         self.assertTrue(all("--clobber" not in arguments for arguments in calls))
         verify.assert_called_once()
 
-    def test_missing_tag_or_unverified_central_never_creates_release(self):
-        with patch.object(release, "preflight"), patch.object(release, "verify_central"), patch.object(release, "verify_git_origin"), \
+    def test_missing_tag_never_creates_release(self):
+        with patch.object(release, "preflight"), patch.object(release, "verify_git_origin"), \
                 patch.object(release, "local_tag", return_value=None), patch.object(release, "run") as process:
-            with self.assertRaisesRegex(release.ReleaseError, "signed tag"):
-                release.finalize(self.stage, VERSION, COMMIT)
-            process.assert_not_called()
-        receipt(self.stage, self.provenance, state="PUBLISHING")
-        with patch.object(release, "preflight"), patch.object(release, "run") as process:
-            with self.assertRaisesRegex(release.ReleaseError, "Central must be"):
+            with self.assertRaisesRegex(release.ReleaseError, "release tag"):
                 release.finalize(self.stage, VERSION, COMMIT)
             process.assert_not_called()
 

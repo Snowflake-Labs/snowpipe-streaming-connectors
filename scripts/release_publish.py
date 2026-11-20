@@ -3,10 +3,9 @@
 The immutable stage contains release-manifest.json and its complete `files` inventory:
 schema_version=1, version, source_sha, files=[{path, sha256}]. Paths start with
 maven/ or assets/; assets are flat. Root/asset SHA256SUMS and the identical asset
-manifest copy are derived metadata outside `files`, verified before signing.
+manifest copy are derived metadata outside `files`, verified before staging or signing.
 source_sha is the resolved release merge SHA.
-Generated files live only in _publish/. Preserve that entire directory for resume;
-re-signing is not a recovery strategy because signatures change the ZIP identity.
+Generated sidecars and Central bundle metadata live only in _publish/.
 """
 
 import argparse
@@ -36,7 +35,11 @@ VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?
 SHA = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-REPOSITORY = "Snowflake-Labs/snowflake-streaming-connectors"
+REPOSITORIES = (
+    "Snowflake-Labs/snowflake-streaming-connectors",
+    "Snowflake-Labs/snowpipe-streaming-connectors",
+)
+REPOSITORY = REPOSITORIES[0]
 ALGORITHMS = ("md5", "sha1", "sha256", "sha512")
 CENTRAL = "https://central.sonatype.com/api/v1/publisher"
 PUBLIC = "https://repo.maven.apache.org/maven2/"
@@ -69,6 +72,12 @@ def fingerprint(value):
     return value.upper()
 
 
+def optional_fingerprint(value):
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return fingerprint(value.strip() if isinstance(value, str) else value)
+
+
 def digest(data, algorithm="sha256"):
     return hashlib.new(algorithm, data, usedforsecurity=False).hexdigest()
 
@@ -84,8 +93,10 @@ def run(arguments, *, data=None, check=True):
 
 def repository():
     name = os.environ.get("GITHUB_REPOSITORY", "")
-    require(name.lower() == REPOSITORY.lower(), "Release requires the canonical repository")
-    return REPOSITORY
+    for allowed in REPOSITORIES:
+        if name.lower() == allowed.lower():
+            return allowed
+    raise ReleaseError("Release requires the canonical repository")
 
 
 def gh_api(endpoint, *, missing_ok=False, binary=False):
@@ -152,9 +163,19 @@ def remote_poms(repo, commit, release_version):
     return set(found.values())
 
 
-def no_remote_release_tag(release_version):
-    tag_ref = gh_api(f"repos/{repository()}/git/ref/tags/v{version(release_version)}", missing_ok=True)
-    require(tag_ref is None, "Release tag already exists; restore preserved stage and use explicit recovery")
+def no_remote_release_tag(release_version, commit=None):
+    repo = repository()
+    tag_ref = gh_api(f"repos/{repo}/git/ref/tags/v{version(release_version)}", missing_ok=True)
+    if tag_ref is None:
+        return None
+    if commit is not None and isinstance(tag_ref, dict):
+        obj = tag_ref.get("object") or {}
+        if obj.get("type") == "tag" and SHA.fullmatch(str(obj.get("sha", ""))):
+            tag_object = gh_api(f"repos/{repo}/git/tags/{obj['sha']}", missing_ok=True)
+            target = (tag_object or {}).get("object") or {}
+            if target.get("type") == "commit" and target.get("sha") == sha(commit):
+                return obj["sha"]
+    raise ReleaseError("Release tag already exists")
 
 
 def verify_checkout(release_version, commit):
@@ -211,7 +232,7 @@ def resolve(number):
     # main may advance after preparation. Require ancestry, not equality with today's main.
     ancestor(repo, source, sha(pull["base"].get("sha")))
     ancestor(repo, source, commit)
-    no_remote_release_tag(release_version)
+    no_remote_release_tag(release_version, commit)
     result = dict(sha=commit, version=release_version, next_version=next_version, pr=number)
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
@@ -225,21 +246,29 @@ def enabled():
     require(os.environ.get("RELEASE_PUBLISH_ENABLED") == "true", "RELEASE_PUBLISH_ENABLED must equal true")
 
 
-def preflight():
+def preflight(target="github"):
+    require(target in {"github", "maven-central"}, "Unsupported release target")
     enabled()
+    if target == "maven-central":
+        require(os.environ.get("MAVEN_CENTRAL_ENABLED") == "true", "MAVEN_CENTRAL_ENABLED must equal true")
+        fingerprint(os.environ.get("RELEASE_SIGNING_FINGERPRINT", ""))
     repo = repository()
     info = gh_api(f"repos/{repo}")
-    require(info.get("private") is False and info.get("visibility") == "public", "Publication requires a public OSS repository")
-    environment = gh_api(f"repos/{repo}/environments/maven-central")
+    require(isinstance(info, dict) and ("private" in info or "visibility" in info), "Unreadable repository metadata")
+    if target == "maven-central":
+        require(info.get("private") is False and info.get("visibility") == "public",
+                "Publication requires a public OSS repository")
+    environment_name = "github-release" if target == "github" else "maven-central"
+    environment = gh_api(f"repos/{repo}/environments/{environment_name}")
     rules = environment.get("protection_rules", [])
     review = [rule for rule in rules if rule.get("type") == "required_reviewers"]
     require(len(review) == 1 and review[0].get("reviewers") and review[0].get("prevent_self_review") is True,
-            "maven-central requires reviewers and prevent_self_review")
+            f"{environment_name} requires reviewers and prevent_self_review")
     branch = gh_api(f"repos/{repo}/branches/main")
     # The branch read works with Contents:read; protection details need Administration:read.
     # An administrator must verify rule strength separately. Environment reads need Actions:read.
     require(branch.get("protected") is True, "main branch must report protected")
-    return {"repository": repo, "environment": "maven-central", "enabled": True}
+    return {"repository": repo, "environment": environment_name, "target": target, "enabled": True}
 
 
 def safe_tree(stage):
@@ -389,110 +418,134 @@ def sidecars(data):
     return {"." + algorithm: (digest(data, algorithm) + "\n").encode() for algorithm in ALGORITHMS}
 
 
-def expected_generated(info):
-    names = {"bundle.zip", "bundle.json"}
-    for name in info["maven"]:
-        names.add("maven/" + name + ".asc")
-        for suffix in ALGORITHMS:
-            names.add("maven/" + name + "." + suffix)
-            names.add("maven/" + name + ".asc." + suffix)
+def expected_generated(info, *, signed=True):
+    names = {"bundle.json"}
+    if signed:
+        names.add("bundle.zip")
+        for name in info["maven"]:
+            names.add("maven/" + name + ".asc")
+            for suffix in ALGORITHMS:
+                names.add("maven/" + name + "." + suffix)
+                names.add("maven/" + name + ".asc." + suffix)
     for name in info["assets"]:
         for suffix in ALGORITHMS:
             names.add("assets/" + name + "." + suffix)
-        if name in {PurePosixPath(item).name for item in info["maven"]}:
+        if signed and name in {PurePosixPath(item).name for item in info["maven"]}:
             names.add("assets/" + name + ".asc")
             for suffix in ALGORITHMS:
                 names.add("assets/" + name + ".asc." + suffix)
     return names
 
 
-def load_bundle(info):
+def load_bundle(info, *, require_signed=False):
     stage = info["stage"]
-    expected = expected_generated(info)
-    found = {name.removeprefix("_publish/") for name in info["found"] if name.startswith("_publish/")}
-    require(found - {"receipt.json"} == expected, "Incomplete or unexpected publication files; preserve evidence for manual recovery")
     output = stage / "_publish"
+    require((output / "bundle.json").is_file(), "Incomplete or unexpected publication files")
     provenance = json.loads((output / "bundle.json").read_bytes())
     require(provenance.get("schema_version") == 1 and provenance.get("version") == info["version"] and
             provenance.get("source_sha") == info["sha"], "Bundle identity mismatch")
-    fingerprint(provenance.get("fingerprint"))
-    require(provenance.get("manifest_sha256") == digest((stage / "release-manifest.json").read_bytes()), "Manifest changed after signing")
-    require(provenance.get("zip_sha256") == digest((output / "bundle.zip").read_bytes()), "Original bundle ZIP changed")
+    signer = optional_fingerprint(provenance.get("fingerprint"))
+    if require_signed:
+        require(signer is not None, "Maven Central bundle requires a GPG signature")
+    signed = signer is not None
+    expected = expected_generated(info, signed=signed)
+    found = {name.removeprefix("_publish/") for name in info["found"] if name.startswith("_publish/")}
+    require(found == expected, "Incomplete or unexpected publication files")
+    require(provenance.get("manifest_sha256") == digest((stage / "release-manifest.json").read_bytes()),
+            "Manifest changed after signing")
+    if signed:
+        require(provenance.get("zip_sha256") == digest((output / "bundle.zip").read_bytes()),
+                "Original bundle ZIP changed")
     hashes = provenance.get("generated_sha256", {})
     require(set(hashes) == expected - {"bundle.json"}, "Bundle generated inventory mismatch")
     for name, checksum in hashes.items():
         require(digest((output / name).read_bytes()) == checksum, "Generated release file changed")
-    deployment_name = f"{info['version']}-{info['sha']}-{provenance['zip_sha256']}"
-    require(provenance.get("deployment_name") == deployment_name, "Deployment name mismatch")
-    originals = {name: (stage / path).read_bytes() for name, path in info["maven"].items()}
-    archive_files = dict(originals)
-    for name in expected:
-        if name.startswith("maven/"):
-            archive_files[name.removeprefix("maven/")] = (output / name).read_bytes()
-    for name, data in originals.items():
+    for name, original in info["assets"].items():
+        data = (stage / original).read_bytes()
         for suffix, checksum in sidecars(data).items():
-            require(archive_files[name + suffix] == checksum, "Original checksum mismatch")
-        for suffix, checksum in sidecars(archive_files[name + ".asc"]).items():
-            require(archive_files[name + ".asc" + suffix] == checksum, "Signature checksum mismatch")
-    with zipfile.ZipFile(output / "bundle.zip") as archive:
-        require(len(archive.infolist()) == len(archive_files) and set(archive.namelist()) == set(archive_files), "ZIP inventory mismatch")
-        for name, data in archive_files.items():
-            require(archive.read(name) == data, "ZIP bytes differ from preserved stage")
+            require((output / ("assets/" + name + suffix)).read_bytes() == checksum, "Original checksum mismatch")
+    if signed:
+        deployment_name = f"{info['version']}-{info['sha']}-{provenance['zip_sha256']}"
+        require(provenance.get("deployment_name") == deployment_name, "Deployment name mismatch")
+        originals = {name: (stage / path).read_bytes() for name, path in info["maven"].items()}
+        archive_files = dict(originals)
+        for name in expected:
+            if name.startswith("maven/"):
+                archive_files[name.removeprefix("maven/")] = (output / name).read_bytes()
+        for name, data in originals.items():
+            for suffix, checksum in sidecars(data).items():
+                require(archive_files[name + suffix] == checksum, "Original checksum mismatch")
+            for suffix, checksum in sidecars(archive_files[name + ".asc"]).items():
+                require(archive_files[name + ".asc" + suffix] == checksum, "Signature checksum mismatch")
+        with zipfile.ZipFile(output / "bundle.zip") as archive:
+            require(len(archive.infolist()) == len(archive_files) and set(archive.namelist()) == set(archive_files),
+                    "ZIP inventory mismatch")
+            for name, data in archive_files.items():
+                require(archive.read(name) == data, "ZIP bytes differ from preserved stage")
+    else:
+        require(provenance.get("zip_sha256") is None and provenance.get("deployment_name") is None,
+                "Unsigned bundle cannot declare a Central deployment")
     return provenance
 
 
-def bundle(stage, release_version, commit, expected):
-    preflight()
+def bundle(stage, release_version, commit, expected=None, *, target="github"):
+    preflight(target)
     verify_checkout(release_version, commit)
     info = inspect_stage(stage, release_version, commit)
-    expected = fingerprint(expected)
+    signer = fingerprint(expected) if target == "maven-central" else optional_fingerprint(expected)
     if (info["stage"] / "_publish").exists():
-        provenance = load_bundle(info)
-        require(provenance["fingerprint"] == expected, "Bundle signer differs")
+        provenance = load_bundle(info, require_signed=(target == "maven-central"))
+        require(provenance.get("fingerprint") == signer, "Bundle signer differs")
         return provenance
-    no_remote_release_tag(release_version)
+    no_remote_release_tag(release_version, commit)
     output = info["stage"] / "_publish"
     output.mkdir()
     archive_files = {}
     generated = {}
-    for name, original in sorted(info["maven"].items()):
-        data = (info["stage"] / original).read_bytes()
-        signature = sign_file(info["stage"] / original, expected)
-        archive_files[name] = data
-        for signed_name, signed_data in ((name, data), (name + ".asc", signature)):
-            if signed_name.endswith(".asc"):
-                generated["maven/" + signed_name] = signed_data
-                archive_files[signed_name] = signed_data
-            for suffix, checksum in sidecars(signed_data).items():
-                generated["maven/" + signed_name + suffix] = checksum
-                archive_files[signed_name + suffix] = checksum
-        asset_name = PurePosixPath(name).name
-        if asset_name in info["assets"]:
-            generated["assets/" + asset_name + ".asc"] = signature
-            for suffix, checksum in sidecars(signature).items():
-                generated["assets/" + asset_name + ".asc" + suffix] = checksum
+    if signer is not None:
+        for name, original in sorted(info["maven"].items()):
+            data = (info["stage"] / original).read_bytes()
+            signature = sign_file(info["stage"] / original, signer)
+            archive_files[name] = data
+            for signed_name, signed_data in ((name, data), (name + ".asc", signature)):
+                if signed_name.endswith(".asc"):
+                    generated["maven/" + signed_name] = signed_data
+                    archive_files[signed_name] = signed_data
+                for suffix, checksum in sidecars(signed_data).items():
+                    generated["maven/" + signed_name + suffix] = checksum
+                    archive_files[signed_name + suffix] = checksum
+            asset_name = PurePosixPath(name).name
+            if asset_name in info["assets"]:
+                generated["assets/" + asset_name + ".asc"] = signature
+                for suffix, checksum in sidecars(signature).items():
+                    generated["assets/" + asset_name + ".asc" + suffix] = checksum
     for name, original in info["assets"].items():
         for suffix, checksum in sidecars((info["stage"] / original).read_bytes()).items():
             generated["assets/" + name + suffix] = checksum
     for name, data in sorted(generated.items()):
         write_new(output / name, data)
-    with zipfile.ZipFile(output / "bundle.zip", "x", compression=zipfile.ZIP_DEFLATED) as archive:
-        for name, data in sorted(archive_files.items()):
-            entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-            entry.compress_type = zipfile.ZIP_DEFLATED
-            entry.external_attr = 0o100644 << 16
-            archive.writestr(entry, data)
-    generated["bundle.zip"] = (output / "bundle.zip").read_bytes()
-    zip_hash = digest(generated["bundle.zip"])
+    zip_hash = None
+    deployment_name = None
+    if signer is not None:
+        with zipfile.ZipFile(output / "bundle.zip", "x", compression=zipfile.ZIP_DEFLATED) as archive:
+            for name, data in sorted(archive_files.items()):
+                entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                entry.external_attr = 0o100644 << 16
+                archive.writestr(entry, data)
+        generated["bundle.zip"] = (output / "bundle.zip").read_bytes()
+        zip_hash = digest(generated["bundle.zip"])
+        deployment_name = f"{info['version']}-{info['sha']}-{zip_hash}"
     provenance = {"schema_version": 1, "version": info["version"], "source_sha": info["sha"],
-                  "fingerprint": expected, "manifest_sha256": digest((info["stage"] / "release-manifest.json").read_bytes()),
-                  "zip_sha256": zip_hash, "deployment_name": f"{info['version']}-{info['sha']}-{zip_hash}",
+                  "fingerprint": signer, "manifest_sha256": digest((info["stage"] / "release-manifest.json").read_bytes()),
+                  "zip_sha256": zip_hash, "deployment_name": deployment_name,
                   "generated_sha256": {name: digest(data) for name, data in generated.items()}}
     write_new(output / "bundle.json", json_bytes(provenance))
-    return load_bundle(inspect_stage(stage, release_version, commit))
+    return load_bundle(inspect_stage(stage, release_version, commit), require_signed=(target == "maven-central"))
 
 
-def local_tag(release_version, commit, expected):
+def local_tag(release_version, commit, expected=None):
+    signer = optional_fingerprint(expected)
     ref = "refs/tags/v" + version(release_version)
     result = run(["git", "show-ref", "--verify", "--quiet", ref], check=False)
     if result.returncode == 1:
@@ -502,8 +555,11 @@ def local_tag(release_version, commit, expected):
     require(run(["git", "cat-file", "-t", object_id]).stdout.strip() == b"tag", "Release tag must be annotated")
     payload = run(["git", "cat-file", "tag", object_id]).stdout
     require(payload.startswith(f"object {sha(commit)}\ntype commit\ntag v{release_version}\n".encode()), "Release tag target differs")
-    checked = run(["git", "verify-tag", "--raw", ref])
-    gpg_valid(checked.stderr, fingerprint(expected))
+    if signer is not None:
+        checked = run(["git", "verify-tag", "--raw", ref])
+        gpg_valid(checked.stderr, signer)
+    else:
+        require(b"-----BEGIN PGP SIGNATURE-----" not in payload, "Signed tag requires RELEASE_SIGNING_FINGERPRINT")
     return object_id
 
 
@@ -527,33 +583,36 @@ def verify_git_origin():
         require(len(urls) == 1 and urls[0] in allowed, "Git origin must match the exact approved GitHub repository")
 
 
-def tag(release_version, commit, expected):
+def tag(release_version, commit, expected=None):
     version(release_version)
     sha(commit)
-    expected = fingerprint(expected)
-    preflight()
+    signer = optional_fingerprint(expected)
+    preflight("github")
     verify_checkout(release_version, commit)
     verify_git_origin()
     require(run(["git", "cat-file", "-t", commit]).stdout.strip() == b"commit", "Tag target is not a local commit")
-    existing = local_tag(release_version, commit, expected)
+    existing = local_tag(release_version, commit, signer)
     remote = remote_tag(release_version)
     require(remote is None or remote == existing, "Remote tag differs or is unavailable locally; manual recovery required")
     if existing is None:
         payload = (f"object {commit}\ntype commit\ntag v{release_version}\n"
                    "tagger github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com> "
                    f"{int(time.time())} +0000\n\nRelease v{release_version}\n").encode()
-        with tempfile.TemporaryDirectory(prefix="release-tag-") as temporary:
-            path = Path(temporary) / "tag-payload"
-            path.write_bytes(payload)
-            signature = sign_file(path, expected)
-        object_id = sha(run(["git", "mktag"], data=payload + signature).stdout.decode().strip())
+        tag_input = payload
+        if signer is not None:
+            with tempfile.TemporaryDirectory(prefix="release-tag-") as temporary:
+                path = Path(temporary) / "tag-payload"
+                path.write_bytes(payload)
+                signature = sign_file(path, signer)
+            tag_input = payload + signature
+        object_id = sha(run(["git", "mktag"], data=tag_input).stdout.decode().strip())
         run(["git", "update-ref", "refs/tags/v" + release_version, object_id, "0" * 40])
-        existing = local_tag(release_version, commit, expected)
+        existing = local_tag(release_version, commit, signer)
     if remote is None:
         run(["git", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
              "push", f"https://github.com/{repository()}.git", "refs/tags/v" + release_version + ":refs/tags/v" + release_version])
-        require(remote_tag(release_version) == existing, "Remote signed tag verification failed")
-    return {"tag": "v" + release_version, "object": existing, "sha": commit}
+        require(remote_tag(release_version) == existing, "Remote release tag verification failed")
+    return {"tag": "v" + release_version, "object": existing, "sha": commit, "signed": signer is not None}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -604,37 +663,15 @@ def deployment_id(value):
     return value
 
 
-def save_receipt(info, receipt):
-    target = info["stage"] / "_publish/receipt.json"
-    require(not target.is_symlink(), "Unsafe receipt path")
-    # Atomic replace avoids a half-written receipt, including immediately after upload.
-    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".receipt-", delete=False) as stream:
-        path = Path(stream.name)
-        stream.write(json_bytes(receipt))
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(path, target)
-
-
-def receipt_for(info, provenance):
-    path = info["stage"] / "_publish/receipt.json"
-    require(path.is_file(), "Missing deployment receipt; manual recovery required")
-    receipt = json.loads(path.read_bytes())
-    require(receipt.get("deployment_name") == provenance["deployment_name"] and
-            receipt.get("zip_sha256") == provenance["zip_sha256"] and
-            receipt.get("source_sha") == info["sha"] and receipt.get("version") == info["version"],
-            "Deployment receipt does not match original bundle")
-    return receipt
-
-
 def verify_central(info):
     for name, original in sorted(info["maven"].items()):
         actual = http("GET", PUBLIC + name)
         require(digest(actual) == info["entries"][original], "Published Maven Central bytes differ from original stage")
 
 
-def poll(info, provenance, receipt, authorization):
-    identifier = deployment_id(receipt.get("deployment_id"))
+def poll(info, provenance, identifier, authorization):
+    identifier = deployment_id(identifier)
+    publish_attempted = False
     deadline = time.monotonic() + POLL_SECONDS
     while time.monotonic() < deadline:
         response = json.loads(http("POST", CENTRAL + "/status?id=" + identifier,
@@ -643,34 +680,26 @@ def poll(info, provenance, receipt, authorization):
                 "Central deployment identity differs from preserved bundle")
         state = response.get("deploymentState")
         require(state in {"PENDING", "VALIDATING", "VALIDATED", "PUBLISHING", "PUBLISHED", "FAILED"}, "Unknown Central state")
-        receipt["state"] = state
-        save_receipt(info, receipt)
-        require(state != "FAILED", "Central deployment FAILED; preserved for manual inspection")
+        require(state != "FAILED", "Central deployment FAILED; inspect deployment in Sonatype Central Portal")
         if state == "PUBLISHED":
             verify_central(info)
-            receipt["central_verified"] = True
-            save_receipt(info, receipt)
-            return receipt
-        if state == "VALIDATED" and not receipt.get("publish_attempted"):
-            receipt["publish_attempted"] = True
-            save_receipt(info, receipt)
+            return {"version": info["version"], "source_sha": info["sha"], "deployment_id": identifier,
+                    "deployment_name": provenance["deployment_name"], "state": "PUBLISHED", "central_verified": True}
+        if state == "VALIDATED" and not publish_attempted:
+            publish_attempted = True
             http("POST", CENTRAL + "/deployment/" + identifier, authorization=authorization,
                  timeout=max(1, min(30, deadline - time.monotonic())))
         time.sleep(max(0, min(10, deadline - time.monotonic())))
-    raise ReleaseError("Central polling reached 20 minutes; preserve stage and resume with the deployment ID")
+    raise ReleaseError("Central polling reached 20 minutes; inspect deployment in Sonatype Central Portal")
 
 
 def publish(stage):
-    preflight()
+    preflight("maven-central")
     info = inspect_stage(stage)
     verify_checkout(info["version"], info["sha"])
-    provenance = load_bundle(info)
+    provenance = load_bundle(info, require_signed=True)
     require((info["stage"] / "_publish/bundle.zip").stat().st_size <= MAX_BODY, "Bundle exceeds release size limit")
-    require(not (info["stage"] / "_publish/receipt.json").exists(), "Upload already attempted; use explicit resume, never re-upload")
     authorization = central_authorization()
-    receipt = {"version": info["version"], "source_sha": info["sha"], "zip_sha256": provenance["zip_sha256"],
-               "deployment_name": provenance["deployment_name"], "deployment_id": None, "state": "UPLOAD_ATTEMPTED"}
-    save_receipt(info, receipt)
     boundary = "release-" + uuid.uuid4().hex
     data = (info["stage"] / "_publish/bundle.zip").read_bytes()
     require(boundary.encode() not in data, "Multipart boundary collision; upload not performed")
@@ -679,21 +708,8 @@ def publish(stage):
     query = urllib.parse.urlencode({"name": provenance["deployment_name"], "publishingType": "USER_MANAGED"})
     result = http("POST", CENTRAL + "/upload?" + query, body=body, authorization=authorization,
                   content_type="multipart/form-data; boundary=" + boundary)
-    receipt["deployment_id"] = deployment_id(result.decode().strip())
-    receipt["state"] = "UPLOADED"
-    save_receipt(info, receipt)
-    return poll(info, provenance, receipt, authorization)
-
-
-def resume(stage, identifier):
-    deployment_id(identifier)
-    preflight()
-    info = inspect_stage(stage)
-    verify_checkout(info["version"], info["sha"])
-    provenance = load_bundle(info)
-    receipt = receipt_for(info, provenance)
-    require(receipt.get("deployment_id") == identifier, "Explicit deployment ID must match receipt; ambiguous uploads require manual recovery")
-    return poll(info, provenance, receipt, central_authorization())
+    identifier = deployment_id(result.decode().strip())
+    return poll(info, provenance, identifier, authorization)
 
 
 def release_assets(info):
@@ -733,16 +749,14 @@ def changelog_notes(repo, release_version, commit):
 
 
 def finalize(stage, release_version, commit):
-    preflight()
+    preflight("github")
     verify_checkout(release_version, commit)
     info = inspect_stage(stage, release_version, commit)
-    provenance = load_bundle(info)
-    receipt = receipt_for(info, provenance)
-    require(receipt.get("state") == "PUBLISHED" and receipt.get("central_verified") is True, "Central must be PUBLISHED and byte-verified before finalization")
-    verify_central(info)
+    provenance = load_bundle(info, require_signed=False)
     verify_git_origin()
-    existing_tag = local_tag(release_version, commit, provenance["fingerprint"])
-    require(existing_tag is not None and remote_tag(release_version) == existing_tag, "Exact signed tag must already exist locally and remotely")
+    existing_tag = local_tag(release_version, commit, provenance.get("fingerprint"))
+    require(existing_tag is not None and remote_tag(release_version) == existing_tag,
+            "Exact release tag must already exist locally and remotely")
     repo = repository()
     cli_repo = "github.com/" + repo
     tag_name = "v" + release_version
@@ -765,41 +779,38 @@ def finalize(stage, release_version, commit):
         release = gh_api(endpoint)
     require(release.get("draft") is False and release.get("tag_name") == tag_name and release.get("prerelease") is prerelease,
             "GitHub release finalization was not confirmed")
-    return {"tag": tag_name, "sha": commit, "release_url": release.get("html_url"), "central_verified": True}
+    return {"tag": tag_name, "sha": commit, "release_url": release.get("html_url"), "signed": provenance.get("fingerprint") is not None}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("preflight")
+    commands.add_parser("preflight").add_argument(
+        "--target", choices=("github", "maven-central"), default="github")
     commands.add_parser("resolve").add_argument("--pr", required=True, type=int)
     for name in ("bundle", "tag", "finalize"):
         command = commands.add_parser(name)
         command.add_argument("--version", required=True)
         command.add_argument("--sha", required=True)
+        if name == "bundle":
+            command.add_argument("--target", choices=("github", "maven-central"), default="github")
         if name != "tag":
             command.add_argument("--stage", required=True, type=Path)
         if name != "finalize":
-            command.add_argument("--fingerprint", required=True)
-    for name in ("publish", "resume"):
-        command = commands.add_parser(name)
-        command.add_argument("--stage", required=True, type=Path)
-        if name == "resume":
-            command.add_argument("--deployment-id", required=True)
+            command.add_argument("--fingerprint", default="")
+    commands.add_parser("publish").add_argument("--stage", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
         if args.command == "resolve":
             result = resolve(args.pr)
         elif args.command == "preflight":
-            result = preflight()
+            result = preflight(args.target)
         elif args.command == "bundle":
-            result = bundle(args.stage, args.version, args.sha, args.fingerprint)
+            result = bundle(args.stage, args.version, args.sha, args.fingerprint, target=args.target)
         elif args.command == "tag":
             result = tag(args.version, args.sha, args.fingerprint)
         elif args.command == "publish":
             result = publish(args.stage)
-        elif args.command == "resume":
-            result = resume(args.stage, args.deployment_id)
         else:
             result = finalize(args.stage, args.version, args.sha)
         print(json.dumps(result, sort_keys=True))

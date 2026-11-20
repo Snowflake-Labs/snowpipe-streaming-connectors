@@ -269,7 +269,7 @@ public final class SnowflakeSinkBuilder<IN> {
     validateTimeout(snowflakeCommitTimeout, "snowflakeCommitTimeout");
     if (customizer == null && (privateKey == null || privateKey.trim().isEmpty())) {
       throw new IllegalArgumentException(
-          "Set privateKey, or customizeClient(...) to supply authentication such as OAuth");
+          "Set privateKey, or customizeClient(...) to supply authentication");
     }
     ConnectionConfig connection =
         new ConnectionConfig(url, user, role, privateKey, keyPassphrase, customizer);
