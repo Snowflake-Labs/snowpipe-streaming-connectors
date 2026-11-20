@@ -49,7 +49,9 @@ def plugin_version(root_pom, group_id, artifact_id):
     require(matches, f"Root pluginManagement does not declare {name}")
     require(len(matches) == 1, f"Root pluginManagement declares {name} more than once")
     version = text(matches[0], "version")
-    require(COORDINATE.fullmatch(version) is not None, f"{name} needs a literal version, found {version!r}")
+    # A leading digit also rules out the LATEST and RELEASE meta-versions.
+    require(version[:1].isdigit() and COORDINATE.fullmatch(version) is not None,
+            f"{name} needs a literal version, found {version!r}")
     return version
 
 

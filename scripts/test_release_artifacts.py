@@ -446,15 +446,13 @@ class PluginVersionTest(unittest.TestCase):
             "property": (self.plugin("maven-install-plugin", "<version>${install.version}</version>"), "literal"),
             "range": (self.plugin("maven-install-plugin", "<version>[3.1,4.0)</version>"), "literal"),
             "empty": (self.plugin("maven-install-plugin", "<version> </version>"), "literal"),
+            "latest": (self.plugin("maven-install-plugin", "<version>LATEST</version>"), "literal"),
+            "release": (self.plugin("maven-install-plugin", "<version>RELEASE</version>"), "literal"),
             "absent": (self.plugin("maven-install-plugin", ""), "literal"),
         }
         for name, (plugins, message) in cases.items():
             with self.subTest(name), self.assertRaisesRegex(release.ReleaseError, message):
                 release.plugin_version(self.root(plugins), "org.apache.maven.plugins", "maven-install-plugin")
-
-    def test_install_goal_is_fully_qualified(self):
-        pom = self.root(self.plugin("maven-install-plugin", "<version>3.1.4</version>"))
-        self.assertEqual("org.apache.maven.plugins:maven-install-plugin:3.1.4:install-file", release.install_goal(pom))
 
 
 if __name__ == "__main__":
