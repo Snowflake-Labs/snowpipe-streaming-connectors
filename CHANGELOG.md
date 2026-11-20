@@ -12,10 +12,11 @@ User-visible changes and upgrade notes. Published artifacts and version-specific
 
 ### Changed
 
-- Named-channel checkpoints coalesce concurrent commit waits per shared SDK client into periodic
-  batched `getChannelStatus` checks (`100 ms` default, up to `1,000` channels per call) and reuse the
-  returned `ChannelStatus` for row-error inspection, eliminating multi-subtask checkpoint serialization
-  and the extra `+5 s` commit-future grace wait.
+- Named-channel checkpoints coalesce concurrent commit waits across subtasks and source-aligned
+  partitions per shared SDK client into periodic batched `getChannelStatus` checks (`100 ms` default,
+  up to `1,000` channels per call) and reuse the returned `ChannelStatus` for row-error inspection,
+  eliminating multi-subtask and multi-partition checkpoint serialization and the extra `+5 s`
+  commit-future grace wait.
 - Upgraded `com.snowflake:snowpipe-streaming` from `1.8.1` to `1.9.3`.
 
 ## 0.4.2 - 2026-10-21

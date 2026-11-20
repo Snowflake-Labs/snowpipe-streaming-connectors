@@ -79,6 +79,13 @@ final class CommitWaitService {
   ChannelStatus await(String channelName, SnowflakeStreamingIngestChannel channel,
       Predicate<String> committed, Duration timeout, AtomicInteger observations)
       throws InterruptedException, ExecutionException, TimeoutException {
+    try (WaitHandle handle = register(channelName, channel, committed, timeout, observations)) {
+      return handle.await();
+    }
+  }
+
+  WaitHandle register(String channelName, SnowflakeStreamingIngestChannel channel,
+      Predicate<String> committed, Duration timeout, AtomicInteger observations) {
     Objects.requireNonNull(channelName, "channelName");
     Objects.requireNonNull(channel, "channel");
     Objects.requireNonNull(committed, "committed");
@@ -111,23 +118,47 @@ final class CommitWaitService {
       }
       notifyAll();
     }
-    try {
-      return ticket.result.get(budgetNanos, TimeUnit.NANOSECONDS);
-    } catch (TimeoutException e) {
-      throw timeoutFailure();
-    } catch (ExecutionException e) {
-      if (e.getCause() instanceof TimeoutException) {
-        throw (TimeoutException) e.getCause();
+    return new WaitHandle(ticket);
+  }
+
+  final class WaitHandle implements AutoCloseable {
+    private final Ticket ticket;
+    private boolean closedHandle;
+
+    private WaitHandle(Ticket ticket) {
+      this.ticket = ticket;
+    }
+
+    ChannelStatus await() throws InterruptedException, ExecutionException, TimeoutException {
+      long elapsed = Math.max(0L, clock.getAsLong() - ticket.startNanos);
+      long remaining = elapsed >= ticket.budgetNanos ? 0L : ticket.budgetNanos - elapsed;
+      try {
+        return ticket.result.get(remaining, TimeUnit.NANOSECONDS);
+      } catch (TimeoutException e) {
+        throw timeoutFailure();
+      } catch (ExecutionException e) {
+        if (e.getCause() instanceof TimeoutException) {
+          throw (TimeoutException) e.getCause();
+        }
+        throw e;
+      } finally {
+        close();
       }
-      throw e;
-    } finally {
-      synchronized (this) {
+    }
+
+    @Override
+    public void close() {
+      synchronized (CommitWaitService.this) {
+        if (closedHandle) {
+          return;
+        }
+        closedHandle = true;
         ticket.cancelled = true;
         tickets.remove(ticket);
         if (tickets.isEmpty()) {
           pollScheduled = false;
         }
-        notifyAll();
+        CommitWaitService.this.notifyAll();
       }
     }
   }

@@ -281,10 +281,14 @@ class DeliveryReconciliationMiniClusterTest {
         Thread testThread = Thread.currentThread();
         client.batchStatus = names -> {
           assertThat(Thread.currentThread()).isNotSameAs(testThread);
-          assertThat(names).as("source partitions drain sequentially").hasSize(1);
+          assertThat(names).isNotEmpty();
+          List<String> expectedRemaining = channels.subList(channels.size() - names.size(), channels.size())
+              .stream().map(FakeChannel::getChannelName).collect(java.util.stream.Collectors.toList());
+          assertThat(names).as("uncommitted source partitions polled in one batch")
+              .containsExactlyElementsOf(expectedRemaining);
           NamedCommitGate gate = gatesByName.get(names.get(0));
           assertThat(gate).isNotNull();
-          return gate.observe();
+          return gate.observe(names);
         };
       }
       FakeSnowflake.channels().values().forEach(FakeSnowflake.ChannelState::holdMaterialization);
@@ -493,9 +497,9 @@ class DeliveryReconciliationMiniClusterTest {
       this.behind = client.batchSnapshot(List.of(channelName));
     }
 
-    ChannelStatusBatch observe() {
+    ChannelStatusBatch observe(List<String> names) {
       if (!proceed.isDone() && behindReturned.complete(null)) {
-        return behind;
+        return client.batchSnapshot(names);
       }
       callEntered.complete(null);
       proceed.join();
@@ -503,7 +507,7 @@ class DeliveryReconciliationMiniClusterTest {
         if (failure != null) {
           throw failure;
         }
-        ChannelStatusBatch snapshot = client.batchSnapshot(List.of(channelName));
+        ChannelStatusBatch snapshot = client.batchSnapshot(names);
         callReturned.complete(null);
         return snapshot;
       } catch (RuntimeException | Error error) {

@@ -211,71 +211,133 @@ public final class ChannelWriter implements AutoCloseable {
    *     an error
    */
   public void flushAndAwaitCommit(Duration timeout) throws IOException, InterruptedException {
-    if (sourceAligned) {
-      flushSourceAndAwaitCommit(timeout);
-      return;
+    try (PendingCommit pending = startCommit(timeout)) {
+      if (pending != null) {
+        pending.complete();
+      }
     }
-    final long target = lastAppended;
-    if (target <= lastCommitted) {
-      return;
-    }
-    ChannelStatus status = awaitCommit(token -> parseQuietly(token) >= target, Long.toString(target),
-        Long.toString(lastCommitted), timeout);
-    lastCommitted = target;
-    checkRowErrors(status);
-  }
-
-  private void flushSourceAndAwaitCommit(Duration timeout) throws IOException, InterruptedException {
-    final String target = lastSourceAppended;
-    if (target == null || target.equals(lastSourceCommitted)) {
-      return;
-    }
-    ChannelStatus status = awaitCommit(token -> validSourceToken(token) && token.compareTo(target) >= 0, target,
-        lastSourceCommitted, timeout);
-    lastSourceCommitted = target;
-    checkRowErrors(status);
   }
 
   /**
-   * Flushes and waits for batched status observation of {@code target}. Neither interruption nor a
-   * timeout cancels in-flight SDK work.
+   * Flushes buffered rows and registers a batched commit wait, or returns {@code null} when this
+   * channel has no uncommitted rows. Neither interruption nor a timeout cancels in-flight SDK work.
    */
-  private ChannelStatus awaitCommit(
-      Predicate<String> committed, String target, String lastCommittedToken, Duration timeout)
-      throws IOException, InterruptedException {
+  PendingCommit startCommit(Duration timeout) throws IOException {
+    if (sourceAligned) {
+      final String target = lastSourceAppended;
+      if (target == null || target.equals(lastSourceCommitted)) {
+        return null;
+      }
+      return initiateAndRegister(
+          token -> validSourceToken(token) && token.compareTo(target) >= 0,
+          target,
+          lastSourceCommitted,
+          timeout,
+          () -> lastSourceCommitted = target);
+    }
+    final long target = lastAppended;
+    if (target <= lastCommitted) {
+      return null;
+    }
+    return initiateAndRegister(
+        token -> parseQuietly(token) >= target,
+        Long.toString(target),
+        Long.toString(lastCommitted),
+        timeout,
+        () -> lastCommitted = target);
+  }
+
+  private PendingCommit initiateAndRegister(
+      Predicate<String> committed, String target, String lastCommittedToken,
+      Duration timeout, Runnable onCommitted) throws IOException {
     long startNanos = System.nanoTime();
     AtomicInteger observations = new AtomicInteger();
     String waitingFor = "offset token " + target + " on channel " + IngestDiagnostics.identifier(channelName)
         + " (last committed " + (lastCommittedToken == null ? "none" : lastCommittedToken) + ")";
     try {
       channel.initiateFlush();
-      return lease.commitWaitService().await(channelName, channel, committed, timeout, observations);
-    } catch (TimeoutException e) {
-      metrics.lifecycleFailed();
-      throw IngestDiagnostics.failure(
-          "Timed out after " + timeout + " waiting for Snowflake to commit " + waitingFor
-              + " " + diagnostics + IngestDiagnostics.elapsed(startNanos), e);
-    } catch (ExecutionException e) {
-      metrics.lifecycleFailed();
-      Throwable cause = e.getCause() != null ? e.getCause() : e;
-      if (cause instanceof TimeoutException) {
-        throw IngestDiagnostics.failure(
-            "Timed out after " + timeout + " waiting for Snowflake to commit " + waitingFor
-                + " " + diagnostics + IngestDiagnostics.elapsed(startNanos), cause);
-      }
-      throw IngestDiagnostics.failure("Waiting for Snowflake to commit " + waitingFor + " failed: "
-          + diagnostics + " " + IngestDiagnostics.error(cause) + IngestDiagnostics.elapsed(startNanos), cause);
+      CommitWaitService.WaitHandle handle =
+          lease.commitWaitService().register(channelName, channel, committed, timeout, observations);
+      return new PendingCommit(handle, target, waitingFor, timeout, startNanos, observations, onCommitted);
     } catch (SFException e) {
       metrics.lifecycleFailed();
+      logCommitWait(target, observations, startNanos);
       throw IngestDiagnostics.failure("Failed to flush: " + diagnostics + " " + IngestDiagnostics.error(e), e);
     } catch (RuntimeException | Error e) {
       metrics.lifecycleFailed();
+      logCommitWait(target, observations, startNanos);
       throw e;
-    } finally {
-      if (LOG.isDebugEnabled()) {
-        LOG.debug("operation=commitWait {} target={} observations={} elapsedMs={}",
-            diagnostics, target, observations.get(),
-            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos));
+    }
+  }
+
+  private void logCommitWait(String target, AtomicInteger observations, long startNanos) {
+    if (LOG.isDebugEnabled()) {
+      LOG.debug("operation=commitWait {} target={} observations={} elapsedMs={}",
+          diagnostics, target, observations.get(),
+          TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos));
+    }
+  }
+
+  final class PendingCommit implements AutoCloseable {
+    private final CommitWaitService.WaitHandle handle;
+    private final String target;
+    private final String waitingFor;
+    private final Duration timeout;
+    private final long startNanos;
+    private final AtomicInteger observations;
+    private final Runnable onCommitted;
+    private boolean closedCommit;
+
+    private PendingCommit(CommitWaitService.WaitHandle handle, String target, String waitingFor,
+        Duration timeout, long startNanos, AtomicInteger observations, Runnable onCommitted) {
+      this.handle = handle;
+      this.target = target;
+      this.waitingFor = waitingFor;
+      this.timeout = timeout;
+      this.startNanos = startNanos;
+      this.observations = observations;
+      this.onCommitted = onCommitted;
+    }
+
+    void complete() throws IOException, InterruptedException {
+      ChannelStatus status;
+      try {
+        status = handle.await();
+      } catch (TimeoutException e) {
+        metrics.lifecycleFailed();
+        throw IngestDiagnostics.failure(
+            "Timed out after " + timeout + " waiting for Snowflake to commit " + waitingFor
+                + " " + diagnostics + IngestDiagnostics.elapsed(startNanos), e);
+      } catch (ExecutionException e) {
+        metrics.lifecycleFailed();
+        Throwable cause = e.getCause() != null ? e.getCause() : e;
+        if (cause instanceof TimeoutException) {
+          throw IngestDiagnostics.failure(
+              "Timed out after " + timeout + " waiting for Snowflake to commit " + waitingFor
+                  + " " + diagnostics + IngestDiagnostics.elapsed(startNanos), cause);
+        }
+        throw IngestDiagnostics.failure("Waiting for Snowflake to commit " + waitingFor + " failed: "
+            + diagnostics + " " + IngestDiagnostics.error(cause) + IngestDiagnostics.elapsed(startNanos), cause);
+      } catch (RuntimeException | Error e) {
+        metrics.lifecycleFailed();
+        throw e;
+      } finally {
+        close();
+      }
+      onCommitted.run();
+      checkRowErrors(status);
+    }
+
+    @Override
+    public void close() {
+      if (closedCommit) {
+        return;
+      }
+      closedCommit = true;
+      try {
+        handle.close();
+      } finally {
+        logCommitWait(target, observations, startNanos);
       }
     }
   }

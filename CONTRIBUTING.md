@@ -133,7 +133,7 @@ In-flight checkpoint scenarios complete a checkpoint at source index 60, hold SD
 30 events, then explicitly trigger another checkpoint. Nonblocking fake-SDK signals establish drain
 entry before a bounded 200 ms negative completion check. Guaranteed modes remain blocked until every
 required acknowledgement or named-channel commit completes, including out-of-order acknowledgements
-and sequential source-partition drains. The checkpoint then completes with only the original 60 rows
+and multi-partition source-aligned drains. The checkpoint then completes with only the original 60 rows
 materialized: table visibility is not a checkpoint requirement. `NONE` controls complete the checkpoint
 without draining held work and retain observation-only verdicts.
 
