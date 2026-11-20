@@ -93,7 +93,8 @@ additional Java/Flink versions. Dependency downloads and local Flink sockets are
 "offline" means no live service access. The SBOM excludes test/provided/system scopes; native and
 shaded dependency coverage and license review remain gaps. See [release limits](RELEASING.md#ci-checks-and-limits).
 
-Dependabot proposes weekly Maven and GitHub Actions updates. Review and test these changes before
+Dependabot proposes weekly Maven updates; GitHub Actions references are pinned to the Snowflake-Labs
+organization allowlist and updated manually when that allowlist changes. Review and test these changes before
 merging; a newer dependency is not automatically compatible. When updating the Maven wrapper's
 distribution URL, update its SHA-256 checksum from the verified Apache distribution as well.
 

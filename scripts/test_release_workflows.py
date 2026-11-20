@@ -10,6 +10,12 @@ NON_FORK_GUARD = (
     "if: github.event_name != 'pull_request' || "
     "github.event.pull_request.head.repo.full_name == github.repository"
 )
+SNOWFLAKE_LABS_ALLOWED_ACTIONS = {
+    "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+    "actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae",
+    "actions/upload-artifact@v6",
+    "actions/download-artifact@v7",
+}
 
 
 def parse_jobs(workflow_text):
@@ -37,12 +43,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def workflow(self, name):
         return (ROOT / ".github/workflows" / name).read_text()
 
-    def test_remote_actions_are_official_and_commit_pinned(self):
+    def test_remote_actions_match_snowflake_labs_allowlist(self):
         for path in (ROOT / ".github/workflows").glob("*.yml"):
-            for action in re.findall(r"\buses:\s*(\S+)", path.read_text()):
+            text = path.read_text()
+            self.assertNotIn("actions/setup-java", text, str(path))
+            self.assertNotIn("actions/setup-python", text, str(path))
+            for action in re.findall(r"\buses:\s*(\S+)", text):
                 if action.startswith("./.github/workflows/"):
                     continue
-                self.assertRegex(action, r"^actions/[a-z-]+@[0-9a-f]{40}$", str(path))
+                self.assertIn(action, SNOWFLAKE_LABS_ALLOWED_ACTIONS, f"{path}: {action}")
+        dependabot = (ROOT / ".github/dependabot.yml").read_text()
+        self.assertNotIn("github-actions", dependabot)
+        self.assertIn("package-ecosystem: maven", dependabot)
 
     def test_pr_builds_have_no_write_permission_or_secrets(self):
         workflow = self.workflow("ci.yml")
@@ -53,7 +65,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("persist-credentials: false", workflow)
         self.assertIn("--strict-checksums", workflow)
         self.assertIn("release-artifacts,release-validation", workflow)
-        self.assertIn("inputs.source_sha == '' && 'maven' || ''", workflow)
+        self.assertIn("JAVA_HOME_21_X64", workflow)
+        cache_block = workflow.split("- name: Cache Maven repository", 1)[1].split("- name:", 1)[0]
+        self.assertIn("if: inputs.source_sha == ''", cache_block)
+        self.assertIn("uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae", cache_block)
+        self.assertIn("path: ~/.m2/repository", cache_block)
 
     def test_ci_enforces_non_fork_guard_and_gate_job(self):
         workflow = self.workflow("ci.yml")
