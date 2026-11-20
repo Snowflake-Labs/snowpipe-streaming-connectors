@@ -112,6 +112,9 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
   - Artifacts and directories: `snowflake-streaming-<engine>`, with a Scala suffix where the
     engine needs one, such as `snowflake-streaming-spark_2.13`.
   - Don't put "snowpipe" in package or artifact names.
+  - Branch names, commits, issues, pull requests and examples use general product terms and
+    placeholder identifiers (such as `myorg-myaccount` or `.invalid` hosts), never
+    organization-specific names, private hostnames or external tracker IDs.
 - **Java 11 source level** in shared code, which is the SDK's minimum. An engine module may raise
   it.
 
@@ -144,7 +147,10 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
 3. Keep the root README engine-neutral and list only implemented connectors with their status.
    Update the [Flink reference](snowflake-streaming-flink/docs/reference.md) and
    [Flink setup guide](snowflake-streaming-flink/README.md) when that connector's behaviour, configuration
-   or limitations change. Shared build and test guidance belongs in CONTRIBUTING.md.
+   or limitations change. Shared build and test guidance belongs in CONTRIBUTING.md. Write
+   documentation, comments, commit messages and issue/PR descriptions in direct, declarative prose
+   for a general open-source audience: state the technical behavior and configuration, and omit
+   internal project-management notes or environment-specific references.
 4. Keep version history out of README. Add user-visible changes to `CHANGELOG.md` under `Unreleased`.
    **Prepare release** assigns the selected version and `Prepared YYYY-MM-DD` heading; that date is
    not a publication claim. The reviewed entry supplies GitHub release notes. Demo tags do not define

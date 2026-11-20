@@ -187,6 +187,8 @@ Keep engine-independent code in `core` and Flink-specific code in `flink`.
 Record user-visible changes under `Unreleased` in [CHANGELOG.md](CHANGELOG.md), not in the README.
 
 For user-visible changes, identify affected connectors, compatibility impact and migration steps.
+Describe issues, pull requests, commits and examples in general product terms using placeholder
+account and table names, so every contribution is self-contained for open-source readers.
 The [shared-version policy](RELEASING.md#shared-version-policy) applies across published connectors;
 maintainers select the release version from the accumulated changes. Do not bump versions or create
 tags automatically for each PR. Maintainers use **Prepare release**, review and merge its PR, then
