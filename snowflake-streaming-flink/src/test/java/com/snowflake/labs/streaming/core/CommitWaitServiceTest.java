@@ -303,6 +303,19 @@ class CommitWaitServiceTest {
   }
 
   @Test
+  void failsActiveBatchWaitersWhenGetChannelStatusThrows() {
+    SFException boom = new SFException(ErrorCode.INVALID_CHANNEL_ERROR, "status cache invalidated");
+    client.batchStatusFailure = boom;
+    CommitWaitService service = new CommitWaitService(client, POLL, "test-client");
+    SnowflakeStreamingIngestChannel ch = openCommittedChannel("throw_ch", "1");
+    assertThatThrownBy(() -> service.await("throw_ch", ch, "1"::equals, Duration.ofSeconds(5)))
+        .isInstanceOf(ExecutionException.class)
+        .hasCause(boom);
+    assertThat(service.pendingWaits()).isZero();
+    assertThat(service.isPollScheduled()).isFalse();
+  }
+
+  @Test
   void failsChannelPassivelyWhenChannelIsClosedWithoutExtraInitiateFlush() {
     CommitWaitService service = new CommitWaitService(client, POLL, "test-client");
     FakeChannel ch = (FakeChannel) openCommittedChannel("closed_ch", "1");

@@ -294,7 +294,7 @@ Named committed tokens establish progress but do not prove every row was inserte
 | Timeout | Hard per-append `snowflakeAckTimeout`, including idle input and NONE | Strict per-channel `snowflakeCommitTimeout` | Same per channel, not an aggregate deadline |
 | Checkpoint / end of input | AT_LEAST_ONCE drains; NONE skips checkpoint drain; both drain at end of input | Same distinction, waiting for committed tokens | Waits for every open source channel |
 | Server rejection | Not observed by this connector; can occur after acknowledgement | WARN and continue after a successful new-data commit wait; NONE observes only at end of input | Same; restart may skip rejected positions already committed |
-| Status-read failure after commit | No connector status polling | WARN: rejection state UNKNOWN; commit remains successful | Same |
+| Status inspection failure after commit | No elastic status polling | WARN: rejection state UNKNOWN; commit remains successful | Same |
 | Close / cancellation | Release lease; retain SDK futures; cancel only Flink timer | Close named channel without waiting for flush, then release lease | Close owned channels and release leases |
 
 The connector does not add transport retries or reopen failed channels in place. The SDK owns
@@ -318,13 +318,13 @@ processing watermark. The first total includes channel history: it is not
 necessarily the number rejected by this writer attempt. An offset upper bound is not an exact
 rejected-record identifier. Repeated checks with an unchanged count do not repeat the warning.
 
-A status-read failure produces one WARN per unavailable episode. The retained count is explicitly
-stale or unobserved, not evidence of zero rejections. The next successful existing check produces
-an INFO recovery message. There is no extra retry, background status poll or status read on an
-empty flush. Row-status observations are therefore incomplete; a successful flush is not a data
-reconciliation result. Elastic status is not polled or attributed to individual writers.
 The post-commit check reuses the batch `ChannelStatus` snapshot that satisfied the commit wait to
-observe rejection counts without extra per-channel status reads.
+observe rejection counts without a second status RPC. If inspecting that status fails, the writer
+logs one WARN per unavailable episode (and one INFO when observation recovers); the retained count is
+explicitly stale or unobserved, not evidence of zero rejections. There is no status read on an empty
+flush or when no commit wait is active, so row-status observations remain incomplete and a successful
+flush is not a data reconciliation result. Elastic status is not polled or attributed to individual
+writers.
 
 The sink requires no warehouse and executes no SQL or JDBC queries for ingestion monitoring,
 destination checks, error-table inspection or reconciliation. SDK streaming status APIs are a
@@ -373,7 +373,7 @@ do not sum them.
 | `numRecordsSend` | SDK append calls that returned normally. Includes an immediately exceptional returned acknowledgement future and submissions followed by timer failure. Excludes synchronous append throws, serializer-null skips and committed replay skips. Not durability or materialization. |
 | `numRecordsSendErrors` | One per record-specific serialization, position-validation/ordering, synchronous append exception or failed elastic acknowledgement. Re-observation by another write, flush or timer adds nothing. Flink's `numRecordsOutErrors` is an alias of this counter, not an additional total. |
 | `numIngestLifecycleFailures` | At most one per writer attempt for a non-record failure: initialization (including lazy channel open), flush/commit, acknowledgement deadline, timer infrastructure or a JVM `Error`. Re-observing a record failure does not increment it. |
-| `numIngestStatusReadErrors` | Each failed existing named-channel status-read attempt. Warning suppression does not suppress this count. No new status reads are scheduled. |
+| `numIngestStatusReadErrors` | Each failed post-commit named-channel status inspection. Warning suppression does not suppress this count. |
 | `numIngestCleanupErrors` | Each distinct channel/client cleanup failure. A shared-client close failure is counted only by the final releasing writer. Repeated close calls do not repeat cleanup. |
 
 An acknowledgement deadline means an uncertain outcome; it does not turn all outstanding appends

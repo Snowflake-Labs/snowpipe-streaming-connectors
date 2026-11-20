@@ -42,6 +42,7 @@ public final class IngestClientPool {
     if (entry != null && entry.client.isClosed()) {
       LOG.warn("Shared Snowpipe Streaming client {} is closed; replacing it",
           IngestDiagnostics.identifier(entry.clientName));
+      entry.retired = true;
       if (entry.waits != null) {
         entry.waits.closeIfIdle(() -> {});
       }
@@ -78,11 +79,15 @@ public final class IngestClientPool {
       Entry entry = entries.get(spec);
       if (entry == null || entry != released) {
         // The client was replaced after this lease was taken; the lease no longer counts.
+        if (released.waits != null) {
+          released.waits.closeIfIdle(() -> {});
+        }
         return;
       }
       if (--entry.leases > 0) {
         return;
       }
+      entry.retired = true;
       entries.remove(spec);
       waits = entry.waits;
     }
@@ -121,6 +126,7 @@ public final class IngestClientPool {
     final SnowflakeStreamingIngestClient client;
     CommitWaitService waits;
     int leases;
+    boolean retired;
 
     Entry(String clientName, SnowflakeStreamingIngestClient client) {
       this.clientName = clientName;
@@ -153,6 +159,9 @@ public final class IngestClientPool {
         if (entry.waits == null) {
           entry.waits = new CommitWaitService(
               entry.client, spec.getCommitStatusPollInterval(), entry.clientName);
+          if (entry.retired || entry.client.isClosed()) {
+            entry.waits.closeIfIdle(() -> {});
+          }
         }
         return entry.waits;
       }

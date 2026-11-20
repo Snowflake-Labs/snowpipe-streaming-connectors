@@ -40,6 +40,7 @@ public final class FakeIngestClient implements SnowflakeStreamingIngestClient {
   public int openCalls;
   public int closeCalls;
   public final AtomicInteger batchStatusCalls = new AtomicInteger();
+  public volatile RuntimeException batchStatusFailure;
   public volatile Function<List<String>, ChannelStatusBatch> batchStatus;
 
   /** When set, unsatisfied commit waits stay pending instead of timing out, like a hung SDK. */
@@ -143,6 +144,10 @@ public final class FakeIngestClient implements SnowflakeStreamingIngestClient {
   @Override
   public ChannelStatusBatch getChannelStatus(List<String> channelNames) {
     batchStatusCalls.incrementAndGet();
+    RuntimeException failure = batchStatusFailure;
+    if (failure != null) {
+      throw failure;
+    }
     Function<List<String>, ChannelStatusBatch> response = batchStatus;
     return response == null ? batchSnapshot(channelNames) : response.apply(List.copyOf(channelNames));
   }

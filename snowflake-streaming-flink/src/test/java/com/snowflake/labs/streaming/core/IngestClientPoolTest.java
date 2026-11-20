@@ -81,10 +81,14 @@ class IngestClientPoolTest {
     assertThat(fresh.client()).isNotSameAs(stale.client());
     assertThat(fresh.client().getClientName()).isNotEqualTo(stale.client().getClientName());
 
+    // A stale lease whose wait service is accessed after replacement must already be closed.
+    assertThat(stale.commitWaitService().isClosed()).isTrue();
+
     // Releasing the stale lease must not close the replacement.
     stale.close();
     assertThat(fresh.client().isClosed()).isFalse();
     assertThat(pool.leaseCount(spec("T"))).isEqualTo(1);
+    fresh.close();
   }
 
   @Test

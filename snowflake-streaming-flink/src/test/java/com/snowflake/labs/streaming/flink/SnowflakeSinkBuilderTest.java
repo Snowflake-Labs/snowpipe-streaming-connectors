@@ -150,6 +150,7 @@ class SnowflakeSinkBuilderTest {
   @Test
   void sdkAuthTokenProviderRequiresOAuthAuthorizationTypeWhenUserIsSet() {
     SnowflakeSinkBuilder<Long> base = validBuilder()
+        .url("https://consumer-test.invalid")
         .privateKey(null)
         .user("test-user")
         .ingestClientFactory(com.snowflake.labs.streaming.core.SdkIngestClientFactory.INSTANCE)

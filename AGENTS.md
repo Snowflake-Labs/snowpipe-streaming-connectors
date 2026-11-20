@@ -133,8 +133,10 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
     `builder.setAuthTokenProvider(...)`), or both; `url` and `user` are always required.
     The non-secret sink clientId controls pooling; different credentials or callback behavior require
     different IDs. Capture settings only, not a live SDK/provider client.
-- **Channel calls.** `client.getChannelStatus(List<String>)` batches status reads for up to 1,000
-  named channels per call; `ChannelStatus.getRowsErrorCount()` reports rows the server rejected.
+- **Channel calls.** `client.getChannelStatus(List<String>)` reads the SDK's native status cache for
+  up to 1,000 named channels per JNI call (which the SDK refreshes in 100-channel HTTP requests, with
+  a 300-second cold-entry initialization timeout and client invalidation after 5 failed refresh
+  cycles); `ChannelStatus.getRowsErrorCount()` reports rows the server rejected.
 - **Errors.** `SFException.getErrorCodeName()` returns names like `InvalidChannelError`, not the
   enum constant names.
 
