@@ -14,7 +14,7 @@ def run(args):
     live.local_daemon()
     run_id = "capacity-" + uuid.uuid4().hex
     directory = live.ROOT / ".integration-runs" / run_id
-    directory.mkdir(mode=0o700)
+    directory.mkdir(mode=0o700, parents=True)
     fixture_runtime = artifacts.with_test_fixtures(directory, args.runtime)
     config = dict(account="org-account", host="org-account.snowflakecomputing.com", user="USER", role="ROLE",
                   database="DB", schema="PUBLIC", warehouse="WH")

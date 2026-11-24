@@ -96,7 +96,7 @@ def main():
         plan["ackProbe"] = dict(latencyMillis=delay, drainMillis=drain, separateTasks=separate)
         live.validate_plan(plan)
         directory = live.ROOT / ".integration-runs" / plan["runId"]
-        directory.mkdir(mode=0o700)
+        directory.mkdir(mode=0o700, parents=True)
         plan["artifactRuntime"] = live.artifacts.with_test_fixtures(directory)
         evidence.write_json(directory / "plan.json", plan)
         evidence.write_json(directory / "compiled-digests.json", compiled)
