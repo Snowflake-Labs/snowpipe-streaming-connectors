@@ -22,7 +22,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 NS = {"m": "http://maven.apache.org/POM/4.0.0"}
-INSTALL_GOAL = "org.apache.maven.plugins:maven-install-plugin:3.1.4:install-file"
+MAVEN_PLUGINS = "org.apache.maven.plugins"
 COORDINATE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 
 
@@ -38,6 +38,26 @@ def require(condition, message):
 def text(element, path):
     found = element.find("/".join("m:" + part for part in path.split("/")), NS)
     return (found.text or "").strip() if found is not None else ""
+
+
+def plugin_version(root_pom, group_id, artifact_id):
+    """Read a literal plugin version from root pluginManagement, so a release goal is never unpinned."""
+    matches = [plugin for plugin in root_pom.findall("m:build/m:pluginManagement/m:plugins/m:plugin", NS)
+               if (text(plugin, "groupId") or MAVEN_PLUGINS) == group_id
+               and text(plugin, "artifactId") == artifact_id]
+    name = f"{group_id}:{artifact_id}"
+    require(matches, f"Root pluginManagement does not declare {name}")
+    require(len(matches) == 1, f"Root pluginManagement declares {name} more than once")
+    version = text(matches[0], "version")
+    # A leading digit also rules out the LATEST and RELEASE meta-versions.
+    require(version[:1].isdigit() and COORDINATE.fullmatch(version) is not None,
+            f"{name} needs a literal version, found {version!r}")
+    return version
+
+
+def install_goal(root_pom):
+    version = plugin_version(root_pom, MAVEN_PLUGINS, "maven-install-plugin")
+    return f"{MAVEN_PLUGINS}:maven-install-plugin:{version}:install-file"
 
 
 def xml(source):
@@ -422,12 +442,16 @@ def consumer(root, staged):
         environment = os.environ.copy()
         for name in ("SNOWFLAKE_URL", "SNOWFLAKE_LIVE_VALIDATION", "RECON_LIVE_APPROVED", "MAVEN_ARGS"):
             environment.pop(name, None)
+        root_pom = modules["."].pom
+        goal = install_goal(root_pom)
+        plugins = {f"{name}.version": plugin_version(root_pom, MAVEN_PLUGINS, name)
+                   for name in ("maven-compiler-plugin", "maven-surefire-plugin")}
         for module, source, destination, kind, classifier in expected_files(modules):
             if kind != "pom":
                 continue
             pom = staged / destination
             artifact = pom if module.packaging == "pom" else pom.with_suffix(".jar")
-            run(command + [INSTALL_GOAL, f"-Dfile={artifact}", f"-DpomFile={pom}",
+            run(command + [goal, f"-Dfile={artifact}", f"-DpomFile={pom}",
                            f"-Dpackaging={module.packaging}", "-DgeneratePom=false"], work, env=environment)
         for module in modules.values():
             if not module.entry["publish"] or module.packaging != "jar":
@@ -438,8 +462,9 @@ def consumer(root, staged):
             shutil.copy2(fixture / "pom.xml", project / "pom.xml")
             shutil.copytree(fixture / "src", project / "src")
             properties = [f"-Dconnector.{key}={value}" for key, value in module.gav.items()]
-            properties += [f"-D{key}={text(modules['.'].pom, 'properties/' + key)}"
+            properties += [f"-D{key}={text(root_pom, 'properties/' + key)}"
                            for key in ("flink.version", "slf4j.version", "junit.version")]
+            properties += [f"-D{key}={value}" for key, value in plugins.items()]
             run(command + ["-f", project / "pom.xml", *properties, "test"], project, env=environment)
             tested.append(module.path)
     return {"tested": tested, "repository": "isolated temporary repository", "snowflake": "not contacted"}
