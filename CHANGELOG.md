@@ -5,6 +5,8 @@ User-visible changes and upgrade notes. Published artifacts and version-specific
 
 ## Unreleased
 
+## 0.5.0 - Prepared 2026-12-01
+
 ### Added
 
 - A [runnable Flink quickstart](examples/flink-quickstart/README.md) runs a synthetic stream through
