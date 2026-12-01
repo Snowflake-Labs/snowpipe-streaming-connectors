@@ -47,7 +47,7 @@ def inspect_runtime(directory=RUNTIME):
         if descriptor not in archive.namelist() or archive.read(descriptor).decode().strip() != "com.snowflake.labs.streaming.flink.CapacityMetrics$Factory":
             raise ValueError("Packaged metric reporter descriptor missing")
     origins = {"runner": "file:/work/runner.jar"}
-    for key, group, artifact in (("connector", "com.snowflake.labs", "snowflake-streaming-flink"),
+    for key, group, artifact in (("connector", "com.snowflake.labs", "snowpipe-streaming-flink"),
                                   ("flink", "org.apache.flink", "flink-streaming-java"),
                                   ("sdk", "com.snowflake", "snowpipe-streaming")):
         matches = list((directory / "lib").glob(artifact + "-*.jar"))
@@ -92,7 +92,7 @@ def with_test_fixtures(directory, runtime=RUNTIME):
     shutil.copytree(ROOT / identity["directory"], destination)
     fixtures = destination / "fixtures"
     fixtures.mkdir()
-    for module, artifact in ((ROOT / "snowflake-streaming-flink", "snowflake-streaming-flink"),
+    for module, artifact in ((ROOT / "snowpipe-streaming-flink", "snowpipe-streaming-flink"),
                              (MODULE, "connector-benchmark")):
         jar = module / "target" / f"{artifact}-{identity['versions']['connector']}-tests.jar"
         shutil.copy2(jar, fixtures / jar.name)

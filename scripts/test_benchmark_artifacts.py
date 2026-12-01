@@ -33,7 +33,7 @@ class ArtifactTests(unittest.TestCase):
             version = "test-version"
             runtime = root / "bundle"
             runtime.mkdir()
-            for location, name in ((root / "snowflake-streaming-flink", "snowflake-streaming-flink"),
+            for location, name in ((root / "snowpipe-streaming-flink", "snowpipe-streaming-flink"),
                                    (module, "connector-benchmark")):
                 (location / "target").mkdir(parents=True)
                 (location / "target" / f"{name}-{version}-tests.jar").write_bytes(name.encode())
@@ -43,14 +43,14 @@ class ArtifactTests(unittest.TestCase):
                 destination = root / "proof"
                 artifacts.with_test_fixtures(destination, runtime)
                 self.assertEqual({path.name for path in (destination / "runtime/fixtures").iterdir()},
-                                 {f"snowflake-streaming-flink-{version}-tests.jar",
+                                 {f"snowpipe-streaming-flink-{version}-tests.jar",
                                   f"connector-benchmark-{version}-tests.jar"})
 
     def test_provenance_tracks_relocated_sources(self):
         paths = live.sources()
         self.assertIn("tools/connector-benchmark/pom.xml", paths)
         self.assertIn("tools/connector-benchmark/src/main/java/com/snowflake/labs/streaming/flink/CapacityLive.java", paths)
-        self.assertFalse(any(path.startswith("snowflake-streaming-benchmark/") for path in paths))
+        self.assertFalse(any(path.startswith("snowpipe-streaming-benchmark/") for path in paths))
 
     def test_stale_build_rejected_before_any_launch_or_connection(self):
         with tempfile.TemporaryDirectory() as temporary:

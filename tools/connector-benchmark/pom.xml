@@ -3,7 +3,7 @@
   <modelVersion>4.0.0</modelVersion>
   <parent>
     <groupId>com.snowflake.labs</groupId>
-    <artifactId>snowflake-streaming-connectors-parent</artifactId>
+    <artifactId>snowpipe-streaming-connectors-parent</artifactId>
     <version>0.5.0-SNAPSHOT</version>
     <relativePath>../../pom.xml</relativePath>
   </parent>
@@ -11,13 +11,13 @@
   <name>Internal tools :: Connector benchmark</name>
   <description>Internal, bounded single-host Flink and production-core test tooling. Not a published connector or benchmark API.</description>
   <dependencies>
-    <dependency><groupId>com.snowflake.labs</groupId><artifactId>snowflake-streaming-flink</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>com.snowflake.labs</groupId><artifactId>snowpipe-streaming-flink</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>org.apache.flink</groupId><artifactId>flink-streaming-java</artifactId><version>${flink.version}</version></dependency>
     <dependency><groupId>org.apache.flink</groupId><artifactId>flink-clients</artifactId><version>${flink.version}</version></dependency>
     <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-api</artifactId></dependency>
     <dependency><groupId>org.apache.logging.log4j</groupId><artifactId>log4j-slf4j2-impl</artifactId></dependency>
     <dependency><groupId>org.apache.logging.log4j</groupId><artifactId>log4j-core</artifactId><version>${log4j.version}</version></dependency>
-    <dependency><groupId>com.snowflake.labs</groupId><artifactId>snowflake-streaming-flink</artifactId><version>${project.version}</version><type>test-jar</type><scope>test</scope></dependency>
+    <dependency><groupId>com.snowflake.labs</groupId><artifactId>snowpipe-streaming-flink</artifactId><version>${project.version}</version><type>test-jar</type><scope>test</scope></dependency>
     <dependency><groupId>org.apache.flink</groupId><artifactId>flink-test-utils</artifactId><version>${flink.version}</version><scope>test</scope></dependency>
     <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
     <dependency><groupId>org.assertj</groupId><artifactId>assertj-core</artifactId><scope>test</scope></dependency>

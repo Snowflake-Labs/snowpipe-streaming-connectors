@@ -107,7 +107,7 @@ class SnowflakeSinkIT {
         SdkIngestClientFactory.INSTANCE.create(
             appId + "-verify",
             target,
-            connection.toClientProperties("snowflake-streaming-flink-it"),
+            connection.toClientProperties("snowpipe-streaming-flink-it"),
             Collections.emptyMap(), null)) {
       Map<String, String> tokens = client.getLatestCommittedOffsetTokens(channels);
       long committed =

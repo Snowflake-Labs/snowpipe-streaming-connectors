@@ -13,7 +13,7 @@ exercised or verified. Workflow files alone do not establish release readiness.
 The first working development version is `0.5.0-SNAPSHOT`, not a release commitment. Historical
 releases and demo/source tags retain their original artifacts and scope; do not rewrite them or
 claim this process validated them. Use the canonical
-[Snowflake Labs repository](https://github.com/Snowflake-Labs/snowflake-streaming-connectors).
+[Snowflake Labs repository](https://github.com/Snowflake-Labs/snowpipe-streaming-connectors).
 
 ## Shared-version policy
 
@@ -34,7 +34,7 @@ connectors and say when an unchanged connector needs no migration. Dependency up
 by their effect on consumers, not by copying the dependency's version increment.
 
 Before 1.0, minor versions carry features or breaking changes; patches contain compatible fixes.
-List breaking changes and migration steps explicitly even during preview. Version 1.0 establishes
+List breaking changes and migration steps explicitly even before 1.0. Version 1.0 establishes
 the stable compatibility contract; public availability alone does not establish that stability.
 
 Community support and connector maturity are separate from API compatibility. A connector published
@@ -65,7 +65,7 @@ a binary API baseline; do not silently narrow an existing promise.
 Current Flink recovery uses Snowflake channel names and committed tokens. The connector implements
 plain Flink `Sink`, not a separately versioned checkpoint-state serializer. Existing tests do not
 establish release-to-release savepoint restore or rescale compatibility. Do not add those guarantees
-through a versioning document. See the [Flink reference](snowflake-streaming-flink/docs/reference.md)
+through a versioning document. See the [Flink reference](snowpipe-streaming-flink/docs/reference.md)
 and [test coverage](CONTRIBUTING.md#flink-test-coverage-and-evidence).
 
 Release notes need a per-connector compatibility table distinguishing declared engine/Java support,
@@ -185,8 +185,8 @@ modules fail validation.
 
 | Module | Release output |
 |---|---|
-| Root parent | Matching `snowflake-streaming-connectors-parent` POM |
-| `snowflake-streaming-flink` | Thin JAR, POM, sources JAR and Javadoc JAR |
+| Root parent | Matching `snowpipe-streaming-connectors-parent` POM |
+| `snowpipe-streaming-flink` | Thin JAR, POM, sources JAR and Javadoc JAR |
 | `tools/connector-benchmark` | Local/CI tooling only; no release bundle |
 | `examples/flink-quickstart` | Source example and local runnable JAR only; no registry artifact |
 

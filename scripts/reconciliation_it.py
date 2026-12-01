@@ -191,8 +191,8 @@ def utc():
 
 
 def source_fingerprints():
-    paths = [Path(__file__), ROOT / "pom.xml", ROOT / "snowflake-streaming-flink/pom.xml"]
-    paths += sorted((ROOT / "snowflake-streaming-flink/src").rglob("*.java"))
+    paths = [Path(__file__), ROOT / "pom.xml", ROOT / "snowpipe-streaming-flink/pom.xml"]
+    paths += sorted((ROOT / "snowpipe-streaming-flink/src").rglob("*.java"))
     paths += sorted(SQL.glob("*.sql"))
     return {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
 

@@ -15,14 +15,14 @@ Build and test changes from the repository root. Choose a connector from the
 
 ## Code and test organization
 
-- **Engine adapter.** `snowflake-streaming-flink/` contains the Flink builder, serialization interface,
-  writer lifecycle, checkpoint integration and Flink tests. Its [README](snowflake-streaming-flink/README.md)
-  and [reference](snowflake-streaming-flink/docs/reference.md) describe that connector, not a contract
+- **Engine adapter.** `snowpipe-streaming-flink/` contains the Flink builder, serialization interface,
+  writer lifecycle, checkpoint integration and Flink tests. Its [README](snowpipe-streaming-flink/README.md)
+  and [reference](snowpipe-streaming-flink/docs/reference.md) describe that connector, not a contract
   for other engines.
-- **Engine-independent core.** The [`core` package](snowflake-streaming-flink/src/main/java/com/snowflake/labs/streaming/core/)
+- **Engine-independent core.** The [`core` package](snowpipe-streaming-flink/src/main/java/com/snowflake/labs/streaming/core/)
   contains client configuration/pooling, channel writers and ingestion diagnostics. Keep engine APIs
   out of this package. It currently compiles and ships inside the Flink module, not as a separate
-  `snowflake-streaming-core` artifact. In-memory SDK fakes live under that module's test sources.
+  `snowpipe-streaming-core` artifact. In-memory SDK fakes live under that module's test sources.
 - **Repository test and measurement tooling.** [`tools/connector-benchmark/`](tools/connector-benchmark/README.md)
   and [`scripts/`](scripts/measurement.md) exercise the production connector and core with workload
   generation, bounded capture and independent reconciliation. The current adapters and workloads are
@@ -118,7 +118,7 @@ for its commands, benchmark-only memory override, recorded results and qualifica
 source positions and SHA-256 payload digests. It detects gaps, unexpected events, duplicates and
 payload corruption, including damaged results with unchanged row counts. Missing observation,
 rejection or lifecycle evidence cannot yield `PASS`. At-least-once permits duplicates; source-aligned
-exactly-once requires the [documented assumptions](snowflake-streaming-flink/docs/reference.md#source-aligned-exactly-once). `NONE` reports
+exactly-once requires the [documented assumptions](snowpipe-streaming-flink/docs/reference.md#source-aligned-exactly-once). `NONE` reports
 `OBSERVED_ONLY` for complete matching observations, never a checkpoint-recovery guarantee.
 
 `DeliveryReconciliationMiniClusterTest` covers normal completion in all five mode combinations and
@@ -147,7 +147,7 @@ after recovery are recorded separately. These cases use one writer and test-cont
 not task-manager process loss, concurrent-writer failure or native transport behavior.
 
 Compact JSON verdicts (at most 16 KiB each) are written to
-`snowflake-streaming-flink/target/reconciliation-verdicts/`. They include scenario, build versions,
+`snowpipe-streaming-flink/target/reconciliation-verdicts/`. They include scenario, build versions,
 source ranges, result counts, lifecycle evidence, deadlines and limitations, without row payloads or
 credentials. Intentional negative cases produce `FAIL` or `INCONCLUSIVE` reports while their JUnit
 tests pass by asserting those outcomes. `mvn clean` removes prior reports. This remains test-only

@@ -417,7 +417,7 @@ This connector's builder and serialization interface follow the design of
 [deltastreaminc/flink-connector-snowflake](https://github.com/deltastreaminc/flink-connector-snowflake),
 which uses the classic Snowpipe Streaming architecture. Most jobs migrate with five changes:
 
-1. Replace the dependency with `com.snowflake.labs:snowflake-streaming-flink`.
+1. Replace the dependency with `com.snowflake.labs:snowpipe-streaming-flink`.
 2. Replace the import prefix `io.deltastream.flink.connector.snowflake.sink` with
    `com.snowflake.labs.streaming.flink`.
 3. Remove `onErrorOption(...)`. The high-performance architecture continues past rejected rows;

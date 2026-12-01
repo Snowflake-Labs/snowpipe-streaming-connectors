@@ -82,10 +82,10 @@ jobs:
         with:
           name: java-test-reports
           path: |
-            snowflake-streaming-flink/target/surefire-reports/*.xml
-            snowflake-streaming-flink/target/surefire-reports/*.txt
-            snowflake-streaming-flink/target/failsafe-reports/*.xml
-            snowflake-streaming-flink/target/failsafe-reports/*.txt
+            snowpipe-streaming-flink/target/surefire-reports/*.xml
+            snowpipe-streaming-flink/target/surefire-reports/*.txt
+            snowpipe-streaming-flink/target/failsafe-reports/*.xml
+            snowpipe-streaming-flink/target/failsafe-reports/*.txt
             tools/connector-benchmark/target/surefire-reports/*.xml
             tools/connector-benchmark/target/surefire-reports/*.txt
             examples/flink-quickstart/target/surefire-reports/*.xml

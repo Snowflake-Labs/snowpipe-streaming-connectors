@@ -88,7 +88,7 @@ class SnowflakeSinkReconciliationIT {
           properties.setProperty("user", setting("USER"));
           properties.setProperty("role", setting("ROLE"));
           properties.setProperty("private_key", setting("KEY"));
-          properties.setProperty("application", "snowflake-streaming-reconciliation-it");
+          properties.setProperty("application", "snowpipe-streaming-reconciliation-it");
           builder.setProperties(properties);
         })
         .serializationSchema((index, context) -> Map.of("RUN_ID", runId, "EVENT_ID", "event-" + index,

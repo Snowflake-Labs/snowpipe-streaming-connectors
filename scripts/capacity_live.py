@@ -36,14 +36,14 @@ LIMITS = {"buildSeconds": 300, "trialSeconds": 1500, "workloadSeconds": 720,
 
 def sources():
     paths = list((ROOT / "scripts").glob("*.py")) + list((ROOT / "scripts/sql").glob("*.sql"))
-    paths += list((ROOT / "snowflake-streaming-flink/src").rglob("*.java"))
-    paths += list((ROOT / "snowflake-streaming-flink/src").rglob("*.properties"))
-    paths += list((ROOT / "snowflake-streaming-flink/src/test/resources/META-INF/services").glob("*"))
+    paths += list((ROOT / "snowpipe-streaming-flink/src").rglob("*.java"))
+    paths += list((ROOT / "snowpipe-streaming-flink/src").rglob("*.properties"))
+    paths += list((ROOT / "snowpipe-streaming-flink/src/test/resources/META-INF/services").glob("*"))
     paths += list((artifacts.MODULE / "src").rglob("*.java"))
     paths += list((artifacts.MODULE / "src").rglob("*.properties"))
     paths += list((artifacts.MODULE / "src").rglob("*.xml"))
     paths += [artifacts.MODULE / "pom.xml"]
-    paths += [ROOT / "pom.xml", ROOT / "snowflake-streaming-flink/pom.xml", ROOT / "scripts/capacity.Dockerfile"]
+    paths += [ROOT / "pom.xml", ROOT / "snowpipe-streaming-flink/pom.xml", ROOT / "scripts/capacity.Dockerfile"]
     paths += list((artifacts.MODULE / "src").rglob("*.md"))
     paths += list((artifacts.MODULE / "src/main/resources/META-INF/services").glob("*"))
     return {str(path.relative_to(ROOT)): evidence.file_digest(path) for path in sorted(paths)}

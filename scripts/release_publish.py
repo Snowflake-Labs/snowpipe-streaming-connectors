@@ -36,8 +36,8 @@ SHA = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 REPOSITORIES = (
-    "Snowflake-Labs/snowflake-streaming-connectors",
     "Snowflake-Labs/snowpipe-streaming-connectors",
+    "Snowflake-Labs/snowflake-streaming-connectors",
 )
 REPOSITORY = REPOSITORIES[0]
 ALGORITHMS = ("md5", "sha1", "sha256", "sha512")
