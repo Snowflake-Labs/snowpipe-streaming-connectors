@@ -1,7 +1,5 @@
 # Snowpipe Streaming Connectors
 
-*Looking for snowflake-streaming-connectors? You've found the right spot — the project has been renamed to snowpipe-streaming-connectors.*
-
 Connectors that stream data from stream-processing engines into Snowflake using the
 high-performance architecture of
 [Snowpipe Streaming](https://docs.snowflake.com/en/user-guide/snowpipe-streaming/data-load-snowpipe-streaming-overview).
