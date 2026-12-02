@@ -23,7 +23,11 @@ def properties(data):
 
 def source_versions():
     root = ET.parse(ROOT / "pom.xml").getroot()
-    return {"connector": root.findtext("m:version", namespaces=NS),
+    version = root.findtext("m:version", namespaces=NS)
+    if version == "${revision}${changelist}":
+        version = (root.findtext("m:properties/m:revision", default="", namespaces=NS)
+                   + root.findtext("m:properties/m:changelist", default="", namespaces=NS))
+    return {"connector": version,
             "flink": root.findtext("m:properties/m:flink.version", namespaces=NS),
             "sdk": root.findtext("m:properties/m:snowpipe-streaming.version", namespaces=NS)}
 

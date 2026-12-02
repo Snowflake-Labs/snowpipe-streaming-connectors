@@ -4,7 +4,7 @@ The immutable stage contains release-manifest.json and its complete `files` inve
 schema_version=1, version, source_sha, files=[{path, sha256}]. Paths start with
 maven/ or assets/; assets are flat. Root/asset SHA256SUMS and the identical asset
 manifest copy are derived metadata outside `files`, verified before staging or signing.
-source_sha is the resolved release merge SHA.
+source_sha is the resolved release commit SHA on main.
 Generated sidecars and Central bundle metadata live only in _publish/.
 """
 
@@ -113,7 +113,8 @@ def gh_api(endpoint, *, missing_ok=False, binary=False):
 
 def content(repo, path, commit):
     item = gh_api(f"repos/{repo}/contents/{path}?ref={sha(commit)}")
-    require(item.get("encoding") == "base64" and item.get("type") == "file", "Unreadable release metadata")
+    require(isinstance(item, dict) and item.get("encoding") == "base64" and item.get("type") == "file",
+            "Unreadable release metadata")
     return base64.b64decode("".join(item["content"].split()), validate=True)
 
 
@@ -131,8 +132,10 @@ def pom_coordinates(data):
 
 
 def remote_poms(repo, commit, release_version):
-    """Read the inventory and declared reactor at the immutable merge commit."""
-    inventory = json.loads(content(repo, "release/artifacts.json", commit))
+    """Read the inventory and declared reactor at the immutable release commit."""
+    target = release_rules.parse_version(version(release_version))
+    raw_inventory = content(repo, "release/artifacts.json", commit)
+    inventory = json.loads(raw_inventory)
     require(inventory.get("schema_version") == 1, "Unsupported release inventory")
     entries = inventory.get("modules")
     require(isinstance(entries, list) and entries, "Missing release inventory modules")
@@ -147,20 +150,28 @@ def remote_poms(repo, commit, release_version):
     require("." in declared, "Inventory requires root module")
     pending = ["."]
     found = {}
+    pom_payloads = {}
     while pending:
         directory = pending.pop()
         require(directory in declared, "POM declares an unlisted inventory module")
         require(directory not in found, "Duplicate or cyclic reactor module")
         path = "pom.xml" if directory == "." else directory + "/pom.xml"
         data = content(repo, path, commit)
-        require(pom_coordinates(data)[2] == release_version, "Merged POM version differs from prepared release")
-        found[directory] = path
+        require(pom_coordinates(data)[2] == artifacts.CI_FRIENDLY_VERSION,
+                "POM version must use ${revision}${changelist}")
         tree = ET.fromstring(data)
+        if directory == ".":
+            require((tree.findtext("{*}properties/{*}changelist") or "").strip() == "-SNAPSHOT",
+                    "Root POM changelist must be -SNAPSHOT")
+            require((tree.findtext("{*}properties/{*}revision") or "").strip() == target.base_str,
+                    "Root POM revision differs from requested release version")
+        found[directory] = path
+        pom_payloads[path] = data
         for node in tree.findall(".//{*}modules/{*}module"):
             child = relative_path((node.text or "").strip()).as_posix()
             pending.append(child if directory == "." else directory + "/" + child)
     require(set(found) == declared, "Inventory and merged reactor differ")
-    return set(found.values())
+    return set(found.values()), raw_inventory, pom_payloads
 
 
 def no_remote_release_tag(release_version, commit=None):
@@ -190,50 +201,33 @@ def verify_checkout(release_version, commit):
         raise ReleaseError("Checkout release metadata failed verification") from None
 
 
-def resolve(number):
-    require(isinstance(number, int) and number > 0, "PR number must be positive")
+def resolve(release_version, commit=""):
+    release_version = version(release_version)
     repo = repository()
-    pull = gh_api(f"repos/{repo}/pulls/{number}")
-    require(pull.get("merged") is True and pull.get("state") == "closed", "Release PR must be merged")
-    require(pull.get("base", {}).get("ref") == "main", "Release PR must target main")
-    for side in ("base", "head"):
-        require((pull.get(side, {}).get("repo") or {}).get("full_name") == repo, "Release PR must be same-repo")
-    branch = pull["head"].get("ref", "")
-    require(branch.startswith("release/v"), "Invalid release branch")
-    release_version = version(branch.removeprefix("release/v"))
-    require(pull.get("title") == f"Prepare release {release_version}", "Release title and branch differ")
-    commit = sha(pull.get("merge_commit_sha"))
+    if commit is None or (isinstance(commit, str) and not commit.strip()):
+        branch = gh_api(f"repos/{repo}/branches/main")
+        require(isinstance(branch, dict), "Unreadable main branch metadata")
+        commit = sha((branch.get("commit") or {}).get("sha"))
+    else:
+        commit = sha(commit.strip() if isinstance(commit, str) else commit)
     ancestor(repo, commit, "main")
-    files = []
-    for page in range(1, 31):
-        batch = gh_api(f"repos/{repo}/pulls/{number}/files?per_page=100&page={page}")
-        require(isinstance(batch, list), "Unreadable release PR paths")
-        files.extend(batch)
-        if len(batch) < 100:
-            break
-    require(len(files) == pull.get("changed_files") and files, "Incomplete release PR path inventory")
-    allowed = remote_poms(repo, commit, release_version) | {"CHANGELOG.md", "release/prepared.json"}
-    for item in files:
-        require(item.get("filename") in allowed and item.get("status") in {"added", "modified"},
-                "Release PR changes non-release metadata")
-        require("previous_filename" not in item, "Release PR cannot rename files")
-    require("release/prepared.json" in {item["filename"] for item in files}, "Missing prepared release marker change")
-    prepared = json.loads(content(repo, "release/prepared.json", commit))
-    require(prepared.get("version") == release_version, "Prepared version differs from release branch")
-    next_version = prepared.get("next_version")
-    require(isinstance(next_version, str) and next_version.endswith("-SNAPSHOT"), "Invalid next development version")
-    next_base = version(next_version.removesuffix("-SNAPSHOT"))
-    require("-rc." not in next_base, "Next development version cannot be a release candidate")
-    next_tuple = tuple(map(int, next_base.split(".")))
-    released_tuple = tuple(map(int, release_version.split("-rc.")[0].split(".")))
-    require(next_tuple > released_tuple or ("-rc." in release_version and next_tuple == released_tuple),
-            "Next development version must advance")
-    source = sha(prepared.get("source_sha"))
-    # main may advance after preparation. Require ancestry, not equality with today's main.
-    ancestor(repo, source, sha(pull["base"].get("sha")))
-    ancestor(repo, source, commit)
+    _, raw_inventory, pom_payloads = remote_poms(repo, commit, release_version)
+    raw_changelog = content(repo, "CHANGELOG.md", commit)
+    with tempfile.TemporaryDirectory(prefix="release-resolve-") as temporary:
+        temp_root = Path(temporary).resolve()
+        (temp_root / "release").mkdir(parents=True, exist_ok=True)
+        (temp_root / "release/artifacts.json").write_bytes(raw_inventory)
+        (temp_root / "CHANGELOG.md").write_bytes(raw_changelog)
+        for rel_path, data in pom_payloads.items():
+            destination = temp_root / rel_path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(data)
+        try:
+            verified = release_rules.verify_release(temp_root, release_version)
+        except ValueError as error:
+            raise ReleaseError(str(error)) from None
     no_remote_release_tag(release_version, commit)
-    result = dict(sha=commit, version=release_version, next_version=next_version, pr=number)
+    result = dict(sha=commit, version=release_version, changelist=verified["changelist"])
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
         with open(output, "a", encoding="utf-8") as stream:
@@ -310,7 +304,7 @@ def inspect_stage(stage, release_version=None, commit=None):
         require(identity == (version(release_version), sha(commit)), "Stage release identity differs")
     records = manifest.get("files")
     require(isinstance(records, list) and records, "Manifest inventory missing")
-    modules = artifacts.check(ROOT)
+    modules = artifacts.check(ROOT, version=identity[0])
     require(modules["."].gav["version"] == identity[0], "Inventory checkout version differs from stage")
     expected = {}
     for module, source, destination, kind, classifier in artifacts.expected_files(modules):
@@ -346,7 +340,9 @@ def inspect_stage(stage, release_version=None, commit=None):
     require(set(entries) == set(expected), "Stage differs from the complete trusted artifact inventory")
     for name, (module, source, kind, classifier) in expected.items():
         path = stage / name
-        if kind in {"pom", "license"}:
+        if kind == "pom":
+            artifacts.validate_pom(path, module)
+        elif kind == "license":
             require(path.read_bytes() == source.read_bytes(), "Staged metadata differs from trusted checkout")
         elif kind == "jar":
             artifacts.validate_jar(path, module, classifier, ROOT)
@@ -368,7 +364,10 @@ def inspect_stage(stage, release_version=None, commit=None):
     for name, original in maven.items():
         path = PurePosixPath(name)
         if path.suffix == ".pom":
-            coordinates = pom_coordinates((stage / original).read_bytes())
+            raw_pom = (stage / original).read_bytes()
+            require(not any(placeholder in raw_pom for placeholder in artifacts.PLACEHOLDERS),
+                    "Staged POM contains unresolved version placeholders")
+            coordinates = pom_coordinates(raw_pom)
             require(coordinates == (".".join(path.parts[:-3]), path.parts[-3], identity[0]), "POM coordinates differ from Maven path")
         require(path.name in assets, "Every Maven original needs a matching public asset")
         require(entries[assets[path.name]] == entries[original], "Public asset differs from Maven original")
@@ -787,7 +786,9 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("preflight").add_argument(
         "--target", choices=("github", "maven-central"), default="github")
-    commands.add_parser("resolve").add_argument("--pr", required=True, type=int)
+    resolve_command = commands.add_parser("resolve")
+    resolve_command.add_argument("--version", required=True)
+    resolve_command.add_argument("--sha", default="")
     for name in ("bundle", "tag", "finalize"):
         command = commands.add_parser(name)
         command.add_argument("--version", required=True)
@@ -802,7 +803,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "resolve":
-            result = resolve(args.pr)
+            result = resolve(args.version, args.sha)
         elif args.command == "preflight":
             result = preflight(args.target)
         elif args.command == "bundle":

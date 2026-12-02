@@ -15,7 +15,9 @@ import zipfile
 import release_artifacts as release
 
 
+REVISION = "0.5.0"
 VERSION = "0.5.0-SNAPSHOT"
+CI_VERSION = release.CI_FRIENDLY_VERSION
 GROUP = "example.connectors"
 COMMIT = "a" * 40
 HEADER = '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>'
@@ -63,10 +65,11 @@ class ReleaseArtifactsTest(unittest.TestCase):
         self.save_inventory()
         self.make_artifacts()
 
-    def put_root(self, plugins):
+    def put_root(self, plugins, *, revision=REVISION, changelist="-SNAPSHOT", version=CI_VERSION):
         self.put("pom.xml", HEADER + f"<groupId>{GROUP}</groupId><artifactId>parent</artifactId>"
-                 f"<version>{VERSION}</version><packaging>pom</packaging>" + METADATA + """
-<properties><flink.version>2.1.3</flink.version><slf4j.version>2.0.17</slf4j.version>
+                 f"<version>{version}</version><packaging>pom</packaging>" + METADATA + f"""
+<properties><revision>{revision}</revision><changelist>{changelist}</changelist>
+<flink.version>2.1.3</flink.version><slf4j.version>2.0.17</slf4j.version>
 <junit.version>5.14.4</junit.version></properties>
 <modules><module>connector</module><module>tools/internal</module></modules>""" + plugin_management(plugins)
                  + "</project>")
@@ -77,24 +80,33 @@ class ReleaseArtifactsTest(unittest.TestCase):
         target.write_text(content)
         return target
 
-    def child(self, name, relative, body=""):
+    def child(self, name, relative, body="", *, parent_version=CI_VERSION):
         return HEADER + f"<parent><groupId>{GROUP}</groupId><artifactId>parent</artifactId>" \
-            f"<version>{VERSION}</version><relativePath>{relative}</relativePath></parent>" \
+            f"<version>{parent_version}</version><relativePath>{relative}</relativePath></parent>" \
             f"<artifactId>{name}</artifactId>{body}</project>"
 
     def save_inventory(self):
         self.put("release/artifacts.json", json.dumps(self.inventory))
 
-    def jar(self, suffix="", gav=None, extra=None):
-        actual = gav or {"groupId": GROUP, "artifactId": "connector", "version": VERSION}
-        target = self.root / "connector/target" / f"connector-{VERSION}{suffix}.jar"
+    def write_flattened_poms(self, version=VERSION):
+        for rel in ("pom.xml", "connector/pom.xml", "tools/internal/pom.xml"):
+            source = self.root / rel
+            if source.is_file():
+                flattened = source.with_name(".flattened-pom.xml")
+                flattened.write_bytes(source.read_bytes().replace(CI_VERSION.encode("utf-8"), version.encode("utf-8")))
+
+    def jar(self, suffix="", gav=None, extra=None, version=VERSION, embedded_pom=None):
+        actual = gav or {"groupId": GROUP, "artifactId": "connector", "version": version}
+        target = self.root / "connector/target" / f"connector-{version}{suffix}.jar"
         target.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(target, "w") as archive:
             if not suffix:
                 prefix = f"META-INF/maven/{GROUP}/connector/"
                 archive.writestr(prefix + "pom.properties", "# Maven\n" + "\n".join(
                     f"{key}={value}" for key, value in actual.items()))
-                archive.writestr(prefix + "pom.xml", (self.root / "connector/pom.xml").read_bytes())
+                pom_bytes = embedded_pom if embedded_pom is not None else (
+                    self.root / "connector/.flattened-pom.xml").read_bytes()
+                archive.writestr(prefix + "pom.xml", pom_bytes)
                 archive.writestr("example/Connector.class", b"fixture bytecode")
                 for name in ("LICENSE", "NOTICE"):
                     archive.writestr("META-INF/" + name, (self.root / name).read_bytes())
@@ -107,35 +119,50 @@ class ReleaseArtifactsTest(unittest.TestCase):
                     archive.writestr(name, value)
         return target
 
-    def make_artifacts(self):
+    def make_artifacts(self, version=VERSION):
+        self.write_flattened_poms(version)
         for suffix in ("", "-sources", "-javadoc"):
-            self.jar(suffix)
-        component = {"group": GROUP, "name": "connector", "version": VERSION}
-        self.put(f"connector/target/connector-{VERSION}-sbom.json", json.dumps(
+            self.jar(suffix, version=version)
+        component = {"group": GROUP, "name": "connector", "version": version}
+        self.put(f"connector/target/connector-{version}-sbom.json", json.dumps(
             {"bomFormat": "CycloneDX", "metadata": {"component": component}, "components": []}))
-        self.put(f"connector/target/connector-{VERSION}-sbom.xml",
+        self.put(f"connector/target/connector-{version}-sbom.xml",
                  '<bom xmlns="http://cyclonedx.org/schema/bom/1.6"><metadata><component>'
-                 f"<group>{GROUP}</group><name>connector</name><version>{VERSION}</version>"
+                 f"<group>{GROUP}</group><name>connector</name><version>{version}</version>"
                  '</component></metadata></bom>')
-        self.put(f"connector/target/connector-{VERSION}-tests.jar", "must not ship")
+        self.put(f"connector/target/connector-{version}-tests.jar", "must not ship")
         self.put("connector/target/secret.txt", "must not ship")
         self.put("tools/internal/target/internal.jar", "must not ship")
 
-    def stage(self):
+    def stage(self, *, version=None, changelist=None):
         with mock.patch.object(release, "run", return_value=COMMIT):
-            return release.stage(self.root, self.output, "Java 21 (fixture)", "Maven 3.9.11 (fixture)")
+            return release.stage(self.root, self.output, "Java 21 (fixture)", "Maven 3.9.11 (fixture)",
+                                 version=version, changelist=changelist)
 
     def change_pom(self, path, old, new):
         target = self.root / path
         target.write_text(target.read_text().replace(old, new))
 
-    def test_check_derives_gav_and_ignores_stale_preview_poms(self):
+    def test_check_derives_gav_for_snapshot_release_and_rc_and_ignores_stale_preview_poms(self):
         self.put("preview/old/pom.xml", "not XML")
         self.put("snowpipe-streaming-benchmark/pom.xml", "not XML")
         modules = release.check(self.root)
         self.assertEqual({"groupId": GROUP, "artifactId": "connector", "version": VERSION},
                          modules["connector"].gav)
         self.assertEqual(3, len(modules))
+        self.assertEqual("0.5.0", release.check(self.root, version="0.5.0")["connector"].gav["version"])
+        self.assertEqual("0.5.0", release.check(self.root, changelist="")["connector"].gav["version"])
+        self.assertEqual("0.5.0-rc.1", release.check(self.root, version="0.5.0-rc.1")["connector"].gav["version"])
+        self.assertEqual("0.5.0-rc.1", release.check(self.root, changelist="-rc.1")["connector"].gav["version"])
+
+    def test_rejects_mismatched_version_or_invalid_changelist(self):
+        with self.assertRaisesRegex(release.ReleaseError, "does not match root POM revision"):
+            release.check(self.root, version="0.6.0")
+        with self.assertRaisesRegex(release.ReleaseError, "at most one"):
+            release.check(self.root, version="0.5.0", changelist="")
+        for bad in ("-alpha", "rc.1", "-rc.0", "${revision}"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(release.ReleaseError, "Invalid changelist"):
+                release.check(self.root, changelist=bad)
 
     def test_recursive_module_inventory_includes_profile_modules(self):
         self.change_pom("tools/internal/pom.xml", "</project>", "<packaging>pom</packaging>"
@@ -159,20 +186,29 @@ class ReleaseArtifactsTest(unittest.TestCase):
                 with self.assertRaises(release.ReleaseError):
                     release.check(self.root)
 
-    def test_rejects_wrong_parent_version(self):
-        self.change_pom("connector/pom.xml", VERSION, "0.4.2")
-        with self.assertRaisesRegex(release.ReleaseError, "Version differs"):
+    def test_rejects_literal_root_or_child_versions_and_bad_properties(self):
+        self.put_root(PLUGINS, version="0.5.0-SNAPSHOT")
+        with self.assertRaisesRegex(release.ReleaseError, r"\$\{revision\}\$\{changelist\}"):
+            release.check(self.root)
+        self.put_root(PLUGINS, changelist="")
+        with self.assertRaisesRegex(release.ReleaseError, "-SNAPSHOT"):
+            release.check(self.root)
+        self.put_root(PLUGINS, revision="0.5.0-rc.1")
+        with self.assertRaisesRegex(release.ReleaseError, "literal X.Y.Z"):
+            release.check(self.root)
+        self.put_root(PLUGINS)
+        self.change_pom("connector/pom.xml", CI_VERSION, "0.4.2")
+        with self.assertRaisesRegex(release.ReleaseError, r"\$\{revision\}\$\{changelist\}"):
             release.check(self.root)
 
-    def test_rejects_property_based_parent_versions(self):
-        self.change_pom("connector/pom.xml", VERSION, "${revision}")
-        with self.assertRaisesRegex(release.ReleaseError, "literal"):
+    def test_rejects_partial_property_parent_versions(self):
+        self.change_pom("connector/pom.xml", CI_VERSION, "${revision}")
+        with self.assertRaisesRegex(release.ReleaseError, r"\$\{revision\}\$\{changelist\}"):
             release.check(self.root)
 
-    def test_rejects_wrong_parent_even_when_child_version_is_correct(self):
-        self.change_pom("connector/pom.xml", f"<version>{VERSION}</version>", "<version>0.1</version>")
-        self.change_pom("connector/pom.xml", "</project>", f"<version>{VERSION}</version></project>")
-        with self.assertRaisesRegex(release.ReleaseError, "Parent must reference"):
+    def test_rejects_literal_child_own_version(self):
+        self.change_pom("connector/pom.xml", "</project>", "<version>0.5.0</version></project>")
+        with self.assertRaisesRegex(release.ReleaseError, r"\$\{revision\}\$\{changelist\}"):
             release.check(self.root)
 
     def test_rejects_missing_inherited_metadata(self):
@@ -207,7 +243,7 @@ class ReleaseArtifactsTest(unittest.TestCase):
                 with self.assertRaises(release.ReleaseError):
                     release.check(self.root)
 
-    def test_stage_has_exact_artifacts_matching_bytes_and_checksums(self):
+    def test_stage_has_exact_artifacts_flattened_poms_and_checksums(self):
         manifest = self.stage()
         self.assertEqual(VERSION, manifest["version"])
         self.assertEqual(COMMIT, manifest["source_sha"])
@@ -219,6 +255,11 @@ class ReleaseArtifactsTest(unittest.TestCase):
         for path in files:
             self.assertEqual(path.read_bytes(), (self.output / "assets" / path.name).read_bytes())
             self.assertIn(f"{GROUP.replace('.', '/')}/", path.as_posix())
+            if path.suffix == ".pom":
+                raw = path.read_bytes()
+                self.assertNotIn(b"${revision}", raw)
+                self.assertNotIn(b"${changelist}", raw)
+                self.assertIn(f"<version>{VERSION}</version>".encode(), raw)
         for line in (self.output / "SHA256SUMS").read_text().splitlines():
             sha256, path = line.split("  ")
             self.assertEqual(sha256, release.digest(self.output / path))
@@ -230,6 +271,38 @@ class ReleaseArtifactsTest(unittest.TestCase):
         self.assertFalse(any("tests.jar" in str(path) or "secret" in str(path) or "internal.jar" in str(path)
                              for path in self.output.rglob("*")))
         release.verify_stage(self.root, self.output, release.check(self.root))
+
+    def test_stage_release_version_uses_literal_resolved_poms_and_jars(self):
+        self.make_artifacts(version="0.5.0")
+        manifest = self.stage(version="0.5.0")
+        self.assertEqual("0.5.0", manifest["version"])
+        staged_parent = self.output / f"maven/{GROUP.replace('.', '/')}/parent/0.5.0/parent-0.5.0.pom"
+        staged_child = self.output / f"maven/{GROUP.replace('.', '/')}/connector/0.5.0/connector-0.5.0.pom"
+        for pom_path in (staged_parent, staged_child):
+            raw = pom_path.read_bytes()
+            self.assertNotIn(b"${revision}", raw)
+            self.assertNotIn(b"${changelist}", raw)
+            self.assertIn(b"<version>0.5.0</version>", raw)
+        release.verify_stage(self.root, self.output, release.check(self.root, version="0.5.0"))
+
+    def test_stage_rejects_missing_or_unflattened_pom_placeholders(self):
+        (self.root / "connector/.flattened-pom.xml").unlink()
+        with self.assertRaisesRegex(release.ReleaseError, "Missing release artifact"):
+            self.stage()
+        (self.root / "connector/.flattened-pom.xml").write_bytes((self.root / "connector/pom.xml").read_bytes())
+        with self.assertRaisesRegex(release.ReleaseError, "Unresolved CI-friendly version placeholder"):
+            self.stage()
+        self.write_flattened_poms("0.5.0")
+        with self.assertRaisesRegex(release.ReleaseError, "Wrong POM GAV"):
+            self.stage()
+
+    def test_stage_rejects_placeholders_in_embedded_jar_maven_metadata(self):
+        self.jar(gav={"groupId": GROUP, "artifactId": "connector", "version": CI_VERSION})
+        with self.assertRaisesRegex(release.ReleaseError, "Unresolved placeholder"):
+            self.stage()
+        self.jar(embedded_pom=(self.root / "connector/pom.xml").read_bytes())
+        with self.assertRaisesRegex(release.ReleaseError, "Unresolved CI-friendly version placeholder"):
+            self.stage()
 
     def test_stage_queries_actual_wrapper_java_and_maven_versions(self):
         with mock.patch.object(release, "run", side_effect=[COMMIT, "Apache Maven 3.9.11\nJava version: 21, vendor: Fixture", ""]) as run:
@@ -258,7 +331,7 @@ class ReleaseArtifactsTest(unittest.TestCase):
     def test_stage_rejects_wrong_embedded_pom(self):
         module = release.check(self.root)["connector"]
         wrong = self.jar("-sources", extra={f"META-INF/maven/{GROUP}/connector/pom.xml":
-                                            self.child("wrong", "../pom.xml")})
+                                            self.child("wrong", "../pom.xml", parent_version=VERSION)})
         with self.assertRaisesRegex(release.ReleaseError, "embedded POM GAV"):
             release.validate_jar(wrong, module, "sources", self.root)
 
@@ -389,11 +462,17 @@ class ReleaseArtifactsTest(unittest.TestCase):
         with self.assertRaisesRegex(release.ReleaseError, "build inputs"):
             self.stage()
 
-    def test_cli_check_is_json_and_stage_failure_is_nonzero(self):
+    def test_cli_check_supports_version_flag_and_stage_failure_is_nonzero(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             self.assertEqual(0, release.main(["--root", str(self.root), "check"]))
         self.assertEqual(VERSION, json.loads(output.getvalue())["version"])
+
+        rel_output = io.StringIO()
+        with contextlib.redirect_stdout(rel_output):
+            self.assertEqual(0, release.main(["--root", str(self.root), "check", "--version", "0.5.0"]))
+        self.assertEqual("0.5.0", json.loads(rel_output.getvalue())["version"])
+
         (self.root / f"connector/target/connector-{VERSION}.jar").unlink()
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(1, release.main(["--root", str(self.root), "stage", "--output", str(self.output)]))
@@ -412,7 +491,12 @@ class RepositoryInventoryTest(unittest.TestCase):
         sources = {Path(entry[1]).resolve().relative_to(root).as_posix()
                    for entry in release.expected_files(modules)}
         self.assertTrue(sources)
+        self.assertIn(".flattened-pom.xml", sources)
+        self.assertIn("snowpipe-streaming-flink/.flattened-pom.xml", sources)
         self.assertFalse(any(path.startswith(("examples/", "tools/")) for path in sources), sources)
+        revision = release.text(modules["."].pom, "properties/revision")
+        self.assertEqual(revision, release.check(root, version=revision)["."].gav["version"])
+        self.assertEqual(revision + "-rc.1", release.check(root, version=revision + "-rc.1")["."].gav["version"])
 
 
 class PluginVersionTest(unittest.TestCase):

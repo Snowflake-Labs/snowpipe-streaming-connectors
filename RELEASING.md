@@ -75,26 +75,39 @@ silently extend an older release's compatibility claims.
 
 ## Version and tag lifecycle
 
-Keep the root POM as the version authority. Children inherit that version; inter-module dependencies
-use `${project.version}`. Preparation updates explicit parent references with the pinned Maven
-Versions plugin and checks reactor convergence. Do not add a separate `VERSION` file or independently
-version future connectors.
+Keep the root POM as the single version authority using Maven CI-friendly properties:
 
-| Build | Example version | Tag |
-|---|---|---|
-| Development | `0.5.0-SNAPSHOT` | None |
-| Release candidate | `0.5.0-rc.1` | `v0.5.0-rc.1` |
-| Normal release | `0.5.0` | `v0.5.0` |
+- Root `pom.xml` declares `<version>${revision}${changelist}</version>`, a literal base
+  `<revision>` (such as `0.5.0`), and `<changelist>-SNAPSHOT</changelist>`.
+- Child POMs reference `<parent><version>${revision}${changelist}</version></parent>` and
+  inter-module dependencies use `${project.version}`. Do not add a separate `VERSION` file or
+  independently version future connectors.
+- `flatten-maven-plugin` (`resolveCiFriendliesOnly`, `updatePomFile=true`) writes resolved
+  `.flattened-pom.xml` files and embedded JAR Maven metadata during builds so staged and published
+  POMs and JARs contain literal versions with no `${revision}` or `${changelist}` placeholders.
 
-Ordinary development uses a snapshot. A reviewed preparation PR commits the selected non-snapshot
-version, notes and `release/prepared.json`. Its changelog heading uses `Prepared YYYY-MM-DD`;
-that date records preparation, not publication. Merging the PR creates neither a tag nor a release.
+| Build | Maven override | Example version | Tag |
+|---|---|---|---|
+| Development | None (default) | `0.5.0-SNAPSHOT` | None |
+| Release candidate | `-Dchangelist=-rc.1` | `0.5.0-rc.1` | `v0.5.0-rc.1` |
+| Normal release | `-Dchangelist=` | `0.5.0` | `v0.5.0` |
 
-Publication creates an annotated tag at that PR's exact merge SHA, not the current `main` head. The
-tag must equal `v` plus the POM version. When `RELEASE_SIGNING_FINGERPRINT` is configured, the tag and
-Maven artifacts are signed in a step-local ephemeral keyring and verified against that full
-fingerprint. Candidates are immutable prereleases, not latest stable releases. Build a final version
-from its own reviewed commit; never rename candidate JARs or move an existing tag.
+Ordinary development builds produce `<revision>-SNAPSHOT`. Release builds override only
+`-Dchangelist=`; `<revision>` is always read from `pom.xml` and never overridden on the command
+line. When rebuilding a checked-out release tag from source, pass `-Dchangelist=` (or
+`-Dchangelist=-rc.N` for a candidate tag) so Maven builds the tagged release version instead of a
+snapshot.
+
+A normal reviewed PR updates `CHANGELOG.md` to move release entries from `## Unreleased` under
+`## <version> - YYYY-MM-DD` (and adjusts `<revision>` in root `pom.xml` if needed). Merging that PR
+creates neither a tag nor a release.
+
+Publication resolves `main` HEAD (or an explicitly supplied `source_sha` that is an ancestor of
+`main`) and creates an annotated tag at that exact commit SHA. The tag must equal `v` plus the
+resolved release version. When `RELEASE_SIGNING_FINGERPRINT` is configured, the tag and Maven
+artifacts are signed in a step-local ephemeral keyring and verified against that full fingerprint.
+Candidates are immutable prereleases, not latest stable releases. Build a final version from its
+own reviewed commit; never rename candidate JARs or move an existing tag.
 
 ## Administrator activation
 
@@ -103,9 +116,8 @@ independently of Maven Central:
 
 ### Phase 1: GitHub Releases (`github-release`)
 
-1. Enable Actions and allow GitHub Actions to create pull requests with `GITHUB_TOKEN`. Protect
-   `main` with required reviews and CI checks (`Java verification`, `Python tooling tests` and
-   `CI gate`). Verify those rules as an administrator.
+1. Enable Actions and protect `main` with required reviews and CI checks (`Java verification`,
+   `Python tooling tests` and `CI gate`). Verify those rules as an administrator.
 2. Create the `github-release` environment with **required reviewers** and **Prevent self-review**
    (`prevent_self_review`) enabled. Restrict deployment to `main`.
 3. Optionally configure GPG signing for GitHub Releases: set the repository variable
@@ -135,46 +147,46 @@ Preflight checks activation flags, environment reviewers, self-review prevention
 status before validation and again after environment approval (`maven-central` additionally requires
 public repository visibility, `MAVEN_CENTRAL_ENABLED=true` and a full `RELEASE_SIGNING_FINGERPRINT`).
 Administrators must verify the required-review/check configuration; preflight does not certify its
-completeness. Bot-created PR checks may need approval or an explicit CI run before merge. Do not
-bypass required checks or substitute a passing check from another SHA.
+completeness. Do not bypass required checks or substitute a passing check from another SHA.
 
 ## Maintainer sequence
 
 Use Actions for normal releases; do not run manual Maven deployment or create release tags locally.
 
-1. Run **Prepare release** from `main`. Choose `current` to remove `-SNAPSHOT`, or `patch`, `minor`
-   or `major` to increment the latest normal changelog release. Use `explicit` with `version` for an
-   exact version or candidate. Optionally supply `next_version` ending in `-SNAPSHOT`; the default is
-   the next patch snapshot for a normal release, or the same base snapshot for a candidate.
-2. Review the generated `release/v<version>` PR: selected version, all parent references, affected
-   connectors, migration notes, compatibility table and next-development target. Keep code changes
-   outside this metadata-only PR. Approve any pending checks, then merge through normal review.
-   **Merge does not publish.** Other PRs may continue integrating.
-3. Run **Publish release** from `main` with `release_pr` set to that merged preparation PR's number,
-   and set `publish_maven_central` to `true` when also publishing to Maven Central (default `false`).
-   The resolver checks the same-repository PR, allowed paths, prepared metadata, POM versions and
-   `main` ancestry. It selects the immutable merge SHA even if `main` has advanced.
-4. Inspect the reusable CI results for that SHA. Java, Python and `CI gate` checks must pass. Release
-   CI uses `release-artifacts,release-validation` and produces the unsigned `release-validation`
-   artifact without release credentials or Maven caches.
-5. A required reviewer approves the `github-release` environment job after checking version, SHA,
-   compatibility notes and validation output. The job downloads the same run's validated artifacts,
-   rechecks protections, stages checksums (and signs `.asc` sidecars and the annotated tag inside a
-   step-local ephemeral `GNUPGHOME` destroyed on step exit when `RELEASE_SIGNING_FINGERPRINT` is
-   set), creates a draft GitHub Release from the merged `CHANGELOG.md` section, uploads and
-   byte-verifies every asset's SHA-256 via the GitHub API, and undrafts the release.
-6. When `publish_maven_central` is `true`, a required reviewer approves the `maven-central`
-   environment job. It downloads the same run's `release-validation` artifact, rechecks public
-   visibility and Maven Central prerequisites, signs the Maven bundle inside a step-local ephemeral
-   `GNUPGHOME` destroyed before network upload, uploads the `USER_MANAGED` bundle to Sonatype Central
-   Portal, polls to `PUBLISHED`, and verifies every published POM and JAR's SHA-256 on
-   `repo.maven.apache.org`.
-7. Once `github-release` succeeds (and `maven-central` succeeds or is skipped), the workflow opens
-   the next-snapshot PR. Review and merge that PR; it is not auto-merged.
+1. **Merge a normal PR updating `CHANGELOG.md`:** Move the release notes from `## Unreleased` under
+   `## <version> - YYYY-MM-DD` (including affected connectors, migration notes and the compatibility
+   table), keeping `## Unreleased` above it. Confirm `<revision>` in root `pom.xml` matches the
+   target base `X.Y.Z` version and `<changelist>` remains `-SNAPSHOT`. Review and merge through
+   normal CI. **Merge does not publish.** Other PRs may continue integrating.
+2. **Run Publish release from `main`:** Dispatch [Publish release](.github/workflows/publish-release.yml)
+   with `version` (such as `0.5.0` or `0.5.0-rc.1`), optional `source_sha` (a 40-character commit
+   SHA on `main`, defaulting to current `main` HEAD), and `publish_maven_central` (`true` to also
+   publish to Maven Central, default `false`). The `resolve` job checks activation, protections,
+   `main` ancestry, CI-friendly POM structure, `<revision>`, `CHANGELOG.md` and tag availability.
+   Reusable CI then builds that exact SHA with `-Dchangelist=<changelist>` and
+   `-Prelease-artifacts,release-validation`, without release credentials or Maven caches, and produces
+   the unsigned `release-validation` artifact.
+3. **Approve the protected environment(s):**
+   - A required reviewer inspects the version, SHA, compatibility notes and validation output, then
+     approves `github-release`. The job downloads the same run's validated artifacts, rechecks
+     protections, stages checksums (and signs `.asc` sidecars and the annotated tag inside a
+     step-local ephemeral `GNUPGHOME` destroyed on step exit when `RELEASE_SIGNING_FINGERPRINT` is
+     set), creates a draft GitHub Release from the `CHANGELOG.md` section, uploads and byte-verifies
+     every asset's SHA-256 via the GitHub API, and undrafts the release.
+   - When `publish_maven_central` is `true`, a required reviewer approves `maven-central`. The job
+     downloads the same run's `release-validation` artifact, rechecks public visibility and Maven
+     Central prerequisites, signs the Maven bundle inside a step-local ephemeral `GNUPGHOME`
+     destroyed before network upload, uploads the `USER_MANAGED` bundle to Sonatype Central Portal,
+     polls to `PUBLISHED`, and verifies every published POM and JAR's SHA-256 on
+     `repo.maven.apache.org`.
+4. **Bump `<revision>` when starting the next release cycle:** Update `<revision>` in root `pom.xml`
+   in a normal PR on `main` whenever ready for the next version. Because `<changelist>` stays
+   `-SNAPSHOT` and child POMs reference `${revision}${changelist}`, only that single property line
+   changes.
 
-Workflow definitions: [Prepare release](.github/workflows/prepare-release.yml),
-[Publish release](.github/workflows/publish-release.yml) and [reusable CI](.github/workflows/ci.yml).
-The helpers are `scripts/release.py`, `scripts/release_pr.py`, `scripts/release_artifacts.py` and
+Workflow definitions: [Publish release](.github/workflows/publish-release.yml) and
+[reusable CI](.github/workflows/ci.yml).
+The helpers are `scripts/release.py`, `scripts/release_artifacts.py` and
 `scripts/release_publish.py`. They use Python's standard library with no new Python dependencies.
 
 ## Artifact contract
@@ -218,11 +230,14 @@ staged public artifacts and public external dependencies. `CI gate` requires bot
 verification to report `success` so a skipped fork PR check never counts as passing on `main`. See
 [local commands](CONTRIBUTING.md#continuous-integration).
 
-Exact-SHA release CI adds `release-validation`: Maven Enforcer rejects snapshot project versions and
-resolved transitive snapshot dependencies. Release CI restores no PR Maven caches, accepts no
-executable PR artifacts, receives no signing or Central secrets, and uploads the unsigned
-`release-validation` artifact (seven-day retention) only when invoked for exact-SHA release
-validation. Publishing jobs consume only their own run's validation artifact.
+Exact-SHA release CI passes `-Dchangelist=<changelist>` (empty for a normal release, `-rc.N` for a
+candidate) and adds `release-validation`: Maven Enforcer rejects snapshot project versions and
+resolved transitive snapshot dependencies. Staging and verification reject any unresolved
+`${revision}` or `${changelist}` placeholders in flattened POMs or embedded JAR `META-INF/maven/`
+metadata. Release CI restores no PR Maven caches, accepts no executable PR artifacts, receives no
+signing or Central secrets, and uploads the unsigned `release-validation` artifact (seven-day
+retention) only when invoked for exact-SHA release validation. Publishing jobs consume only their
+own run's validation artifact.
 
 Workflows restrict official actions to the exact references permitted by the Snowflake-Labs
 organization allowlist (full commit SHAs where present in the allowlist, and major-version tags where
@@ -250,17 +265,15 @@ qualify additional Java/engine combinations or real-service behavior.
 artifacts:
 
 1. **GitHub Release (`github-release`):** Tag creation and release finalization are idempotent when
-   re-run against the same merged preparation PR if the annotated tag points to the exact merge SHA
-   and any existing release assets match the expected inventory and SHA-256 digests. Partial or
-   mismatched assets fail closed without overwriting (`--clobber` is never used); inspect and delete
-   an incomplete draft release before re-running.
+   re-run against the same `version` and `source_sha` if the annotated tag points to that exact
+   commit SHA and any existing release assets match the expected inventory and SHA-256 digests.
+   Partial or mismatched assets fail closed without overwriting (`--clobber` is never used); inspect
+   and delete an incomplete draft release before re-running.
 2. **Maven Central (`maven-central`):** Uploads use `USER_MANAGED` deployments named
    `<version>-<sha>-<bundle_zip_sha256>`. If a runner disconnects or times out after uploading to
    Sonatype Central Portal, sign in to the Sonatype Central Portal UI, inspect the deployment by its
    recorded name, and either publish a `VALIDATED` deployment (then verify SHA-256 digests on
    `repo.maven.apache.org`) or drop an incomplete/failed deployment before re-running.
-3. **Next-development PR (`next-snapshot`):** If only `next-snapshot` failed after publication
-   succeeded, re-run or open the snapshot bump separately rather than repeating artifact publication.
 
 Never overwrite published artifacts, silently omit a connector or move a tag to repair a partial
 release. Changed source requires a new reviewed version and tag. Do not announce completion while any
