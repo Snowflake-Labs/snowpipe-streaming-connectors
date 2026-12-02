@@ -159,8 +159,10 @@ Use Actions for normal releases; do not run manual Maven deployment or create re
    target base `X.Y.Z` version and `<changelist>` remains `-SNAPSHOT`. Review and merge through
    normal CI. **Merge does not publish.** Other PRs may continue integrating.
 2. **Run Publish release from `main`:** Dispatch [Publish release](.github/workflows/publish-release.yml)
-   with `version` (such as `0.5.0` or `0.5.0-rc.1`), optional `source_sha` (a 40-character commit
-   SHA on `main`, defaulting to current `main` HEAD), and `publish_maven_central` (`true` to also
+   with `version` (such as `0.5.0` or `0.5.0-rc.1`), `source_sha` (the 40-character merge commit SHA
+   of the changelog PR on `main`; defaults to current `main` HEAD when omitted — pass the changelog
+   PR's merge commit explicitly if other PRs may have merged since so later `## Unreleased` changes
+   are not pulled into the release), and `publish_maven_central` (`true` to also
    publish to Maven Central, default `false`). The `resolve` job checks activation, protections,
    `main` ancestry, CI-friendly POM structure, `<revision>`, `CHANGELOG.md` and tag availability.
    Reusable CI then builds that exact SHA with `-Dchangelist=<changelist>` and
@@ -179,10 +181,11 @@ Use Actions for normal releases; do not run manual Maven deployment or create re
      destroyed before network upload, uploads the `USER_MANAGED` bundle to Sonatype Central Portal,
      polls to `PUBLISHED`, and verifies every published POM and JAR's SHA-256 on
      `repo.maven.apache.org`.
-4. **Bump `<revision>` when starting the next release cycle:** Update `<revision>` in root `pom.xml`
-   in a normal PR on `main` whenever ready for the next version. Because `<changelist>` stays
-   `-SNAPSHOT` and child POMs reference `${revision}${changelist}`, only that single property line
-   changes.
+4. **Bump `<revision>` immediately after a normal release:** After a normal release (not after a
+   release candidate), update `<revision>` in root `pom.xml` in a normal PR on `main` (for example
+   `0.5.0` to `0.5.1`) so snapshot builds on `main` sort above the released version. Because
+   `<changelist>` stays `-SNAPSHOT` and child POMs reference `${revision}${changelist}`, only that
+   single property line changes.
 
 Workflow definitions: [Publish release](.github/workflows/publish-release.yml) and
 [reusable CI](.github/workflows/ci.yml).
