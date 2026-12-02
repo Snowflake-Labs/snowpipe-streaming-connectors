@@ -1,5 +1,5 @@
--- Run once in Snowsight as an administrator who can create databases, warehouses, roles and users
--- (for example ACCOUNTADMIN, or SYSADMIN plus SECURITYADMIN).
+-- Run once in Snowsight with roles that can create databases, warehouses, roles and users
+-- (for example SYSADMIN for database/table/warehouse creation and SECURITYADMIN for role/user setup).
 -- Replace only <public key> with the output of the key step in README.md.
 -- Plain CREATE statements fail if a name is taken; they never replace an existing object.
 
