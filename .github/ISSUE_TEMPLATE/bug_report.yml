@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        `snowpipe-streaming-connectors` is a community-developed project, not an official Snowflake offering. For a security vulnerability, follow [SECURITY.md](../../SECURITY.md) or the [Snowflake HackerOne program](https://hackerone.com/snowflake?type=team) instead of opening a public issue.
+        `snowpipe-streaming-connectors` is a community-developed project, not an official Snowflake offering. For a security vulnerability, follow [SECURITY.md](https://github.com/Snowflake-Labs/snowpipe-streaming-connectors/blob/main/SECURITY.md) or the [Snowflake HackerOne program](https://hackerone.com/snowflake?type=team) instead of opening a public issue.
 
         Remove private keys, key passphrases, OAuth tokens, real account URLs or identifiers, and customer payloads before pasting configuration, code, or logs. Use placeholder identifiers such as `myorg-myaccount`.
   - type: dropdown

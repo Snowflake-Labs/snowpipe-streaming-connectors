@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Describe proposals in general product terms using placeholder account and table names (such as `myorg-myaccount`). Identify affected connectors, delivery-guarantee interactions, and compatibility impact; see [RELEASING.md](../../RELEASING.md#compatibility-contract).
+        Describe proposals in general product terms using placeholder account and table names (such as `myorg-myaccount`). Identify affected connectors, delivery-guarantee interactions, and compatibility impact; see [RELEASING.md](https://github.com/Snowflake-Labs/snowpipe-streaming-connectors/blob/main/RELEASING.md#compatibility-contract).
   - type: dropdown
     id: component
     attributes:

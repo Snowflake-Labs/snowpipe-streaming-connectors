@@ -25,9 +25,7 @@ Report suspected vulnerabilities privately through one of these channels:
 
 1. **Snowflake HackerOne program:** submit a report through the
    [Snowflake HackerOne program](https://hackerone.com/snowflake?type=team).
-2. **GitHub Private Vulnerability Reporting:** open the repository's **Security** tab and select
-   **Report a vulnerability** to open a private advisory with the maintainers.
-3. **Email:** contact the Snowflake security team at
+2. **Email:** contact the Snowflake security team at
    [security@snowflake.com](mailto:security@snowflake.com) for other security-related questions or
    concerns.
 
