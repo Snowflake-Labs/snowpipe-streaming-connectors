@@ -1,0 +1,43 @@
+name: Feature request
+description: Propose an enhancement or new capability for a connector or shared component.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe proposals in general product terms using placeholder account and table names (such as `myorg-myaccount`). Identify affected connectors, delivery-guarantee interactions, and compatibility impact; see [RELEASING.md](../../RELEASING.md#compatibility-contract).
+  - type: dropdown
+    id: component
+    attributes:
+      label: Connector or component
+      description: Which module or area would this change affect?
+      options:
+        - snowpipe-streaming-flink
+        - Shared core (com.snowflake.labs.streaming.core)
+        - New engine connector
+        - examples/flink-quickstart
+        - Build, release, or benchmark tooling
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What limitation or missing capability are you encountering, and what workaround is required today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior or API
+      description: Describe the desired behavior, builder methods, or configuration options, and how the change interacts with checkpointing and delivery guarantees.
+    validations:
+      required: true
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility and operational considerations
+      description: Does this affect existing builder APIs, defaults, channel naming, offset tokens, or supported engine, Java, or SDK baselines?
+    validations:
+      required: false
