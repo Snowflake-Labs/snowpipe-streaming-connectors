@@ -3,10 +3,15 @@ name: Publish release
 on:
   workflow_dispatch:
     inputs:
-      release_pr:
-        description: Number of the reviewed and merged release-preparation PR
+      version:
+        description: Release version to publish (such as 0.5.0 or 0.5.0-rc.1)
         type: string
         required: true
+      source_sha:
+        description: Optional 40-character commit SHA on main (defaults to current main HEAD)
+        type: string
+        default: ""
+        required: false
       publish_maven_central:
         description: Also publish the signed Maven bundle to Sonatype Central Portal
         type: boolean
@@ -27,12 +32,11 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      pull-requests: read
       actions: read
     outputs:
       sha: ${{ steps.release.outputs.sha }}
       version: ${{ steps.release.outputs.version }}
-      next_version: ${{ steps.release.outputs.next_version }}
+      changelist: ${{ steps.release.outputs.changelist }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,12 +46,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_PUBLISH_ENABLED: ${{ vars.RELEASE_PUBLISH_ENABLED }}
         run: python3 scripts/release_publish.py preflight --target github
-      - name: Resolve the reviewed release to an immutable commit
+      - name: Resolve the release version to an immutable commit on main
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_PR: ${{ inputs.release_pr }}
-        run: python3 scripts/release_publish.py resolve --pr "$RELEASE_PR"
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_SHA: ${{ inputs.source_sha }}
+        run: python3 scripts/release_publish.py resolve --version "$RELEASE_VERSION" --sha "$RELEASE_SHA"
 
   validate:
     needs: resolve
@@ -152,30 +157,3 @@ jobs:
           CENTRAL_TOKEN_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
           CENTRAL_TOKEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
         run: python3 scripts/release_publish.py publish --stage target/release
-
-  next-snapshot:
-    needs: [resolve, github-release, maven-central]
-    if: always() && needs.github-release.result == 'success' && (needs.maven-central.result == 'success' || needs.maven-central.result == 'skipped')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: main
-          persist-credentials: false
-      - name: Use preinstalled JDK 21 and Python 3.12
-        run: |
-          : "${JAVA_HOME_21_X64:?JAVA_HOME_21_X64 is not set on this runner}"
-          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
-          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
-          "$JAVA_HOME_21_X64/bin/java" -version
-          python3 --version
-      - name: Open the next-development PR without merging it
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
-          RELEASE_NEXT_VERSION: ${{ needs.resolve.outputs.next_version }}
-        run: python3 scripts/release_pr.py next-snapshot

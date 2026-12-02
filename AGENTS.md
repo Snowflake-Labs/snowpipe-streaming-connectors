@@ -35,7 +35,8 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
 - Run `release-artifacts` on the full reactor for version convergence, sources/Javadoc and unsigned
   compile/runtime SBOMs. Use the staging and isolated consumer checks in
   [Contributing](CONTRIBUTING.md#continuous-integration). `release-validation` additionally rejects
-  snapshots and belongs only on prepared release versions. Neither profile publishes artifacts.
+  snapshots and belongs on release builds with `-Dchangelist=` (or `-Dchangelist=-rc.N`). Neither
+  profile publishes artifacts.
 - Unit tests and `SnowflakeSinkMiniClusterTest` run against fakes and need no credentials.
 - Disable real-account tests explicitly with all three gates unset as above. `SnowflakeSinkIT`,
   `SnowflakeSinkLiveValidationIT` and `SnowflakeSinkReconciliationIT` create tables and ingest rows in
@@ -156,11 +157,10 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
    for a general open-source audience: state the technical behavior and configuration, and omit
    internal project-management notes or environment-specific references.
 4. Keep version history out of README. Add user-visible changes to `CHANGELOG.md` under `Unreleased`.
-   **Prepare release** assigns the selected version and `Prepared YYYY-MM-DD` heading; that date is
-   not a publication claim. The reviewed entry supplies GitHub release notes. Demo tags do not define
-   normal feature-release boundaries.
-5. Follow [Versioning and releases](RELEASING.md) for Actions-driven preparation and publication.
-   Merging a preparation PR does not publish. Keep publication disabled until administrator activation;
-   do not create tags or run Maven deployment as a substitute. Never upload workflow artifacts from
-   jobs that access secrets; inspect interrupted `USER_MANAGED` Central deployments in Sonatype
-   Central Portal.
+   Before publishing a release, move entries under `## <version> - YYYY-MM-DD` in a normal PR; that
+   section supplies GitHub release notes. Demo tags do not define normal feature-release boundaries.
+5. Follow [Versioning and releases](RELEASING.md) for Actions-driven release publication. Merging
+   changelog or `<revision>` updates does not publish. Keep publication disabled until administrator
+   activation; do not create tags or run Maven deployment as a substitute. Never upload workflow
+   artifacts from jobs that access secrets; inspect interrupted `USER_MANAGED` Central deployments
+   in Sonatype Central Portal.

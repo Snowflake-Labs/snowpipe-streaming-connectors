@@ -54,7 +54,7 @@ its first run downloads and checksum-verifies Maven. A separately installed Mave
 [CI](.github/workflows/ci.yml) defines two checks for pull requests and pushes to `main`, manual runs
 and exact-SHA release validation. Both use GitHub-hosted Ubuntu runners, read-only repository
 permissions and no service credentials. An administrator must enable Actions and configure required
-checks. Bot-created version PRs may need check approval or an explicit CI run before merge.
+checks.
 
 | Check | What it verifies |
 |---|---|
@@ -83,9 +83,11 @@ or empty output directory; the clean build removes the previous `target/release`
 outside the reactor with a fresh local Maven repository, staged public artifacts and public external
 dependencies. It cannot use a previously installed parent, connector test JAR or internal module.
 
-Exact-SHA release validation adds `release-validation` to reject snapshot project versions and
-resolved transitive snapshot dependencies. Do not enable that profile on a development snapshot.
-Release validation restores no PR Maven caches and receives no signing or publishing secrets.
+Exact-SHA release validation passes `-Dchangelist=` (or `-Dchangelist=-rc.N` for a release
+candidate) and adds `release-validation` to reject snapshot project versions and resolved transitive
+snapshot dependencies. Do not enable that profile on a default `-SNAPSHOT` build. When rebuilding a
+checked-out release tag from source, pass `-Dchangelist=` (or `-Dchangelist=-rc.N`). Release
+validation restores no PR Maven caches and receives no signing or publishing secrets.
 
 CI retains Java reports, including failures, and successful unsigned `release-validation` outputs
 for seven days. It does not publish releases, run Docker workloads, connect to Snowflake, or qualify
@@ -194,7 +196,8 @@ Describe issues, pull requests, commits and examples in general product terms us
 account and table names, so every contribution is self-contained for open-source readers.
 The [shared-version policy](RELEASING.md#shared-version-policy) applies across published connectors;
 maintainers select the release version from the accumulated changes. Do not bump versions or create
-tags automatically for each PR. Maintainers use **Prepare release**, review and merge its PR, then
-manually dispatch **Publish release** with that PR number. Merge alone does not publish. Publication
-remains disabled until the [administrator activation](RELEASING.md#administrator-activation) is complete;
-normal release operation requires no manual Maven deployment.
+tags automatically for each PR. Maintainers merge a normal PR updating `CHANGELOG.md` (and
+`<revision>` in root `pom.xml` if needed), then manually dispatch **Publish release** with `version`
+and optional `source_sha`. Merge alone does not publish. Publication remains disabled until the
+[administrator activation](RELEASING.md#administrator-activation) is complete; normal release
+operation requires no manual Maven deployment.

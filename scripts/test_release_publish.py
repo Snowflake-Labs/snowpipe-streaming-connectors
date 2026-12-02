@@ -1,4 +1,4 @@
-"""Offline release publication tests. Every subprocess and network call is mocked."""
+"""Offline tests for release_publish.py; no network, git push, or credentials are touched."""
 
 import base64
 from contextlib import contextmanager
@@ -15,14 +15,14 @@ from unittest.mock import patch
 import urllib.error
 import zipfile
 
-import release_pr
 import release_publish as release
 
 
+REVISION = "1.2.3"
 VERSION = "1.2.3"
+CI_VERSION = release.artifacts.CI_FRIENDLY_VERSION
 COMMIT = "a" * 40
 SOURCE = "b" * 40
-BASE = "c" * 40
 KEY = "D" * 40
 DEPLOYMENT = "12345678-1234-1234-1234-123456789abc"
 REPO = "Snowflake-Labs/snowpipe-streaming-connectors"
@@ -31,18 +31,45 @@ PARENT = "example-parent"
 CONNECTOR = "example-connector"
 
 
-def pom(artifact, version=VERSION):
-    return (f'<project xmlns="http://maven.apache.org/POM/4.0.0"><groupId>com.example</groupId>'
-            f'<artifactId>{artifact}</artifactId><version>{version}</version></project>').encode()
+def source_pom(artifact, *, revision=REVISION, changelist="-SNAPSHOT", is_root=False,
+               version=CI_VERSION, modules=(), relative="../pom.xml"):
+    if is_root:
+        mods = "".join(f"<module>{item}</module>" for item in modules)
+        mods_xml = f"<modules>{mods}</modules>" if modules else ""
+        return (
+            f'<project xmlns="http://maven.apache.org/POM/4.0.0"><groupId>com.example</groupId>'
+            f'<artifactId>{artifact}</artifactId><version>{version}</version><packaging>pom</packaging>'
+            f'<properties><revision>{revision}</revision><changelist>{changelist}</changelist></properties>'
+            f'{mods_xml}</project>'
+        ).encode()
+    return (
+        f'<project xmlns="http://maven.apache.org/POM/4.0.0">'
+        f'<parent><groupId>com.example</groupId><artifactId>{PARENT}</artifactId>'
+        f'<version>{version}</version><relativePath>{relative}</relativePath></parent>'
+        f'<artifactId>{artifact}</artifactId></project>'
+    ).encode()
+
+
+def flattened_pom(artifact, version=VERSION, *, is_root=False, modules=(), relative="../pom.xml"):
+    revision = version.split("-", 1)[0]
+    return source_pom(artifact, revision=revision, is_root=is_root, modules=modules, relative=relative).replace(
+        CI_VERSION.encode(), version.encode())
+
+
+def changelog_bytes(release_version=VERSION, day="2026-12-02"):
+    return (
+        f"# Changelog\n\n## Unreleased\n\n## {release_version} - {day}\n\n"
+        "- Release notes fixture.\n\n## 1.0.0 - 2026-01-01\n\n- Earlier release.\n"
+    ).encode()
 
 
 def fixture(stage, version=VERSION):
     records = []
-    for artifact, suffixes in ((PARENT, (".pom",)),
-                               (CONNECTOR, (".pom", ".jar", "-sources.jar", "-javadoc.jar"))):
+    for artifact, is_root, suffixes in ((PARENT, True, (".pom",)),
+                                        (CONNECTOR, False, (".pom", ".jar", "-sources.jar", "-javadoc.jar"))):
         for suffix in suffixes:
             name = artifact + "-" + version + suffix
-            data = pom(artifact, version) if suffix == ".pom" else ("fixture " + name).encode()
+            data = flattened_pom(artifact, version, is_root=is_root) if suffix == ".pom" else ("fixture " + name).encode()
             for path in (f"maven/com/example/{artifact}/{version}/{name}", "assets/" + name):
                 destination = stage / path
                 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -69,7 +96,8 @@ def metadata(stage, marker):
 
 
 @contextmanager
-def fixture_inventory(version=VERSION, extra_connectors=()):
+def fixture_inventory(version=VERSION, extra_connectors=(), *, write_flattened=False):
+    revision = version.split("-", 1)[0]
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         modules = {}
@@ -77,7 +105,11 @@ def fixture_inventory(version=VERSION, extra_connectors=()):
                 (name, name, "jar") for name in extra_connectors]:
             location = root / directory
             location.mkdir(exist_ok=True)
-            (location / "pom.xml").write_bytes(pom(artifact, version))
+            is_root = directory == "."
+            src = source_pom(artifact, revision=revision, is_root=is_root)
+            (location / "pom.xml").write_bytes(src)
+            if write_flattened:
+                (location / ".flattened-pom.xml").write_bytes(src.replace(CI_VERSION.encode(), version.encode()))
             modules[directory] = SimpleNamespace(directory=location, path=directory, packaging=packaging,
                 entry={"publish": True, "display_name": artifact}, stem=artifact + "-" + version,
                 gav={"groupId": "com.example", "artifactId": artifact, "version": version})
@@ -120,101 +152,90 @@ class OfflineTest(unittest.TestCase):
 class ResolveTests(OfflineTest):
     def setUp(self):
         super().setUp()
-        self.pull = {"merged": True, "state": "closed", "title": "Prepare release " + VERSION,
-                     "merge_commit_sha": COMMIT, "changed_files": 2,
-                     "base": {"repo": {"full_name": REPO}, "ref": "main", "sha": BASE},
-                     "head": {"repo": {"full_name": REPO}, "ref": "release/v" + VERSION}}
-        self.paths = [{"filename": "pom.xml", "status": "modified"},
-                      {"filename": "release/prepared.json", "status": "added"}]
-        self.marker = {"version": VERSION, "next_version": "1.2.4-SNAPSHOT", "source_sha": SOURCE}
+        self.main_sha = COMMIT
         self.compare = "ahead"
+        self.revision = REVISION
+        self.changelist = "-SNAPSHOT"
+        self.root_version = CI_VERSION
+        self.changelog = changelog_bytes(VERSION)
+        self.inventory = {"schema_version": 1, "modules": [
+            {"path": ".", "publish": True},
+            {"path": "connector", "publish": True},
+        ]}
         self.calls = []
 
     def api(self, endpoint, **kwargs):
         self.calls.append(endpoint)
-        if endpoint.endswith("/pulls/7"):
-            return self.pull
+        if endpoint.endswith("/branches/main"):
+            return {"commit": {"sha": self.main_sha}}
         if "/compare/" in endpoint:
             return {"status": self.compare}
-        if "/files?" in endpoint:
-            return self.paths
         if "/contents/" in endpoint:
-            self.assertTrue(endpoint.endswith("?ref=" + COMMIT))
-            if "prepared.json" in endpoint:
-                data = release.json_bytes(self.marker)
-            elif "artifacts.json" in endpoint:
-                data = release.json_bytes({"schema_version": 1, "modules": [{"path": ".", "publish": True}]})
+            if "artifacts.json" in endpoint:
+                data = release.json_bytes(self.inventory)
+            elif "CHANGELOG.md" in endpoint:
+                data = self.changelog
+            elif "connector/pom.xml" in endpoint:
+                data = source_pom(CONNECTOR)
+            elif "pom.xml" in endpoint:
+                data = source_pom(PARENT, revision=self.revision, changelist=self.changelist,
+                                  version=self.root_version, is_root=True, modules=("connector",))
             else:
-                data = pom(CONNECTOR)
+                self.fail(endpoint)
             return {"type": "file", "encoding": "base64", "content": base64.b64encode(data).decode()}
         self.fail(endpoint)
 
-    def resolve(self):
+    def resolve(self, release_version=VERSION, commit=""):
         with patch.object(release, "gh_api", side_effect=self.api):
-            return release.resolve(7)
+            return release.resolve(release_version, commit)
 
-    def test_fixed_merge_identity_main_can_advance_and_outputs(self):
+    def test_defaults_to_main_head_and_writes_github_outputs(self):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / "output"
             with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}):
                 result = self.resolve()
-            self.assertEqual(result, {"sha": COMMIT, "version": VERSION, "next_version": "1.2.4-SNAPSHOT", "pr": 7})
-            self.assertEqual(output.read_text(), f"sha={COMMIT}\nversion={VERSION}\nnext_version=1.2.4-SNAPSHOT\npr=7\n")
-        self.assertIn(f"repos/{REPO}/compare/{SOURCE}...{BASE}", self.calls)
+            self.assertEqual(result, {"sha": COMMIT, "version": VERSION, "changelist": ""})
+            self.assertEqual(output.read_text(), f"sha={COMMIT}\nversion={VERSION}\nchangelist=\n")
+        self.assertIn(f"repos/{REPO}/branches/main", self.calls)
         self.assertIn(f"repos/{REPO}/compare/{COMMIT}...main", self.calls)
 
-    def test_identity_rejections(self):
-        cases = [lambda: self.pull.update(merged=False), lambda: self.pull.update(state="open"),
-                 lambda: self.pull["base"].update(ref="develop"),
-                 lambda: self.pull["head"]["repo"].update(full_name="fork/connectors"),
-                 lambda: self.pull["head"].update(repo=None),
-                 lambda: self.pull["head"].update(ref="feature/v1.2.3"),
-                 lambda: self.pull["head"].update(ref="release/v1.2.3-SNAPSHOT"),
-                 lambda: self.pull.update(merge_commit_sha="abc"),
-                 lambda: self.pull.update(title="Release v9.9.9"),
-                 lambda: self.marker.update(version="1.2.4"),
-                 lambda: self.marker.update(source_sha="bad"),
-                 lambda: self.marker.update(next_version="1.2.3-SNAPSHOT"),
-                 lambda: self.marker.update(next_version="1.3.0"),
-                 lambda: self.marker.update(next_version="1.3.0-rc.1-SNAPSHOT")]
-        original_pull, original_marker = copy.deepcopy(self.pull), copy.deepcopy(self.marker)
-        for change in cases:
-            self.pull, self.marker = copy.deepcopy(original_pull), copy.deepcopy(original_marker)
-            change()
-            with self.subTest(pull=self.pull, marker=self.marker), self.assertRaises(release.ReleaseError):
-                self.resolve()
+    def test_explicit_sha_skips_main_head_lookup_and_verifies_ancestry(self):
+        result = self.resolve(VERSION, SOURCE)
+        self.assertEqual(result, {"sha": SOURCE, "version": VERSION, "changelist": ""})
+        self.assertNotIn(f"repos/{REPO}/branches/main", self.calls)
+        self.assertIn(f"repos/{REPO}/compare/{SOURCE}...main", self.calls)
+
+    def test_rc_version_resolves_rc_changelist(self):
+        selected = VERSION + "-rc.1"
+        self.changelog = changelog_bytes(selected)
+        result = self.resolve(selected)
+        self.assertEqual(result, {"sha": COMMIT, "version": selected, "changelist": "-rc.1"})
 
     def test_nonancestor_rejected(self):
         for status in ("behind", "diverged", None):
             self.compare = status
             with self.subTest(status=status), self.assertRaisesRegex(release.ReleaseError, "ancestor"):
-                self.resolve()
+                self.resolve(VERSION, SOURCE)
 
-    def test_rc_can_resume_same_base_snapshot(self):
-        selected = VERSION + "-rc.1"
-        self.pull["title"] = "Prepare release " + selected
-        self.pull["head"]["ref"] = "release/v" + selected
-        self.marker.update(version=selected, next_version=VERSION + "-SNAPSHOT")
-        with patch.object(release, "pom_coordinates", return_value=("com.example", "flink", selected)):
-            self.assertEqual(self.resolve()["next_version"], VERSION + "-SNAPSHOT")
-
-    def test_paths_fail_closed(self):
-        for path in (".github/workflows/publish.yml", "scripts/release_publish.py", "untrusted/pom.xml", "src/Main.java"):
-            self.paths[0]["filename"] = path
-            with self.subTest(path=path), self.assertRaisesRegex(release.ReleaseError, "non-release"):
-                self.resolve()
-        self.paths[0] = {"filename": "pom.xml", "status": "renamed", "previous_filename": "script.py"}
-        with self.assertRaises(release.ReleaseError):
+    def test_rejects_mismatched_pom_revision_changelist_or_changelog(self):
+        self.revision = "1.2.4"
+        with self.assertRaisesRegex(release.ReleaseError, "revision differs"):
             self.resolve()
 
-    def test_incomplete_inventory_and_mismatched_pom(self):
-        self.pull["changed_files"] = 3
-        with self.assertRaisesRegex(release.ReleaseError, "Incomplete"):
+        self.revision = REVISION
+        self.changelist = ""
+        with self.assertRaisesRegex(release.ReleaseError, "-SNAPSHOT"):
             self.resolve()
-        self.pull["changed_files"] = 2
-        with patch.object(release, "pom_coordinates", return_value=("com.example", "flink", "9.9.9")):
-            with self.assertRaisesRegex(release.ReleaseError, "POM version"):
-                self.resolve()
+
+        self.changelist = "-SNAPSHOT"
+        self.root_version = "1.2.3-SNAPSHOT"
+        with self.assertRaisesRegex(release.ReleaseError, r"\$\{revision\}\$\{changelist\}"):
+            self.resolve()
+
+        self.root_version = CI_VERSION
+        self.changelog = changelog_bytes(VERSION).replace(b"1.2.3 - 2026-12-02", b"1.2.3 - Prepared 2026-12-02")
+        with self.assertRaisesRegex(release.ReleaseError, "YYYY-MM-DD"):
+            self.resolve()
 
     def test_strict_version_and_sha(self):
         for value in ("v1.2.3", "1.2", "01.2.3", "1.2.3+meta", "1.2.3-RC1", "1.2.3-rc.0", "1.2.3\n", "1.2.3-SNAPSHOT", None):
@@ -233,27 +254,29 @@ class ResolveTests(OfflineTest):
         ):
             with patch.dict(os.environ, {"GITHUB_REPOSITORY": configured}):
                 self.assertEqual(release.repository(), expected)
-                self.assertEqual(release_pr.repository(), expected)
         for repo in ("owner/connectors", "fork/" + LEGACY_REPO.split("/")[1], "fork/snowpipe-streaming-connectors", "", REPO + "/extra"):
             with patch.dict(os.environ, {"GITHUB_REPOSITORY": repo}), patch.object(release, "gh_api") as api:
                 with self.assertRaisesRegex(release.ReleaseError, "canonical"):
-                    release.resolve(7)
-                with self.assertRaisesRegex(ValueError, "canonical"):
-                    release_pr.repository(required=True)
+                    release.resolve(VERSION)
                 api.assert_not_called()
 
     def test_remote_inventory_derives_multiple_connector_poms_at_fixed_commit(self):
         entries = [{"path": path, "publish": path != "tools/internal"} for path in (".", "flink", "spark", "tools/internal")]
-        root = pom(PARENT).replace(b"</project>", b"<modules><module>flink</module><module>spark</module>"
-                                b"<module>tools/internal</module></modules></project>")
-        payloads = {"release/artifacts.json": release.json_bytes({"schema_version": 1, "modules": entries}),
-                    "pom.xml": root, **{path + "/pom.xml": pom(path.rsplit("/", 1)[-1]) for path in ("flink", "spark", "tools/internal")}}
+        root = source_pom(PARENT, is_root=True, modules=("flink", "spark", "tools/internal"))
+        payloads = {
+            "release/artifacts.json": release.json_bytes({"schema_version": 1, "modules": entries}),
+            "pom.xml": root,
+            "flink/pom.xml": source_pom("flink", relative="../pom.xml"),
+            "spark/pom.xml": source_pom("spark", relative="../pom.xml"),
+            "tools/internal/pom.xml": source_pom("internal", relative="../../pom.xml"),
+        }
         def fetch(repo, path, commit):
             self.assertEqual(repo, REPO)
             self.assertEqual(commit, COMMIT)
             return payloads[path]
         with patch.object(release, "content", side_effect=fetch):
-            self.assertEqual(release.remote_poms(REPO, COMMIT, VERSION), {"pom.xml", "flink/pom.xml", "spark/pom.xml", "tools/internal/pom.xml"})
+            paths, _, _ = release.remote_poms(REPO, COMMIT, VERSION)
+            self.assertEqual(paths, {"pom.xml", "flink/pom.xml", "spark/pom.xml", "tools/internal/pom.xml"})
         entries.append({"path": "not-in-reactor", "publish": False})
         payloads["release/artifacts.json"] = release.json_bytes({"schema_version": 1, "modules": entries})
         with patch.object(release, "content", side_effect=fetch), self.assertRaisesRegex(release.ReleaseError, "reactor differ"):
@@ -394,14 +417,14 @@ class StageFixture(OfflineTest):
 
 class StageTests(StageFixture):
     def test_multiple_public_connectors_derive_exact_maven_and_asset_set(self):
-        with fixture_inventory(extra_connectors=("spark", "beam")) as modules, tempfile.TemporaryDirectory() as temporary:
+        with fixture_inventory(extra_connectors=("spark", "beam"), write_flattened=True) as modules, tempfile.TemporaryDirectory() as temporary:
             stage = Path(temporary).resolve() / "stage"
             for module, source, destination, kind, classifier in release.artifacts.expected_files(modules):
                 if kind != "pom":
                     source.parent.mkdir(parents=True, exist_ok=True)
                     source.write_bytes(b"artifact fixture")
             with patch.object(release.artifacts, "run", side_effect=[COMMIT, ""]):
-                release.artifacts.stage(release.ROOT, stage, "fixture Java", "fixture Maven")
+                release.artifacts.stage(release.ROOT, stage, "fixture Java", "fixture Maven", version=VERSION)
             info = release.inspect_stage(stage, VERSION, COMMIT)
             self.assertEqual(len(info["maven"]), 13)
             self.assertTrue(any("/spark/" in path for path in info["maven"]))
@@ -409,6 +432,20 @@ class StageTests(StageFixture):
             with patch.object(release, "preflight"), patch.object(release, "sign_file", return_value=b"-----BEGIN PGP SIGNATURE-----\nfixture"):
                 provenance = release.bundle(stage, VERSION, COMMIT, KEY)
             self.assertEqual(release.load_bundle(release.inspect_stage(stage)), provenance)
+
+    def test_staged_pom_with_unresolved_placeholder_is_rejected(self):
+        pom_rel = f"maven/com/example/{PARENT}/{VERSION}/{PARENT}-{VERSION}.pom"
+        asset_rel = f"assets/{PARENT}-{VERSION}.pom"
+        unflattened = source_pom(PARENT, is_root=True)
+        for rel in (pom_rel, asset_rel):
+            (self.stage / rel).write_bytes(unflattened)
+        for entry in self.marker["files"]:
+            if entry["path"] in (pom_rel, asset_rel):
+                entry["sha256"] = release.digest(unflattened)
+        (self.stage / "release-manifest.json").write_bytes(release.json_bytes(self.marker))
+        metadata(self.stage, self.marker)
+        with self.assertRaisesRegex(release.artifacts.ReleaseError, "Unresolved CI-friendly version placeholder"):
+            release.inspect_stage(self.stage)
 
     def test_dirty_or_missing_source_claim_rejected(self):
         for value in (True, None, "false", 0):
@@ -444,7 +481,10 @@ class StageTests(StageFixture):
             for directory, artifact, packaging in ((".", PARENT, "pom"), ("connector", CONNECTOR, "jar")):
                 location = root / directory
                 location.mkdir(exist_ok=True)
-                (location / "pom.xml").write_bytes(pom(artifact))
+                is_root = directory == "."
+                src = source_pom(artifact, is_root=is_root)
+                (location / "pom.xml").write_bytes(src)
+                (location / ".flattened-pom.xml").write_bytes(src.replace(CI_VERSION.encode(), VERSION.encode()))
                 modules[directory] = SimpleNamespace(directory=location, path=directory, packaging=packaging,
                     entry={"publish": True, "display_name": artifact}, stem=artifact + "-" + VERSION,
                     gav={"groupId": "com.example", "artifactId": artifact, "version": VERSION})
@@ -457,7 +497,7 @@ class StageTests(StageFixture):
             output = root.parent / "stage"
             with patch.object(stager, "check", return_value=modules), patch.object(stager, "validate_jar"), \
                     patch.object(stager, "validate_sbom"), patch.object(stager, "run", side_effect=[COMMIT, ""]):
-                stager.stage(root, output, "fixture Java", "fixture Maven")
+                stager.stage(root, output, "fixture Java", "fixture Maven", version=VERSION)
             with patch.object(release, "ROOT", root), patch.object(stager, "check", return_value=modules):
                 info = release.inspect_stage(output, VERSION, COMMIT)
                 self.assertEqual(len(info["maven"]), 5)

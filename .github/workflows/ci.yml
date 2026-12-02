@@ -47,27 +47,40 @@ jobs:
           key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
           restore-keys: |
             ${{ runner.os }}-maven-
-      - name: Build and verify the reactor without live tests
-        env:
-          RELEASE_PROFILE: ${{ inputs.source_sha != '' && 'release-artifacts,release-validation' || 'release-artifacts' }}
-        run: >-
-          env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED
-          ./mvnw --batch-mode --no-transfer-progress --strict-checksums --show-version -P"$RELEASE_PROFILE" clean verify
-      - name: Verify the prepared release metadata
+      - name: Verify the release metadata
         if: inputs.source_sha != ''
         env:
           RELEASE_VERSION: ${{ inputs.release_version }}
         run: python3 scripts/release.py verify-release --version "$RELEASE_VERSION"
+      - name: Build and verify the reactor without live tests
+        env:
+          RELEASE_PROFILE: ${{ inputs.source_sha != '' && 'release-artifacts,release-validation' || 'release-artifacts' }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          maven_args=()
+          if [ -n "$RELEASE_VERSION" ]; then
+            changelist="$(python3 scripts/release.py changelist --version "$RELEASE_VERSION")"
+            maven_args+=("-Dchangelist=$changelist")
+          fi
+          env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED \
+            ./mvnw --batch-mode --no-transfer-progress --strict-checksums --show-version \
+            "${maven_args[@]}" -P"$RELEASE_PROFILE" clean verify
       - name: Confirm every live integration test was skipped
         if: ${{ !cancelled() }}
         run: python3 scripts/check_ci_reports.py
       - name: Check packaged runtime class loading
         run: java -jar tools/connector-benchmark/target/runtime/runner.jar --check-runtime
       - name: Validate and stage the public artifact set
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
-          python3 scripts/release_artifacts.py check
-          python3 scripts/release_artifacts.py stage --output target/release
-          python3 scripts/release_artifacts.py consumer --stage target/release
+          version_args=()
+          if [ -n "$RELEASE_VERSION" ]; then
+            version_args+=(--version "$RELEASE_VERSION")
+          fi
+          python3 scripts/release_artifacts.py check "${version_args[@]}"
+          python3 scripts/release_artifacts.py stage "${version_args[@]}" --output target/release
+          python3 scripts/release_artifacts.py consumer "${version_args[@]}" --stage target/release
       - name: Retain unsigned release validation output
         if: inputs.source_sha != ''
         uses: actions/upload-artifact@v6
