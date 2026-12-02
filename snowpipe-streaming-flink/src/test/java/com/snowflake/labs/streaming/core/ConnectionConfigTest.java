@@ -64,6 +64,10 @@ class ConnectionConfigTest {
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("url")
         .hasMessageNotContaining("supersecret");
+    assertThatThrownBy(() -> config("https://u.x:supersecret@acct.snowflakecomputing.com", null))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("url")
+        .hasMessageNotContaining("supersecret");
   }
 
   @Test

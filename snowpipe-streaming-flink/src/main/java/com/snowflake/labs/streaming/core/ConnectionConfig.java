@@ -115,6 +115,10 @@ public final class ConnectionConfig implements Serializable {
     if (slash >= 0) {
       s = s.substring(0, slash);
     }
+    if (s.indexOf('@') >= 0) {
+      throw new IllegalArgumentException(
+          "url must be a Snowflake account URL such as https://<account>.snowflakecomputing.com");
+    }
     int colon = s.indexOf(':');
     if (colon >= 0) {
       s = s.substring(0, colon);
