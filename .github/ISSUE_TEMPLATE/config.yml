@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://hackerone.com/snowflake?type=team
+    about: Report security vulnerabilities privately through the Snowflake HackerOne program or see SECURITY.md. Do not file public issues for security vulnerabilities.
+  - name: Flink connector documentation
+    url: https://github.com/Snowflake-Labs/snowpipe-streaming-connectors/blob/main/snowpipe-streaming-flink/docs/reference.md
+    about: Configuration, delivery guarantees, channel modes, and error handling for the Apache Flink sink.

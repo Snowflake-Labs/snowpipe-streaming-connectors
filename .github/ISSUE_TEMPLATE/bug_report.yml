@@ -1,0 +1,75 @@
+name: Bug report
+description: Report a problem in a connector, the shared ingestion core, or repository tooling.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `snowpipe-streaming-connectors` is a community-developed project, not an official Snowflake offering. For a security vulnerability, follow [SECURITY.md](https://github.com/Snowflake-Labs/snowpipe-streaming-connectors/blob/main/SECURITY.md) or the [Snowflake HackerOne program](https://hackerone.com/snowflake?type=team) instead of opening a public issue.
+
+        Remove private keys, key passphrases, OAuth tokens, real account URLs or identifiers, and customer payloads before pasting configuration, code, or logs. Use placeholder identifiers such as `myorg-myaccount`.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Connector or component
+      description: Which module or area is affected?
+      options:
+        - snowpipe-streaming-flink
+        - Shared core (com.snowflake.labs.streaming.core)
+        - examples/flink-quickstart
+        - Build, release, or benchmark tooling
+    validations:
+      required: true
+  - type: input
+    id: connector-version
+    attributes:
+      label: Connector version
+      description: Project release version or commit SHA from this repository.
+      placeholder: "0.4.2 or 0.5.0-SNAPSHOT"
+    validations:
+      required: true
+  - type: input
+    id: environment-versions
+    attributes:
+      label: Engine, Java, and SDK versions
+      description: Apache Flink version, JDK distribution and version, Snowpipe Streaming Java SDK version, and operating system/architecture.
+      placeholder: "Flink 2.1.3, Temurin JDK 21.0.6, com.snowflake:snowpipe-streaming 1.9.3, Linux aarch64"
+    validations:
+      required: true
+  - type: dropdown
+    id: delivery-mode
+    attributes:
+      label: Delivery guarantee mode
+      description: Which sink delivery configuration was used?
+      options:
+        - Default elastic at-least-once (AT_LEAST_ONCE)
+        - Elastic without recovery guarantee (NONE)
+        - Named channels per subtask (statefulChannels())
+        - Named channels without recovery guarantee (statefulChannels() + NONE)
+        - Source-aligned exactly-once (exactlyOnce(extractor))
+        - Not applicable
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Minimal sink builder configuration, serializer or code snippet, checkpoint settings, and steps that reproduce the problem. Omit credentials and use placeholder account and table names.
+    validations:
+      required: true
+  - type: textarea
+    id: observed-behavior
+    attributes:
+      label: Observed and expected behavior
+      description: What happened, and what should have happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and stack traces
+      description: |
+        Relevant exception messages, stack traces, or sink metrics. Scrub account names, usernames, login URLs, credentials, and row payloads before pasting; original exception causes can retain raw SDK or server messages.
+    validations:
+      required: false
