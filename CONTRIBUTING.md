@@ -59,7 +59,7 @@ checks.
 | Check | What it verifies |
 |---|---|
 | Java verification | JDK 21 runs the complete reactor's `clean verify` with `release-artifacts`, including fake MiniCluster, benchmark and quickstart tests, version convergence, sources/Javadoc and compile/runtime CycloneDX SBOMs. It checks live-test skips, packaged runtime loading, the public artifact inventory and an isolated staged-artifact consumer. |
-| Python tooling tests | Python 3.12 runs the repository's `unittest` suite for experiment controllers, evidence checks, packaging safeguards and process cleanup. It uses only the standard library and repository modules. |
+| Python tooling tests | Python 3.12 runs the repository's `unittest` suite for experiment controllers, evidence checks, packaging safeguards, Java source license headers and process cleanup. It uses only the standard library and repository modules. |
 
 Run the same checks locally from the repository root:
 
@@ -189,6 +189,7 @@ Issues and pull requests are welcome. Run
 `env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn clean verify -Prelease-artifacts --strict-checksums`
 before opening a pull request. Check that Failsafe reports mark all live tests skipped.
 Keep engine-independent code in `core` and Flink-specific code in `flink`.
+Start new Java files under `src/` with the standard Apache-2.0 license header (enforced in CI by the Python tooling tests and `scripts/check_license_headers.py`).
 Record user-visible changes under `Unreleased` in [CHANGELOG.md](CHANGELOG.md), not in the README.
 
 For user-visible changes, identify affected connectors, compatibility impact and migration steps.
