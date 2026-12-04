@@ -55,7 +55,7 @@ Then add the dependency to your job, using the version installed from the reposi
 <dependency>
   <groupId>com.snowflake.labs</groupId>
   <artifactId>snowpipe-streaming-flink</artifactId>
-  <version>0.4.2</version>
+  <version>0.5.0</version>
 </dependency>
 ```
 
