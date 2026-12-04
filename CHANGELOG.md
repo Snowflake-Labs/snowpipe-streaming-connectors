@@ -9,6 +9,8 @@ User-visible changes and upgrade notes. Published artifacts and version-specific
 
 ### Added
 
+- Optional `SnowflakeSinkBuilder.commitStatusPollInterval(Duration)` configures the batched
+  named-channel commit-status polling cadence (default `100 ms`).
 - A [runnable Flink quickstart](examples/flink-quickstart/README.md) runs a synthetic stream through
   the source-built connector on local Docker Flink and verifies ingested rows against Snowflake.
 - Community health files ([SECURITY.md](SECURITY.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and
@@ -38,27 +40,28 @@ User-visible changes and upgrade notes. Published artifacts and version-specific
 
 ### Migration from 0.4.2
 
-- Update Maven dependency coordinates from `snowflake-streaming-flink` (and parent
-  `snowflake-streaming-connectors`) to `com.snowflake.labs:snowpipe-streaming-flink:0.5.0` (and parent
+- Update Maven dependency coordinates from `com.snowflake.labs:snowflake-streaming-flink:0.4.2` (and
+  parent `com.snowflake.labs:snowflake-streaming-connectors-parent:0.4.2`) to
+  `com.snowflake.labs:snowpipe-streaming-flink:0.5.0` (and parent
   `com.snowflake.labs:snowpipe-streaming-connectors-parent:0.5.0`).
 - No code or configuration changes are required: Java package names (`com.snowflake.labs.streaming.*`),
-  `SnowflakeSink` builder methods, delivery modes, and channel naming are unchanged.
+  existing `SnowflakeSink` builder methods, delivery modes, and channel naming are unchanged.
 
 ### Compatibility
 
 | Connector | Declared support | Tested combination | SDK version | Maturity and qualification limits |
 |---|---|---|---|---|
-| `snowpipe-streaming-flink` | Apache Flink 2.1 DataStream API; Java 11 bytecode target | Apache Flink `2.1.3` on JDK 21 | `com.snowflake:snowpipe-streaming` `1.9.3` | Pre-1.0 (`0.x`) community-developed connector; verified with offline MiniCluster SDK fakes and bounded live reconciliation IT; release-to-release savepoint restore/rescale and other Flink or JDK versions are unverified |
+| `snowpipe-streaming-flink` | Apache Flink 2.1 DataStream API; Java 11 bytecode target | Apache Flink `2.1.3` on JDK 21 | `com.snowflake:snowpipe-streaming` `1.9.3` | Pre-1.0 (`0.x`) community-developed connector; release CI verifies offline fake-SDK unit and MiniCluster tests only (real-service tests, release-to-release savepoint restore/rescale, and other Flink or JDK versions are unverified) |
 
 ### Installing from GitHub Release artifacts
 
-Download the release assets (or `SHA256SUMS`, `snowpipe-streaming-connectors-parent-0.5.0.pom`,
-`snowpipe-streaming-flink-0.5.0.pom`, and `snowpipe-streaming-flink-0.5.0.jar`; pass
-`--ignore-missing` to `sha256sum` when verifying a subset of assets), verify checksums, and install
-the parent POM and connector JAR into your local Maven repository:
+Download `SHA256SUMS`, `snowpipe-streaming-connectors-parent-0.5.0.pom`,
+`snowpipe-streaming-flink-0.5.0.pom`, and `snowpipe-streaming-flink-0.5.0.jar` from the release
+assets (or download all assets and drop `--ignore-missing` from `sha256sum`), verify checksums, and
+install the parent POM and connector JAR into your local Maven repository:
 
 ```bash
-sha256sum -c SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
 
 mvn install:install-file \
   -Dfile=snowpipe-streaming-connectors-parent-0.5.0.pom \
