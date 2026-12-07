@@ -42,7 +42,7 @@
   </modules>
 
   <properties>
-    <revision>0.5.0</revision>
+    <revision>0.5.1</revision>
     <changelist>-SNAPSHOT</changelist>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <!-- The HP SDK requires Java 11+. Engine modules may raise this. -->
