@@ -741,6 +741,24 @@ class SigningTests(OfflineTest):
                        "push", f"https://github.com/{REPO}.git", f"refs/tags/v{VERSION}:refs/tags/v{VERSION}"], calls)
         self.assertFalse(any("--force" in arguments for arguments in calls))
 
+    def test_remote_tag_uses_gh_credential_helper_and_canonical_url(self):
+        object_id = "e" * 40
+        ref = f"refs/tags/v{VERSION}"
+        expected_cmd = [
+            "git", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
+            "ls-remote", "--refs", f"https://github.com/{REPO}.git", ref,
+        ]
+        with patch.object(release, "run", return_value=subprocess.CompletedProcess([], 0, b"", b"")) as process:
+            self.assertIsNone(release.remote_tag(VERSION))
+            process.assert_called_once_with(expected_cmd)
+        with patch.object(release, "run", return_value=subprocess.CompletedProcess([], 0, f"{object_id}\t{ref}\n".encode(), b"")) as process:
+            self.assertEqual(release.remote_tag(VERSION), object_id)
+            process.assert_called_once_with(expected_cmd)
+        ambiguous = f"{object_id}\t{ref}\n{'f' * 40}\t{ref}\n".encode()
+        with patch.object(release, "run", return_value=subprocess.CompletedProcess([], 0, ambiguous, b"")), \
+                self.assertRaisesRegex(release.ReleaseError, "Ambiguous"):
+            release.remote_tag(VERSION)
+
     def test_git_origin_rejects_wrong_repo_extra_pushurls_and_embedded_credentials(self):
         for url in ("https://github.com/other/connectors.git", "https://token@github.com/owner/connectors.git",
                     "https://github.com/owner/connectors.git\nhttps://github.com/other/connectors.git"):
@@ -880,7 +898,7 @@ class FinalizeTests(StageFixture):
             draft = {"id": 42, "draft": True, "tag_name": "v" + selected, "prerelease": True}
             with patch.object(release, "preflight"), patch.object(release, "verify_git_origin"), \
                     patch.object(release, "local_tag", return_value="e" * 40), patch.object(release, "remote_tag", return_value="e" * 40), \
-                    patch.object(release, "gh_api", side_effect=[None, draft, draft | {"draft": False}]), \
+                    patch.object(release, "gh_api", side_effect=[[], [draft], draft | {"draft": False}]), \
                     patch.object(release, "changelog_notes", return_value="notes"), patch.object(release, "verify_release_assets"), \
                     patch.object(release, "run") as process:
                 release.finalize(stage, selected, COMMIT)
@@ -897,7 +915,7 @@ class FinalizeTests(StageFixture):
     def test_existing_complete_release_idempotent(self):
         with patch.object(release, "preflight"), patch.object(release, "verify_git_origin"), \
                 patch.object(release, "local_tag", return_value="e" * 40), patch.object(release, "remote_tag", return_value="e" * 40), \
-                patch.object(release, "gh_api", return_value=self.remote), patch.object(release, "verify_release_assets") as verify, \
+                patch.object(release, "gh_api", return_value=[self.remote]), patch.object(release, "verify_release_assets") as verify, \
                 patch.object(release, "run") as process:
             result = release.finalize(self.stage, VERSION, COMMIT)
             self.assertEqual(result, {"tag": "v" + VERSION, "sha": COMMIT, "release_url": "https://example.test/release", "signed": True})
@@ -913,7 +931,7 @@ class FinalizeTests(StageFixture):
             with patch.object(release, "preflight"), patch.object(release, "verify_git_origin"), \
                     patch.object(release, "local_tag", return_value="e" * 40) as local_tag, \
                     patch.object(release, "remote_tag", return_value="e" * 40), \
-                    patch.object(release, "gh_api", side_effect=[None, draft, self.remote]), \
+                    patch.object(release, "gh_api", side_effect=[[], [draft], self.remote]), \
                     patch.object(release, "changelog_notes", return_value="notes"), \
                     patch.object(release, "verify_release_assets") as verify, \
                     patch.object(release, "run") as process:
@@ -942,7 +960,7 @@ class FinalizeTests(StageFixture):
         draft = self.remote | {"draft": True}
         with patch.object(release, "preflight"), patch.object(release, "verify_git_origin"), \
                 patch.object(release, "local_tag", return_value="e" * 40), patch.object(release, "remote_tag", return_value="e" * 40), \
-                patch.object(release, "gh_api", side_effect=[None, draft, self.remote]), \
+                patch.object(release, "gh_api", side_effect=[[], [draft], self.remote]) as api, \
                 patch.object(release, "changelog_notes", return_value="notes"), patch.object(release, "verify_release_assets") as verify, \
                 patch.object(release, "run") as process:
             release.finalize(self.stage, VERSION, COMMIT)
@@ -952,7 +970,19 @@ class FinalizeTests(StageFixture):
         self.assertIn("--draft", calls[0])
         self.assertIn("--draft=false", calls[2])
         self.assertTrue(all("--clobber" not in arguments for arguments in calls))
+        self.assertEqual(
+            [call.args[0] for call in api.call_args_list],
+            [f"repos/{REPO}/releases?per_page=100&page=1",
+             f"repos/{REPO}/releases?per_page=100&page=1",
+             f"repos/{REPO}/releases/tags/v{VERSION}"],
+        )
         verify.assert_called_once()
+
+    def test_find_release_rejects_duplicate_releases_for_tag(self):
+        duplicate = [self.remote | {"id": 1, "draft": True}, self.remote | {"id": 2, "draft": True}]
+        with patch.object(release, "gh_api", return_value=duplicate), \
+                self.assertRaisesRegex(release.ReleaseError, "Multiple GitHub releases"):
+            release.find_release(REPO, "v" + VERSION)
 
     def test_missing_tag_never_creates_release(self):
         with patch.object(release, "preflight"), patch.object(release, "verify_git_origin"), \

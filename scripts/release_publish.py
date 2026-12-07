@@ -564,7 +564,8 @@ def local_tag(release_version, commit, expected=None):
 
 def remote_tag(release_version):
     ref = "refs/tags/v" + version(release_version)
-    result = run(["git", "ls-remote", "--refs", "origin", ref]).stdout.decode().strip()
+    result = run(["git", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
+                  "ls-remote", "--refs", f"https://github.com/{repository()}.git", ref]).stdout.decode().strip()
     if not result:
         return None
     fields = result.split()
@@ -747,6 +748,20 @@ def changelog_notes(repo, release_version, commit):
     return notes + f"\n\nSource commit: {commit}\n"
 
 
+def find_release(repo, tag_name):
+    matches = []
+    for page in range(1, 31):
+        batch = gh_api(f"repos/{repo}/releases?per_page=100&page={page}")
+        require(isinstance(batch, list), "Unreadable GitHub release list")
+        matches.extend(item for item in batch if isinstance(item, dict) and item.get("tag_name") == tag_name)
+        if len(batch) < 100:
+            break
+    else:
+        raise ReleaseError("GitHub release list exceeded pagination limit")
+    require(len(matches) <= 1, "Multiple GitHub releases share this tag; manual recovery required")
+    return matches[0] if matches else None
+
+
 def finalize(stage, release_version, commit):
     preflight("github")
     verify_checkout(release_version, commit)
@@ -760,7 +775,7 @@ def finalize(stage, release_version, commit):
     cli_repo = "github.com/" + repo
     tag_name = "v" + release_version
     endpoint = f"repos/{repo}/releases/tags/{tag_name}"
-    release = gh_api(endpoint, missing_ok=True)
+    release = find_release(repo, tag_name)
     assets = release_assets(info)
     prerelease = "-rc." in release_version
     if release is None:
@@ -768,7 +783,8 @@ def finalize(stage, release_version, commit):
         run(["gh", "release", "create", tag_name, "--repo", cli_repo, "--verify-tag", "--draft", "--title", tag_name, "--notes", notes,
              "--prerelease=" + str(prerelease).lower(), "--latest=" + str(not prerelease).lower()])
         run(["gh", "release", "upload", tag_name, "--repo", cli_repo, *[str(assets[name]) for name in sorted(assets)]])
-        release = gh_api(endpoint)
+        release = find_release(repo, tag_name)
+        require(release is not None, "Created GitHub draft release could not be located")
     require(release.get("tag_name") == tag_name and release.get("prerelease") is prerelease,
             "Existing GitHub release identity differs")
     verify_release_assets(repo, release, assets)
