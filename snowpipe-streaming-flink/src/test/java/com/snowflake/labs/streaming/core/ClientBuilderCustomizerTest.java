@@ -33,7 +33,7 @@ class ClientBuilderCustomizerTest {
   }
 
   private static ClientSpec spec(String id) {
-    return new ClientSpec(id, customized(), new ChannelTarget("DB", "PUBLIC", "T", null),
+    return new ClientSpec("TEST_", id, customized(), new ChannelTarget("DB", "PUBLIC", "T", null),
         Collections.singletonMap("secret-setting", "do-not-print"), Collections.emptyMap(), "test",
         FakeIngestClientFactory.INSTANCE);
   }
@@ -76,7 +76,7 @@ class ClientBuilderCustomizerTest {
     IllegalStateException failure = new IllegalStateException("provider setup failed");
     ConnectionConfig connection = new ConnectionConfig("https://acct.snowflakecomputing.com",
         "u", "r", null, null, builder -> { throw failure; });
-    ClientSpec failing = new ClientSpec("provider-A", connection, new ChannelTarget("DB", "PUBLIC", "T", null),
+    ClientSpec failing = new ClientSpec("TEST_", "provider-A", connection, new ChannelTarget("DB", "PUBLIC", "T", null),
         Collections.singletonMap("secret-setting", "do-not-print"), Collections.emptyMap(), "test",
         FakeIngestClientFactory.INSTANCE);
     IngestClientPool pool = new IngestClientPool(Duration.ofSeconds(1));

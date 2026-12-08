@@ -31,6 +31,7 @@ public final class ClientSpec implements Serializable {
   /** Default polling interval for named-channel commit observation. */
   public static final Duration DEFAULT_COMMIT_STATUS_POLL_INTERVAL = Duration.ofMillis(100);
 
+  private final String clientNamePrefix;
   private final String clientId;
   private final ConnectionConfig connection;
   private final ChannelTarget target;
@@ -41,16 +42,18 @@ public final class ClientSpec implements Serializable {
   private final Duration commitStatusPollInterval;
 
   public ClientSpec(
+      String clientNamePrefix,
       String clientId,
       ConnectionConfig connection,
       ChannelTarget target,
       Map<String, String> parameterOverrides,
       String application,
       IngestClientFactory factory) {
-    this(clientId, connection, target, Collections.emptyMap(), parameterOverrides, application, factory);
+    this(clientNamePrefix, clientId, connection, target, Collections.emptyMap(), parameterOverrides, application, factory);
   }
 
   public ClientSpec(
+      String clientNamePrefix,
       String clientId,
       ConnectionConfig connection,
       ChannelTarget target,
@@ -58,11 +61,13 @@ public final class ClientSpec implements Serializable {
       Map<String, String> parameterOverrides,
       String application,
       IngestClientFactory factory) {
-    this(clientId, connection, target, clientProperties, parameterOverrides, application, factory,
+    this(clientNamePrefix, clientId, connection, target, clientProperties, parameterOverrides, application,
+        factory,
         DEFAULT_COMMIT_STATUS_POLL_INTERVAL);
   }
 
   public ClientSpec(
+      String clientNamePrefix,
       String clientId, ConnectionConfig connection, ChannelTarget target,
       Map<String, String> clientProperties, Map<String, String> parameterOverrides,
       String application, IngestClientFactory factory, Duration commitStatusPollInterval) {
@@ -77,6 +82,7 @@ public final class ClientSpec implements Serializable {
       throw new IllegalArgumentException("commitStatusPollInterval is too large", e);
     }
     this.commitStatusPollInterval = commitStatusPollInterval;
+    this.clientNamePrefix = Objects.requireNonNull(clientNamePrefix, "clientNamePrefix");
     this.clientId = ConnectionConfig.requireNonBlank(clientId, "clientId");
     this.connection = Objects.requireNonNull(connection, "connection");
     this.target = Objects.requireNonNull(target, "target");
@@ -84,6 +90,11 @@ public final class ClientSpec implements Serializable {
     this.clientProperties = new LinkedHashMap<>(clientProperties);
     this.application = Objects.requireNonNull(application, "application");
     this.factory = Objects.requireNonNull(factory, "factory");
+  }
+
+  /** Engine-specific prefix of physical SDK client names, such as {@code SSC_FLINK_}. */
+  public String getClientNamePrefix() {
+    return clientNamePrefix;
   }
 
   /** Logical pooling identity and prefix for unique physical SDK client names. */
@@ -136,7 +147,8 @@ public final class ClientSpec implements Serializable {
       return false;
     }
     ClientSpec that = (ClientSpec) o;
-    return clientId.equals(that.clientId)
+    return clientNamePrefix.equals(that.clientNamePrefix)
+        && clientId.equals(that.clientId)
         && connection.equals(that.connection)
         && target.equals(that.target)
         && parameterOverrides.equals(that.parameterOverrides)
@@ -148,7 +160,7 @@ public final class ClientSpec implements Serializable {
 
   @Override
   public int hashCode() {
-    return Objects.hash(clientId, connection, target, clientProperties, parameterOverrides, application,
+    return Objects.hash(clientNamePrefix, clientId, connection, target, clientProperties, parameterOverrides, application,
         factory, commitStatusPollInterval);
   }
 

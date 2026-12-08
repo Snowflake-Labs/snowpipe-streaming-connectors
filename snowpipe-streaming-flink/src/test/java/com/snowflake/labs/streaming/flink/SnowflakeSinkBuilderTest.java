@@ -291,4 +291,41 @@ class SnowflakeSinkBuilderTest {
   void channelNamesIncludeSubtask() {
     assertThat(SnowflakeSinkWriter.channelName("job", 3)).isEqualTo("job_3");
   }
+
+  @Test
+  void clientIdentityUsesStandardNameAndApplication() {
+    FakeIngestClientFactory.reset();
+    SnowflakeSink<Long> sink = validBuilder().build("job");
+    assertThat(sink.getClientSpec().getClientNamePrefix()).isEqualTo("SSC_FLINK_");
+    try (var lease = com.snowflake.labs.streaming.core.IngestClientPool.shared().acquire(sink.getClientSpec())) {
+      var client = (com.snowflake.labs.streaming.core.testing.FakeIngestClient) lease.client();
+      assertThat(client.getClientName()).matches("SSC_FLINK_job-[0-9a-f-]{36}");
+      assertThat(client.properties().getProperty("application"))
+          .isEqualTo("ssc-flink-connector/" + System.getProperty("connector.test.version"));
+    }
+    SnowflakeSink<Long> custom = validBuilder().clientProperty("application", "custom-app").build("job");
+    try (var lease = com.snowflake.labs.streaming.core.IngestClientPool.shared().acquire(custom.getClientSpec())) {
+      assertThat(((com.snowflake.labs.streaming.core.testing.FakeIngestClient) lease.client())
+          .properties().getProperty("application")).isEqualTo("custom-app");
+    }
+  }
+
+  @Test
+  void applicationFallsBackAndStaysSdkValid() {
+    assertThat(ConnectorIdentity.application("0.6.0")).isEqualTo("ssc-flink-connector/0.6.0");
+    assertThat(ConnectorIdentity.application(" 0.6.0-SNAPSHOT ")).isEqualTo("ssc-flink-connector/0.6.0-SNAPSHOT");
+    assertThat(ConnectorIdentity.application(null)).isEqualTo("ssc-flink-connector");
+    assertThat(ConnectorIdentity.application("  ")).isEqualTo("ssc-flink-connector");
+    assertThat(ConnectorIdentity.application("${project.version}")).isEqualTo("ssc-flink-connector");
+    assertThat(ConnectorIdentity.application("1 (x)")).isEqualTo("ssc-flink-connector");
+    assertThat(ConnectorIdentity.application("a".repeat(64))).isEqualTo("ssc-flink-connector");
+    assertThat(ConnectorIdentity.isValidApplication(ConnectorIdentity.application())).isTrue();
+  }
+
+  @Test
+  void namedChannelsStayUnprefixed() {
+    assertThat(SnowflakeSinkWriter.channelName("job", 3)).isEqualTo("job_3");
+    assertThat(com.snowflake.labs.streaming.core.SourceAlignedWriter.channelName("job", "topic-1"))
+        .isEqualTo("job_topic-1");
+  }
 }
