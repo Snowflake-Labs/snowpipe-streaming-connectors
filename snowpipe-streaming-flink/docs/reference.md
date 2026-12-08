@@ -275,8 +275,7 @@ follows the `SSC_<ENGINE>_` convention for connectors in this repository. If the
 unavailable, `application` is `ssc-flink-connector`. An explicit `clientProperty("application", ...)`
 replaces the default. Channel names are not prefixed.
 
-Each physical SDK client is named `<clientId>-<UUID>`; the non-secret ID appears in logs.
-`appId` still determines named channels and recovery identity. Changing `clientId` does not rename
+The non-secret client ID appears in logs. `appId` still determines named channels and recovery identity. Changing `clientId` does not rename
 those channels. Sharing a client does not mean sharing a named channel: keep `appId` unique per sink
 writing to the same target and stable across restarts.
 
