@@ -121,6 +121,23 @@ class ConnectionConfigTest {
   }
 
   @Test
+  void keyPairConstructorKeepsItsValidationOrder() {
+    String bad = "bm90IGEga2V5";
+    assertThatThrownBy(() -> new ConnectionConfig(" ", " ", null, bad, null))
+        .hasMessageContaining("url");
+    assertThatThrownBy(() -> new ConnectionConfig("not a url", " ", null, bad, null))
+        .hasMessageContaining("user");
+    assertThatThrownBy(() -> new ConnectionConfig("not a url", "u", null, " ", null))
+        .hasMessageContaining("privateKey");
+    assertThatThrownBy(() -> new ConnectionConfig("not a url", "u", null, bad, null))
+        .hasMessageContaining("url");
+    assertThatThrownBy(() -> new ConnectionConfig("https://a.snowflakecomputing.com", " ", null, bad, null))
+        .hasMessageContaining("user");
+    assertThatThrownBy(() -> new ConnectionConfig("https://a.snowflakecomputing.com", "u", null, bad, null))
+        .hasMessageContaining("PKCS#8");
+  }
+
+  @Test
   void requiresUserOnlyForKeyPairModes() {
     String url = "https://a.snowflakecomputing.com";
     assertThatThrownBy(() -> ConnectionConfig.of(url, null, null,

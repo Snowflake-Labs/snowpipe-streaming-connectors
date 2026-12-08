@@ -360,8 +360,11 @@ public final class SnowflakeSinkBuilder<IN> {
     }
     validateTimeout(snowflakeAckTimeout, "snowflakeAckTimeout");
     validateTimeout(snowflakeCommitTimeout, "snowflakeCommitTimeout");
-    ConnectionConfig connection =
-        ConnectionConfig.of(url, user, role, credentials(), customizer);
+    SnowflakeCredentials credentials = credentials();
+    // The inline key keeps its original url, user, then key validation order.
+    ConnectionConfig connection = isSet(privateKey)
+        ? new ConnectionConfig(url, user, role, privateKey, keyPassphrase, customizer)
+        : ConnectionConfig.of(url, user, role, credentials, customizer);
     ChannelTarget target = new ChannelTarget(database, schema, table, pipe);
     ClientSpec spec =
         new ClientSpec(ConnectorIdentity.CLIENT_NAME_PREFIX, clientId == null ? appId : clientId, connection,
@@ -374,7 +377,10 @@ public final class SnowflakeSinkBuilder<IN> {
         statefulChannels || sourcePositionExtractor != null, sourcePositionExtractor, includeConnectorPushTime);
   }
 
-  /** Resolves the single authentication mode the builder methods select. */
+  /**
+   * Checks that at most one authentication mode is set and returns its credentials, or null for
+   * an inline {@code privateKey} (validated by {@link ConnectionConfig}) or customizer-only setup.
+   */
   private SnowflakeCredentials credentials() {
     List<String> modes = new ArrayList<>();
     if (isSet(privateKey)) {
@@ -407,7 +413,7 @@ public final class SnowflakeSinkBuilder<IN> {
       return null;
     }
     if (isSet(privateKey)) {
-      return SnowflakeCredentials.keyPair(privateKey, keyPassphrase);
+      return null;
     }
     if (isSet(privateKeyFile)) {
       return SnowflakeCredentials.keyFile(privateKeyFile, keyPassphrase);

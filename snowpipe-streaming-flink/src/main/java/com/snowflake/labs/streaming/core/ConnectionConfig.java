@@ -51,7 +51,10 @@ public final class ConnectionConfig implements Serializable {
    */
   public ConnectionConfig(String url, String user, String role, String privateKey,
       String privateKeyPassphrase, ClientBuilderCustomizer customizer) {
-    this(url, user, role, keyPairOrNull(privateKey, privateKeyPassphrase, customizer), customizer);
+    // Arguments evaluate left to right, keeping the original order: url, user and key presence,
+    // then url format, then key parsing.
+    this(requireNonBlank(url, "url"), keyPairUser(user, privateKey, customizer), role,
+        keyPairOrNull(url, privateKey, privateKeyPassphrase, customizer), customizer);
   }
 
   /**
@@ -80,8 +83,14 @@ public final class ConnectionConfig implements Serializable {
     hostOf(this.url);
   }
 
-  private static SnowflakeCredentials keyPairOrNull(String privateKey, String passphrase,
+  private static String keyPairUser(String user, String privateKey,
       ClientBuilderCustomizer customizer) {
+    return customizer == null || blankToNull(privateKey) != null ? requireNonBlank(user, "user")
+        : user;
+  }
+
+  private static SnowflakeCredentials keyPairOrNull(String url, String privateKey,
+      String passphrase, ClientBuilderCustomizer customizer) {
     String key = customizer == null ? requireNonBlank(privateKey, "privateKey")
         : blankToNull(privateKey);
     if (key == null) {
@@ -90,6 +99,7 @@ public final class ConnectionConfig implements Serializable {
       }
       return null;
     }
+    hostOf(url);
     return SnowflakeCredentials.keyPair(key, passphrase);
   }
 
