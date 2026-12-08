@@ -1,6 +1,8 @@
 """Real OS signal regressions. All children are harmless Python processes, never Maven or ingestion."""
 
 import json
+import importlib.util
+import io
 import os
 from pathlib import Path
 import select
@@ -35,15 +37,22 @@ class RunnerProcessTests(unittest.TestCase):
         deadline = time.monotonic() + timeout
         while not any(event["event"] == kind for event in self.events):
             remaining = deadline - time.monotonic()
-            self.assertGreater(remaining, 0, f"Timed out awaiting {kind}: {self.events}")
+            if remaining <= 0:
+                self.fail_awaiting("Timed out awaiting", kind)
             readable, _, _ = select.select([self.process.stdout], [], [], remaining)
-            self.assertTrue(readable, f"No event {kind}: {self.events}")
+            if not readable:
+                self.fail_awaiting("No event", kind)
             data = os.read(self.process.stdout.fileno(), 4096)
-            self.assertTrue(data, f"Runner exited before {kind}: {self.events}")
+            if not data:
+                self.fail_awaiting("Runner exited before", kind)
             self.buffer += data
             while b"\n" in self.buffer:
                 line, self.buffer = self.buffer.split(b"\n", 1)
                 self.events.append(json.loads(line))
+
+    def fail_awaiting(self, reason, kind):
+        # Read stderr only on failure: it shares a file offset with the still-running children.
+        self.fail(f"{reason} {kind}: {self.events}\nFixture stderr:\n{self.stderr_text()}")
 
     def assert_group_gone(self):
         with self.assertRaises(ProcessLookupError):
@@ -140,6 +149,48 @@ class RunnerProcessTests(unittest.TestCase):
         self.await_event("runner-finished")
         self.assertEqual(self.process.wait(timeout=10), 128 + signal.SIGTERM, self.stderr_text())
         self.assert_group_gone()
+
+
+class SignalingRaw(io.RawIOBase):
+    """Raises a signal from inside a buffered write, while print() still holds the buffer lock."""
+
+    def __init__(self, signum):
+        self.signum = signum
+
+    def writable(self):
+        return True
+
+    def write(self, data):
+        signum, self.signum = self.signum, None
+        if signum is not None:
+            signal.raise_signal(signum)
+        return len(data)
+
+
+@unittest.skipUnless(os.name == "posix", "Fixture events target POSIX processes")
+class FixtureEventTests(unittest.TestCase):
+    def test_event_from_handler_during_print_is_written(self):
+        spec = importlib.util.spec_from_file_location("process_fixture", FIXTURE)
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        read_fd, write_fd = os.pipe()
+        saved_fd = os.dup(1)
+        saved_stdout = sys.stdout
+        previous = signal.signal(signal.SIGUSR1, lambda signum, frame: fixture.event("worker-term"))
+        try:
+            os.dup2(write_fd, 1)
+            sys.stdout = io.TextIOWrapper(io.BufferedWriter(SignalingRaw(signal.SIGUSR1)))
+            # Before the fix the handler's event re-entered this print and raised RuntimeError.
+            print("worker-ready", flush=True)
+        finally:
+            sys.stdout = saved_stdout
+            signal.signal(signal.SIGUSR1, previous)
+            os.dup2(saved_fd, 1)
+            os.close(saved_fd)
+            os.close(write_fd)
+        with os.fdopen(read_fd, "rb") as output:
+            events = [json.loads(line) for line in output.read().splitlines()]
+        self.assertEqual([event["event"] for event in events], ["worker-term"])
 
 
 if __name__ == "__main__":
