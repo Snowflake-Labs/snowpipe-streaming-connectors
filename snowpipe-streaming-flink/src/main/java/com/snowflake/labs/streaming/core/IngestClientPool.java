@@ -66,7 +66,7 @@ public final class IngestClientPool {
       entry = null;
     }
     if (entry == null) {
-      String clientName = spec.getClientId() + "-" + UUID.randomUUID();
+      String clientName = spec.getClientNamePrefix() + spec.getClientId() + "-" + UUID.randomUUID();
       SnowflakeStreamingIngestClient client =
           spec.getFactory()
               .create(

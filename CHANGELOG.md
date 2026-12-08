@@ -5,6 +5,13 @@ User-visible changes and upgrade notes. Published artifacts and version-specific
 
 ## Unreleased
 
+### Changed
+
+- SDK clients are now named `SSC_FLINK_<clientId>-<uuid>` and the default `application` client
+  property is `ssc-flink-connector/<version>`, giving Snowflake diagnostics a standardized connector
+  identity. Channel names are unchanged. An explicit `clientProperty("application", ...)` still
+  overrides the default.
+
 ## 0.5.0 - 2026-12-04
 
 ### Added

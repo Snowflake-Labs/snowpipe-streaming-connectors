@@ -268,6 +268,13 @@ Within a JVM, sinks share a client only when the logical ID, target, connection 
 overrides and customization presence match. Callback bodies and captured settings cannot be compared:
 use different client IDs for different callback credentials or behavior.
 
+Each SDK client is named `SSC_FLINK_<clientId>-<uuid>`, and the connector sets the SDK `application`
+property to `ssc-flink-connector/<version>` (for example `ssc-flink-connector/0.6.0`) so Snowflake
+observability and diagnostics can attribute ingestion to this connector and release. The prefix
+follows the `SSC_<ENGINE>_` convention for connectors in this repository. If the packaged version is
+unavailable, `application` is `ssc-flink-connector`. An explicit `clientProperty("application", ...)`
+replaces the default. Channel names are not prefixed.
+
 Each physical SDK client is named `<clientId>-<UUID>`; the non-secret ID appears in logs.
 `appId` still determines named channels and recovery identity. Changing `clientId` does not rename
 those channels. Sharing a client does not mean sharing a named channel: keep `appId` unique per sink

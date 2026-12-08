@@ -68,7 +68,16 @@
 
   <build>
     <resources>
-      <resource><directory>src/main/resources</directory></resource>
+      <resource>
+        <directory>src/main/resources</directory>
+        <filtering>false</filtering>
+        <excludes><exclude>**/connector-version.properties</exclude></excludes>
+      </resource>
+      <resource>
+        <directory>src/main/resources</directory>
+        <filtering>true</filtering>
+        <includes><include>**/connector-version.properties</include></includes>
+      </resource>
       <resource>
         <directory>${project.basedir}/..</directory>
         <targetPath>META-INF</targetPath>
@@ -93,6 +102,15 @@
         <artifactId>maven-jar-plugin</artifactId>
         <version>3.5.1</version>
         <executions><execution><goals><goal>test-jar</goal></goals></execution></executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <systemPropertyVariables>
+            <connector.test.version>${project.version}</connector.test.version>
+          </systemPropertyVariables>
+        </configuration>
       </plugin>
       <plugin>
         <!-- Runs *IT tests on verify; unset SNOWFLAKE_URL, SNOWFLAKE_LIVE_VALIDATION and

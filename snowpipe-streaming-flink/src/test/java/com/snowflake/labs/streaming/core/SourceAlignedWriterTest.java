@@ -140,8 +140,8 @@ class SourceAlignedWriterTest {
     }
     assertThat(FakeSnowflake.channels().keySet()).containsExactly("stable-app_p0");
     assertThat(FakeSnowflake.totalCommittedRows()).isEqualTo(2);
-    assertThat(FakeIngestClientFactory.created().get(0).getClientName()).startsWith("first-client-");
-    assertThat(FakeIngestClientFactory.created().get(1).getClientName()).startsWith("replacement-client-");
+    assertThat(FakeIngestClientFactory.created().get(0).getClientName()).startsWith("TEST_first-client-");
+    assertThat(FakeIngestClientFactory.created().get(1).getClientName()).startsWith("TEST_replacement-client-");
   }
 
   @Test
@@ -211,7 +211,7 @@ class SourceAlignedWriterTest {
 
   @Test
   void multiPartitionTimeoutIsBoundedBySingleTimeoutAndRetainsUncommittedTargets() throws Exception {
-    ClientSpec fastPollSpec = new ClientSpec("app",
+    ClientSpec fastPollSpec = new ClientSpec("TEST_", "app",
         new ConnectionConfig("https://acct.snowflakecomputing.com", "u", "r",
             com.snowflake.labs.streaming.core.testing.TestKeys.pkcs8Pem(), null),
         new ChannelTarget("DB", "PUBLIC", "T", null), Collections.emptyMap(), Collections.emptyMap(),

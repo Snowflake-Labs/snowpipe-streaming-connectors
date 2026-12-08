@@ -33,13 +33,13 @@ import org.junit.jupiter.api.Test;
 
 class ClientSpecTest {
   private static ClientSpec spec(Map<String, String> properties, Map<String, String> overrides) {
-    return new ClientSpec("app", new ConnectionConfig("acct.snowflakecomputing.com", "u", "r",
+    return new ClientSpec("TEST_", "app", new ConnectionConfig("acct.snowflakecomputing.com", "u", "r",
         TestKeys.pkcs8Pem(), null), new ChannelTarget("DB", "PUBLIC", "T", null),
         properties, overrides, "test", FakeIngestClientFactory.INSTANCE);
   }
 
   private static ClientSpec spec(Duration pollInterval) {
-    return new ClientSpec("app", new ConnectionConfig("acct.snowflakecomputing.com", "u", "r",
+    return new ClientSpec("TEST_", "app", new ConnectionConfig("acct.snowflakecomputing.com", "u", "r",
         TestKeys.pkcs8Pem(), null), new ChannelTarget("DB", "PUBLIC", "T", null),
         Map.of(), Map.of(), "test", FakeIngestClientFactory.INSTANCE, pollInterval);
   }

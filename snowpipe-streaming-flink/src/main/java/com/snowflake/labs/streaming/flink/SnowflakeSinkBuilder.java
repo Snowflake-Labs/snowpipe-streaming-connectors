@@ -51,7 +51,6 @@ import org.apache.flink.connector.base.DeliveryGuarantee;
 @PublicEvolving
 public final class SnowflakeSinkBuilder<IN> {
 
-  static final String APPLICATION = "snowpipe-streaming-flink";
   private static final Pattern APP_ID = Pattern.compile("[A-Za-z0-9_\\-]+");
 
   private String url;
@@ -291,8 +290,8 @@ public final class SnowflakeSinkBuilder<IN> {
         new ConnectionConfig(url, user, role, privateKey, keyPassphrase, customizer);
     ChannelTarget target = new ChannelTarget(database, schema, table, pipe);
     ClientSpec spec =
-        new ClientSpec(clientId == null ? appId : clientId, connection, target, clientProperties, parameterOverrides,
-            APPLICATION, ingestClientFactory, statefulChannels || sourcePositionExtractor != null
+        new ClientSpec(ConnectorIdentity.CLIENT_NAME_PREFIX, clientId == null ? appId : clientId, connection,
+            target, clientProperties, parameterOverrides, ConnectorIdentity.application(), ingestClientFactory, statefulChannels || sourcePositionExtractor != null
                 ? commitStatusPollInterval : ClientSpec.DEFAULT_COMMIT_STATUS_POLL_INTERVAL);
     DeliveryGuarantee guarantee = sourcePositionExtractor == null
         ? deliveryGuarantee : DeliveryGuarantee.EXACTLY_ONCE;
