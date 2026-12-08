@@ -155,12 +155,94 @@ class SnowflakeSinkBuilderTest {
   void requiresAPrivateKeyOrACustomizer() {
     assertThatThrownBy(() -> validBuilder().privateKey(null).build("job"))
         .hasMessageContaining("privateKey").hasMessageContaining("customizeClient");
-    assertThatThrownBy(() -> validBuilder().privateKey(null).user(null)
-        .customizeClient(builder -> {}).build("job"))
+    assertThatThrownBy(() -> validBuilder().user(null).build("job"))
         .hasMessageContaining("user");
+    assertThat(clientProperties(validBuilder().privateKey(null).user(null).clientId("no-user")
+        .customizeClient(builder -> {}).build("job"))).doesNotContainKey("user");
     assertThatThrownBy(() -> validBuilder().privateKey(null).keyPassphrase("secret")
         .customizeClient(builder -> {}).build("job"))
         .hasMessageContaining("keyPassphrase");
+  }
+
+  /** The properties the SDK client factory receives for this sink. */
+  private static java.util.Properties clientProperties(SnowflakeSink<Long> sink) {
+    try (var lease = com.snowflake.labs.streaming.core.IngestClientPool.shared().acquire(sink.getClientSpec())) {
+      return ((com.snowflake.labs.streaming.core.testing.FakeIngestClient) lease.client()).properties();
+    }
+  }
+
+  @Test
+  void privateKeyFileTravelsAsAPathOnly() throws Exception {
+    SnowflakeSink<Long> sink = validBuilder().privateKey(null)
+        .privateKeyFile("/mnt/secrets/does-not-exist.p8").keyPassphrase("pass").build("job");
+    assertThat(clientProperties(sink))
+        .containsEntry("private_key_file", "/mnt/secrets/does-not-exist.p8")
+        .containsEntry("private_key_passphrase", "pass")
+        .containsEntry("user", "INGEST_USER")
+        .doesNotContainKeys("private_key", "authorization_type");
+    String serialized = new String(InstantiationUtil.serializeObject(sink),
+        java.nio.charset.StandardCharsets.ISO_8859_1);
+    assertThat(serialized).contains("/mnt/secrets/does-not-exist.p8")
+        .doesNotContain("BEGIN").doesNotContain(TestKeys.pkcs8Pem().substring(40, 60));
+    assertThat(InstantiationUtil.clone(sink, getClass().getClassLoader()).getClientSpec())
+        .isEqualTo(sink.getClientSpec());
+    assertThatThrownBy(() -> validBuilder().privateKey(null).privateKeyFile("/k.p8").user(null)
+        .build("job")).hasMessageContaining("user");
+  }
+
+  @Test
+  void patAndOAuthMapToSdkPropertiesWithOptionalUser() {
+    assertThat(clientProperties(validBuilder().privateKey(null).user(null).pat("tok").build("job")))
+        .containsEntry("authorization_type", "PAT")
+        .containsEntry("personal_access_token", "tok")
+        .doesNotContainKeys("user", "private_key");
+
+    java.util.Properties oauth = clientProperties(validBuilder().privateKey(null)
+        .oauthClientId("cid").oauthClientSecret("csecret").oauthRefreshToken("rtok")
+        .oauthTokenEndpoint("https://idp.invalid/token").oauthIncludeScope(false).build("job"));
+    assertThat(oauth)
+        .containsEntry("authorization_type", "OAuth")
+        .containsEntry("oauth_client_id", "cid")
+        .containsEntry("oauth_client_secret", "csecret")
+        .containsEntry("oauth_refresh_token", "rtok")
+        .containsEntry("oauth_token_endpoint", "https://idp.invalid/token")
+        .containsEntry("oauth_include_scope", "false")
+        .containsEntry("user", "INGEST_USER")
+        .doesNotContainKeys("oauth_scope", "private_key");
+    assertThat(clientProperties(validBuilder().privateKey(null).oauthClientId("c")
+        .oauthClientSecret("s").oauthScope("custom:scope").build("job")))
+        .containsEntry("oauth_scope", "custom:scope");
+  }
+
+  @Test
+  void rejectsConflictingOrIncompleteAuthentication() {
+    assertThatThrownBy(() -> validBuilder().pat("tok").build("job"))
+        .hasMessageContaining("only one authentication mode")
+        .hasMessageContaining("privateKey").hasMessageContaining("pat")
+        .hasMessageNotContaining("tok");
+    assertThatThrownBy(() -> validBuilder().privateKey(null).privateKeyFile("/k.p8")
+        .oauthClientId("c").oauthClientSecret("s").build("job"))
+        .hasMessageContaining("privateKeyFile").hasMessageContaining("OAuth");
+    assertThatThrownBy(() -> validBuilder().privateKey(null).pat("t").keyPassphrase("p")
+        .build("job")).hasMessageContaining("keyPassphrase");
+    assertThatThrownBy(() -> validBuilder().privateKey(null).oauthClientId("c").build("job"))
+        .hasMessageContaining("oauthClientSecret");
+    assertThatThrownBy(() -> validBuilder().privateKey(null).oauthTokenEndpoint("https://i.invalid")
+        .build("job")).hasMessageContaining("oauthClientId");
+    assertThatThrownBy(() -> validBuilder().privateKey(null).oauthClientId("c")
+        .oauthClientSecret("s").oauthScope("x").oauthIncludeScope(false).build("job"))
+        .hasMessageContaining("oauthIncludeScope(false)");
+  }
+
+  @Test
+  void distinctTokensDoNotShareAClient() {
+    SnowflakeSink<Long> a = validBuilder().privateKey(null).pat("token-a").clientId("pat").build("job");
+    SnowflakeSink<Long> b = validBuilder().privateKey(null).pat("token-b").clientId("pat").build("job");
+    assertThat(a.getClientSpec()).isNotEqualTo(b.getClientSpec());
+    try (var first = com.snowflake.labs.streaming.core.IngestClientPool.shared().acquire(a.getClientSpec());
+        var second = com.snowflake.labs.streaming.core.IngestClientPool.shared().acquire(b.getClientSpec())) {
+      assertThat(second.client()).isNotSameAs(first.client());
+    }
   }
 
   @Test

@@ -119,4 +119,46 @@ class ConnectionConfigTest {
             () -> new ConnectionConfig("https://a.snowflakecomputing.com", "u", null, null, null))
         .hasMessageContaining("privateKey");
   }
+
+  @Test
+  void requiresUserOnlyForKeyPairModes() {
+    String url = "https://a.snowflakecomputing.com";
+    assertThatThrownBy(() -> ConnectionConfig.of(url, null, null,
+        SnowflakeCredentials.keyFile("/k.p8", null), null)).hasMessageContaining("user");
+
+    Properties pat = ConnectionConfig.of(url, null, null, SnowflakeCredentials.pat("t"), null)
+        .toClientProperties("a");
+    assertThat(pat).doesNotContainKey("user").containsEntry("authorization_type", "PAT");
+
+    Properties oauth = ConnectionConfig.of(url, "U", "R",
+        SnowflakeCredentials.oauth("c", "s"), null).toClientProperties("a");
+    assertThat(oauth).containsEntry("user", "U").containsEntry("authorization_type", "OAuth");
+
+    assertThat(ConnectionConfig.of(url, " ", null, (SnowflakeCredentials) null, builder -> {})
+        .toClientProperties("a")).doesNotContainKey("user");
+    assertThatThrownBy(() -> ConnectionConfig.of(url, "u", null, (SnowflakeCredentials) null, null))
+        .hasMessageContaining("credentials");
+  }
+
+  @Test
+  void distinctCredentialsAreDistinctConfigs() {
+    String url = "https://a.snowflakecomputing.com";
+    assertThat(ConnectionConfig.of(url, null, null, SnowflakeCredentials.pat("a"), null))
+        .isEqualTo(ConnectionConfig.of(url, null, null, SnowflakeCredentials.pat("a"), null))
+        .isNotEqualTo(ConnectionConfig.of(url, null, null, SnowflakeCredentials.pat("b"), null));
+    assertThat(config(url, null))
+        .isEqualTo(ConnectionConfig.of(url, "INGEST_USER", null,
+            SnowflakeCredentials.keyPair(TestKeys.pkcs8Pem(), null), null));
+  }
+
+  @Test
+  void toStringNamesTheModeWithoutCredentials() {
+    String s = ConnectionConfig.of("https://a.snowflakecomputing.com", null, null,
+        SnowflakeCredentials.oauth("cid", "csecret-value").withRefreshToken("rtok-value"), null)
+        .toString();
+    assertThat(s).contains("auth=OAuth").doesNotContain("csecret-value").doesNotContain("rtok-value");
+    assertThat(ConnectionConfig.of("https://a.snowflakecomputing.com", "u", null,
+        SnowflakeCredentials.keyFile("/mnt/secret/key.p8", null), null).toString())
+        .doesNotContain("/mnt/secret");
+  }
 }
