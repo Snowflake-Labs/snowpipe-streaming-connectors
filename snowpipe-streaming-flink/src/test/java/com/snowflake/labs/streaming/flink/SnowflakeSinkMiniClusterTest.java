@@ -227,6 +227,51 @@ class SnowflakeSinkMiniClusterTest {
   }
 
   @Test
+  void authenticationModesReachTheTaskManagerClientAfterJobSerialization() throws Exception {
+    String keyMaterial = com.snowflake.labs.streaming.core.testing.TestKeys.pkcs8Pem().substring(40, 60);
+    Map<String, SnowflakeSink<Long>> sinks = new java.util.LinkedHashMap<>();
+    sinks.put("key-file", SnowflakeSinkBuilderTest.validBuilder().privateKey(null)
+        .privateKeyFile("/mnt/secrets/key.p8").keyPassphrase("pass").build("mc-key-file"));
+    sinks.put("pat", SnowflakeSinkBuilderTest.validBuilder().privateKey(null).user(null)
+        .pat("mc-token").build("mc-pat"));
+    sinks.put("oauth", SnowflakeSinkBuilderTest.validBuilder().privateKey(null)
+        .oauthClientId("cid").oauthClientSecret("csecret").oauthRefreshToken("rtok")
+        .oauthIncludeScope(false).build("mc-oauth"));
+    for (Map.Entry<String, SnowflakeSink<Long>> mode : sinks.entrySet()) {
+      FakeIngestClientFactory.reset();
+      StreamExecutionEnvironment env = env();
+      env.fromSequence(1, 100).sinkTo(mode.getValue()).name(mode.getKey() + "-sink");
+      env.execute(mode.getKey() + " authentication");
+
+      assertThat(FakeSnowflake.totalCommittedRows()).as(mode.getKey()).isEqualTo(100);
+      assertThat(FakeIngestClientFactory.created()).as(mode.getKey()).hasSize(1);
+      java.util.Properties props = FakeIngestClientFactory.created().get(0).properties();
+      assertThat(props.values()).as(mode.getKey())
+          .noneMatch(value -> String.valueOf(value).contains(keyMaterial));
+      switch (mode.getKey()) {
+        case "key-file":
+          assertThat(props).containsEntry("private_key_file", "/mnt/secrets/key.p8")
+              .containsEntry("private_key_passphrase", "pass")
+              .containsEntry("user", "INGEST_USER")
+              .doesNotContainKeys("private_key", "authorization_type");
+          break;
+        case "pat":
+          assertThat(props).containsEntry("authorization_type", "PAT")
+              .containsEntry("personal_access_token", "mc-token")
+              .doesNotContainKeys("user", "private_key", "private_key_file");
+          break;
+        default:
+          assertThat(props).containsEntry("authorization_type", "OAuth")
+              .containsEntry("oauth_client_id", "cid")
+              .containsEntry("oauth_client_secret", "csecret")
+              .containsEntry("oauth_refresh_token", "rtok")
+              .containsEntry("oauth_include_scope", "false")
+              .doesNotContainKeys("private_key", "private_key_file", "oauth_scope");
+      }
+    }
+  }
+
+  @Test
   void cancellingAJobBlockedOnStalledAcknowledgementsReleasesTheClient() throws Exception {
     FakeIngestClientFactory.holdElasticAcks = true;
     StreamExecutionEnvironment env = env();

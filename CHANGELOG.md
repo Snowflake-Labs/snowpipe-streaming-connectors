@@ -5,6 +5,19 @@ User-visible changes and upgrade notes. Published artifacts and version-specific
 
 ## Unreleased
 
+### Added
+
+- Built-in authentication modes on `SnowflakeSinkBuilder`: `privateKeyFile` for a PKCS#8 key file
+  read by the SDK on each TaskManager, `pat` for programmatic access tokens, and SDK-managed OAuth
+  (`oauthClientId`, `oauthClientSecret`, `oauthRefreshToken`, `oauthTokenEndpoint`, `oauthScope`,
+  `oauthIncludeScope`). `keyPassphrase` also applies to `privateKeyFile`. Combining modes fails when
+  the sink is built.
+
+### Changed
+
+- `user` is required only for key-pair authentication (`privateKey` or `privateKeyFile`). It is
+  optional for PAT, OAuth and `customizeClient`-only authentication, which previously required it.
+
 ## 0.6.0 - 2026-12-08
 
 ### Changed

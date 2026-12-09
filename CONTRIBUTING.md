@@ -160,7 +160,8 @@ restore/rescale remain unverified.
 
 The default command explicitly disables real-account tests. They create tables and ingest rows in a
 real account, so run them only against an account you are permitted to use for testing. The integration test, `SnowflakeSinkIT`, streams 10,000 rows
-into a real table and runs only when these environment variables are set:
+into a real table for each authentication case (inline `privateKey`, `privateKeyFile`, and `pat` when
+`SNOWFLAKE_PAT` is set) and runs only when these environment variables are set:
 
 | Variable | Value |
 |---|---|
@@ -169,6 +170,7 @@ into a real table and runs only when these environment variables are set:
 | `SNOWFLAKE_PRIVATE_KEY_FILE` | Path to a PKCS#8 PEM file |
 | `SNOWFLAKE_PRIVATE_KEY_PASSPHRASE` | Optional, for an encrypted key |
 | `SNOWFLAKE_DATABASE`, `SNOWFLAKE_SCHEMA`, `SNOWFLAKE_TABLE` | A table with columns `ID NUMBER, NAME VARCHAR, ATTRS VARIANT` |
+| `SNOWFLAKE_PAT` | Optional, a programmatic access token for the same user and role |
 
 `SnowflakeSinkLiveValidationIT` additionally requires `SNOWFLAKE_LIVE_VALIDATION=true`. It streams
 about 750,000 rows across every delivery mode, with a saturated elastic run, real commit and

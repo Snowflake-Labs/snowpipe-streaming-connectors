@@ -23,9 +23,12 @@ import com.snowflake.labs.streaming.core.ConnectionConfig;
 import com.snowflake.labs.streaming.core.ElasticWriter;
 import com.snowflake.labs.streaming.core.IngestClientFactory;
 import com.snowflake.labs.streaming.core.SdkIngestClientFactory;
+import com.snowflake.labs.streaming.core.SnowflakeCredentials;
 import com.snowflake.labs.streaming.flink.serialization.SnowflakeRowSerializationSchema;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Pattern;
@@ -58,6 +61,14 @@ public final class SnowflakeSinkBuilder<IN> {
   private String role;
   private String privateKey;
   private String keyPassphrase;
+  private String privateKeyFile;
+  private String pat;
+  private String oauthClientId;
+  private String oauthClientSecret;
+  private String oauthRefreshToken;
+  private String oauthTokenEndpoint;
+  private String oauthScope;
+  private Boolean oauthIncludeScope;
   private String clientId;
   private ClientBuilderCustomizer customizer;
   private Duration commitStatusPollInterval = ClientSpec.DEFAULT_COMMIT_STATUS_POLL_INTERVAL;
@@ -115,18 +126,85 @@ public final class SnowflakeSinkBuilder<IN> {
     return this;
   }
 
-  /** Passphrase for an encrypted private key. */
+  /** Passphrase for an encrypted {@link #privateKey} or {@link #privateKeyFile}. */
   public SnowflakeSinkBuilder<IN> keyPassphrase(String keyPassphrase) {
     this.keyPassphrase = keyPassphrase;
     return this;
   }
 
   /**
+   * Path of a PKCS#8 PEM private key on each task manager, for key-pair authentication. The SDK
+   * reads the file when it builds the client, so only the path travels with the job. The file is
+   * not checked at job construction; a missing file or wrong passphrase fails the task at client
+   * open.
+   */
+  public SnowflakeSinkBuilder<IN> privateKeyFile(String privateKeyFile) {
+    this.privateKeyFile = privateKeyFile;
+    return this;
+  }
+
+  /**
+   * Programmatic access token (PAT). {@link #user(String)} is optional. The token travels with the
+   * job.
+   */
+  public SnowflakeSinkBuilder<IN> pat(String pat) {
+    this.pat = pat;
+    return this;
+  }
+
+  /**
+   * OAuth client ID for SDK-managed OAuth; requires {@link #oauthClientSecret}. The SDK uses the
+   * client credentials grant, or the refresh token grant when {@link #oauthRefreshToken} is set, and
+   * refreshes tokens itself. {@link #user(String)} is optional.
+   */
+  public SnowflakeSinkBuilder<IN> oauthClientId(String oauthClientId) {
+    this.oauthClientId = oauthClientId;
+    return this;
+  }
+
+  /** OAuth client secret. It travels with the job. */
+  public SnowflakeSinkBuilder<IN> oauthClientSecret(String oauthClientSecret) {
+    this.oauthClientSecret = oauthClientSecret;
+    return this;
+  }
+
+  /** OAuth refresh token; selects the refresh token grant. It travels with the job. */
+  public SnowflakeSinkBuilder<IN> oauthRefreshToken(String oauthRefreshToken) {
+    this.oauthRefreshToken = oauthRefreshToken;
+    return this;
+  }
+
+  /**
+   * Token endpoint of an external identity provider. Defaults to the account's Snowflake OAuth
+   * endpoint.
+   */
+  public SnowflakeSinkBuilder<IN> oauthTokenEndpoint(String oauthTokenEndpoint) {
+    this.oauthTokenEndpoint = oauthTokenEndpoint;
+    return this;
+  }
+
+  /**
+   * OAuth scope for token requests. Without it, the SDK requests {@code session:role:<ROLE>} when
+   * {@link #role(String)} is set.
+   */
+  public SnowflakeSinkBuilder<IN> oauthScope(String oauthScope) {
+    this.oauthScope = oauthScope;
+    return this;
+  }
+
+  /** Whether OAuth token requests include a scope (default {@code true}). */
+  public SnowflakeSinkBuilder<IN> oauthIncludeScope(boolean oauthIncludeScope) {
+    this.oauthIncludeScope = oauthIncludeScope;
+    return this;
+  }
+
+  /**
    * Customizes each SDK client on the task manager, just before it is built. Use it to supply
-   * authentication instead of {@link #privateKey(String)}, or to call SDK builder methods directly.
-   * {@link #url(String)}, {@link #user(String)} and {@link #role(String)} still apply. Because
-   * {@code setAuthTokenProvider(...)} leaves the SDK's {@code authorization_type} at its
-   * {@code "JWT"} default (which rejects {@code user}), OAuth token providers must also set
+   * authentication instead of the built-in modes, or to call SDK builder methods directly.
+   * {@link #url(String)}, {@link #user(String)} and {@link #role(String)} still apply; {@code user}
+   * is optional when no key-pair mode is set. Because {@code setAuthTokenProvider(...)} leaves the
+   * SDK's {@code authorization_type} at its {@code "JWT"} default (which rejects {@code user} with a
+   * token provider), OAuth token providers must also set
    * {@code .clientProperty("authorization_type", "OAuth")}.
    *
    * <p>The callback may be a lambda with arbitrary setup logic. Capture serializable settings, not
@@ -282,12 +360,11 @@ public final class SnowflakeSinkBuilder<IN> {
     }
     validateTimeout(snowflakeAckTimeout, "snowflakeAckTimeout");
     validateTimeout(snowflakeCommitTimeout, "snowflakeCommitTimeout");
-    if (customizer == null && (privateKey == null || privateKey.trim().isEmpty())) {
-      throw new IllegalArgumentException(
-          "Set privateKey, or customizeClient(...) to supply authentication");
-    }
-    ConnectionConfig connection =
-        new ConnectionConfig(url, user, role, privateKey, keyPassphrase, customizer);
+    SnowflakeCredentials credentials = credentials();
+    // Inline-key and customizer-only setups keep their original validation order and messages.
+    ConnectionConfig connection = credentials == null
+        ? new ConnectionConfig(url, user, role, privateKey, keyPassphrase, customizer)
+        : ConnectionConfig.of(url, user, role, credentials, customizer);
     ChannelTarget target = new ChannelTarget(database, schema, table, pipe);
     ClientSpec spec =
         new ClientSpec(ConnectorIdentity.CLIENT_NAME_PREFIX, clientId == null ? appId : clientId, connection,
@@ -298,6 +375,71 @@ public final class SnowflakeSinkBuilder<IN> {
     return new SnowflakeSink<>(spec, serializationSchema, guarantee, snowflakeAckTimeout,
         snowflakeCommitTimeout, appId,
         statefulChannels || sourcePositionExtractor != null, sourcePositionExtractor, includeConnectorPushTime);
+  }
+
+  /**
+   * Checks that at most one authentication mode is set and returns its credentials, or null for
+   * an inline {@code privateKey} (validated by {@link ConnectionConfig}) or customizer-only setup.
+   */
+  private SnowflakeCredentials credentials() {
+    List<String> modes = new ArrayList<>();
+    if (isSet(privateKey)) {
+      modes.add("privateKey");
+    }
+    if (isSet(privateKeyFile)) {
+      modes.add("privateKeyFile");
+    }
+    if (isSet(pat)) {
+      modes.add("pat");
+    }
+    boolean oauth = isSet(oauthClientId) || isSet(oauthClientSecret) || isSet(oauthRefreshToken)
+        || isSet(oauthTokenEndpoint) || isSet(oauthScope) || oauthIncludeScope != null;
+    if (oauth) {
+      modes.add("OAuth");
+    }
+    if (modes.size() > 1) {
+      throw new IllegalArgumentException(
+          "Set only one authentication mode; found " + String.join(", ", modes));
+    }
+    if (modes.isEmpty()) {
+      if (customizer == null) {
+        throw new IllegalArgumentException("Set privateKey, privateKeyFile, pat or OAuth settings,"
+            + " or customizeClient(...) to supply authentication");
+      }
+      return null;
+    }
+    if (isSet(keyPassphrase) && !isSet(privateKey) && !isSet(privateKeyFile)) {
+      throw new IllegalArgumentException(
+          "keyPassphrase is set without a privateKey or privateKeyFile");
+    }
+    if (isSet(privateKey)) {
+      return null;
+    }
+    if (isSet(privateKeyFile)) {
+      return SnowflakeCredentials.keyFile(privateKeyFile, keyPassphrase);
+    }
+    if (isSet(pat)) {
+      return SnowflakeCredentials.pat(pat);
+    }
+    SnowflakeCredentials credentials =
+        SnowflakeCredentials.oauth(oauthClientId, oauthClientSecret);
+    if (isSet(oauthRefreshToken)) {
+      credentials = credentials.withRefreshToken(oauthRefreshToken);
+    }
+    if (isSet(oauthTokenEndpoint)) {
+      credentials = credentials.withTokenEndpoint(oauthTokenEndpoint);
+    }
+    if (Boolean.FALSE.equals(oauthIncludeScope)) {
+      credentials = credentials.withoutScope();
+    }
+    if (isSet(oauthScope)) {
+      credentials = credentials.withScope(oauthScope);
+    }
+    return credentials;
+  }
+
+  private static boolean isSet(String value) {
+    return value != null && !value.trim().isEmpty();
   }
 
   private static void validateTimeout(Duration timeout, String name) {
