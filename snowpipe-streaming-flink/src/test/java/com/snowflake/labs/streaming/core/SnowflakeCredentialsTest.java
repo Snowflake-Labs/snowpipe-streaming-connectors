@@ -110,6 +110,22 @@ class SnowflakeCredentialsTest {
   }
 
   @Test
+  void roundTripsThroughJavaSerialization() throws Exception {
+    for (SnowflakeCredentials credentials : java.util.Arrays.asList(
+        SnowflakeCredentials.keyPair(TestKeys.pkcs8Pem(), null),
+        SnowflakeCredentials.keyFile("/k.p8", "p"),
+        SnowflakeCredentials.pat("t"),
+        SnowflakeCredentials.oauth("c", "s").withRefreshToken("r").withoutScope(),
+        SnowflakeCredentials.oauth("c", "s").withTokenEndpoint("https://idp.invalid/t")
+            .withScope("x"))) {
+      SnowflakeCredentials copy =
+          org.apache.flink.util.InstantiationUtil.clone(credentials, getClass().getClassLoader());
+      assertThat(copy).isEqualTo(credentials).hasSameHashCodeAs(credentials);
+      assertThat(props(copy)).isEqualTo(props(credentials));
+    }
+  }
+
+  @Test
   void toStringNamesOnlyTheMode() {
     assertThat(SnowflakeCredentials.pat("tok-secret").toString()).isEqualTo("PAT");
     assertThat(SnowflakeCredentials.keyFile("/mnt/secret/key.p8", "pp").toString())

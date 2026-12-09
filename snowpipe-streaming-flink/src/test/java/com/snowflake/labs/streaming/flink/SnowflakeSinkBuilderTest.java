@@ -235,6 +235,35 @@ class SnowflakeSinkBuilderTest {
   }
 
   @Test
+  void customizerOnlySetupKeepsItsValidationOrder() {
+    assertThatThrownBy(() -> validBuilder().url(" ").privateKey(null).keyPassphrase("p")
+        .customizeClient(builder -> {}).build("job")).hasMessageContaining("url");
+    assertThatThrownBy(() -> validBuilder().privateKey(null).keyPassphrase("p")
+        .customizeClient(builder -> {}).build("job"))
+        .hasMessage("keyPassphrase is set without a privateKey");
+  }
+
+  @Test
+  void everyModeSurvivesSerialization() throws Exception {
+    java.util.List<SnowflakeSink<Long>> sinks = java.util.Arrays.asList(
+        validBuilder().clientId("rt-key").build("job"),
+        validBuilder().privateKey(null).privateKeyFile("/k.p8").keyPassphrase("p")
+            .clientId("rt-file").build("job"),
+        validBuilder().privateKey(null).user(null).pat("tok").clientId("rt-pat").build("job"),
+        validBuilder().privateKey(null).oauthClientId("c").oauthClientSecret("s")
+            .oauthRefreshToken("r").oauthTokenEndpoint("https://idp.invalid/token")
+            .oauthIncludeScope(false).clientId("rt-oauth").build("job"),
+        validBuilder().privateKey(null).oauthClientId("c").oauthClientSecret("s")
+            .oauthScope("custom:scope").clientId("rt-scope").build("job"));
+    for (SnowflakeSink<Long> sink : sinks) {
+      SnowflakeSink<Long> copy = InstantiationUtil.clone(sink, getClass().getClassLoader());
+      assertThat(copy.getClientSpec()).isEqualTo(sink.getClientSpec())
+          .hasSameHashCodeAs(sink.getClientSpec());
+      assertThat(clientProperties(copy)).isEqualTo(clientProperties(sink));
+    }
+  }
+
+  @Test
   void distinctTokensDoNotShareAClient() {
     SnowflakeSink<Long> a = validBuilder().privateKey(null).pat("token-a").clientId("pat").build("job");
     SnowflakeSink<Long> b = validBuilder().privateKey(null).pat("token-b").clientId("pat").build("job");

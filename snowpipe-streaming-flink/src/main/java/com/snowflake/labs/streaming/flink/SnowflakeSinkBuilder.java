@@ -361,8 +361,8 @@ public final class SnowflakeSinkBuilder<IN> {
     validateTimeout(snowflakeAckTimeout, "snowflakeAckTimeout");
     validateTimeout(snowflakeCommitTimeout, "snowflakeCommitTimeout");
     SnowflakeCredentials credentials = credentials();
-    // The inline key keeps its original url, user, then key validation order.
-    ConnectionConfig connection = isSet(privateKey)
+    // Inline-key and customizer-only setups keep their original validation order and messages.
+    ConnectionConfig connection = credentials == null
         ? new ConnectionConfig(url, user, role, privateKey, keyPassphrase, customizer)
         : ConnectionConfig.of(url, user, role, credentials, customizer);
     ChannelTarget target = new ChannelTarget(database, schema, table, pipe);
@@ -401,16 +401,16 @@ public final class SnowflakeSinkBuilder<IN> {
       throw new IllegalArgumentException(
           "Set only one authentication mode; found " + String.join(", ", modes));
     }
-    if (isSet(keyPassphrase) && !isSet(privateKey) && !isSet(privateKeyFile)) {
-      throw new IllegalArgumentException(
-          "keyPassphrase is set without a privateKey or privateKeyFile");
-    }
     if (modes.isEmpty()) {
       if (customizer == null) {
         throw new IllegalArgumentException("Set privateKey, privateKeyFile, pat or OAuth settings,"
             + " or customizeClient(...) to supply authentication");
       }
       return null;
+    }
+    if (isSet(keyPassphrase) && !isSet(privateKey) && !isSet(privateKeyFile)) {
+      throw new IllegalArgumentException(
+          "keyPassphrase is set without a privateKey or privateKeyFile");
     }
     if (isSet(privateKey)) {
       return null;

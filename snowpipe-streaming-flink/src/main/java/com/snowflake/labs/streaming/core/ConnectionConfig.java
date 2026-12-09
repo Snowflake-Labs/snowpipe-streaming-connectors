@@ -46,6 +46,8 @@ public final class ConnectionConfig implements Serializable {
   }
 
   /**
+   * @param user required unless {@code privateKey} is null and {@code customizer} supplies
+   *     authentication
    * @param privateKey may be null when {@code customizer} supplies authentication
    * @param customizer may be null for key-pair authentication
    */
