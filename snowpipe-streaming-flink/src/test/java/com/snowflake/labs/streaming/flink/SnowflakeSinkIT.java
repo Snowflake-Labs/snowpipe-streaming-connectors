@@ -45,9 +45,13 @@ import org.junit.jupiter.api.extension.RegisterExtension;
  *   <li>{@code SNOWFLAKE_PRIVATE_KEY_FILE} (PKCS#8 PEM), optionally {@code
  *       SNOWFLAKE_PRIVATE_KEY_PASSPHRASE}
  *   <li>{@code SNOWFLAKE_DATABASE}, {@code SNOWFLAKE_SCHEMA}, {@code SNOWFLAKE_TABLE}
+ *   <li>optionally {@code SNOWFLAKE_PAT}, a programmatic access token for the same user and role
  * </ul>
  *
- * <p>The table must exist with columns {@code ID NUMBER, NAME VARCHAR, ATTRS VARIANT}. Run with
+ * <p>The table must exist with columns {@code ID NUMBER, NAME VARCHAR, ATTRS VARIANT}. One run
+ * passes the key inline with {@code privateKey}; another passes the file path with
+ * {@code privateKeyFile}, so the SDK reads the key. When {@code SNOWFLAKE_PAT} is also set, a
+ * third run authenticates with that programmatic access token and no user. Run with
  * {@code mvn verify}.
  */
 class SnowflakeSinkIT {
@@ -71,32 +75,52 @@ class SnowflakeSinkIT {
   @Test
   void streamsRowsAndCommitsThem() throws Exception {
     assumeTrue(env("SNOWFLAKE_URL") != null, "SNOWFLAKE_URL not set; skipping real-service test");
-    String key =
-        new String(
-            Files.readAllBytes(Paths.get(env("SNOWFLAKE_PRIVATE_KEY_FILE"))),
-            StandardCharsets.UTF_8);
-    String appId = "it-" + System.currentTimeMillis();
+    streamAndVerify("it-", base().privateKey(readKey()));
+  }
 
-    SnowflakeSink<Long> sink =
-        SnowflakeSink.<Long>builder()
-            .url(env("SNOWFLAKE_URL"))
-            .user(env("SNOWFLAKE_USER"))
-            .role(env("SNOWFLAKE_ROLE"))
-            .privateKey(key)
-            .keyPassphrase(env("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"))
-            .database(env("SNOWFLAKE_DATABASE"))
-            .schema(env("SNOWFLAKE_SCHEMA"))
-            .table(env("SNOWFLAKE_TABLE"))
-            .statefulChannels()
-            .serializationSchema(
-                (id, ctx) -> {
-                  Map<String, Object> row = new HashMap<>();
-                  row.put("id", id);
-                  row.put("name", "row-" + id);
-                  row.put("attrs", Collections.singletonMap("app", ctx.getAppId()));
-                  return row;
-                })
-            .build(appId);
+  @Test
+  void streamsRowsWithAPrivateKeyFile() throws Exception {
+    assumeTrue(env("SNOWFLAKE_URL") != null, "SNOWFLAKE_URL not set; skipping real-service test");
+    streamAndVerify("it-file-", base().privateKeyFile(env("SNOWFLAKE_PRIVATE_KEY_FILE")));
+  }
+
+  @Test
+  void streamsRowsWithAProgrammaticAccessToken() throws Exception {
+    assumeTrue(env("SNOWFLAKE_URL") != null, "SNOWFLAKE_URL not set; skipping real-service test");
+    assumeTrue(env("SNOWFLAKE_PAT") != null, "SNOWFLAKE_PAT not set; skipping PAT test");
+    streamAndVerify("it-pat-", base().user(null).keyPassphrase(null).pat(env("SNOWFLAKE_PAT")));
+  }
+
+  private static String readKey() throws Exception {
+    return new String(
+        Files.readAllBytes(Paths.get(env("SNOWFLAKE_PRIVATE_KEY_FILE"))), StandardCharsets.UTF_8);
+  }
+
+  private static SnowflakeSinkBuilder<Long> base() {
+    return SnowflakeSink.<Long>builder()
+        .url(env("SNOWFLAKE_URL"))
+        .user(env("SNOWFLAKE_USER"))
+        .role(env("SNOWFLAKE_ROLE"))
+        .keyPassphrase(env("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"))
+        .database(env("SNOWFLAKE_DATABASE"))
+        .schema(env("SNOWFLAKE_SCHEMA"))
+        .table(env("SNOWFLAKE_TABLE"))
+        .statefulChannels()
+        .serializationSchema(
+            (id, ctx) -> {
+              Map<String, Object> row = new HashMap<>();
+              row.put("id", id);
+              row.put("name", "row-" + id);
+              row.put("attrs", Collections.singletonMap("app", ctx.getAppId()));
+              return row;
+            });
+  }
+
+  private static void streamAndVerify(String appIdPrefix, SnowflakeSinkBuilder<Long> builder)
+      throws Exception {
+    String key = readKey();
+    String appId = appIdPrefix + System.currentTimeMillis();
+    SnowflakeSink<Long> sink = builder.build(appId);
 
     StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
     env.setParallelism(PARALLELISM);
