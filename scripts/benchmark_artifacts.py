@@ -32,6 +32,14 @@ def source_versions():
             "sdk": root.findtext("m:properties/m:snowpipe-streaming.version", namespaces=NS)}
 
 
+def runtime_jar(lib, artifact):
+    # Require a version after the artifact ID so snowpipe-streaming does not match snowpipe-streaming-flink.
+    matches = list(lib.glob(artifact + "-[0-9]*.jar"))
+    if len(matches) != 1:
+        raise ValueError("Missing or duplicate runtime artifact: " + artifact)
+    return matches[0]
+
+
 def inspect_runtime(directory=RUNTIME):
     directory = Path(directory).resolve()
     with zipfile.ZipFile(directory / "runner.jar") as archive:
@@ -54,10 +62,7 @@ def inspect_runtime(directory=RUNTIME):
     for key, group, artifact in (("connector", "com.snowflake.labs", "snowpipe-streaming-flink"),
                                   ("flink", "org.apache.flink", "flink-streaming-java"),
                                   ("sdk", "com.snowflake", "snowpipe-streaming")):
-        matches = list((directory / "lib").glob(artifact + "-*.jar"))
-        if len(matches) != 1:
-            raise ValueError("Missing or duplicate runtime artifact: " + artifact)
-        jar = matches[0]
+        jar = runtime_jar(directory / "lib", artifact)
         with zipfile.ZipFile(jar) as archive:
             if key == "flink":
                 manifest = archive.read("META-INF/MANIFEST.MF").decode()
