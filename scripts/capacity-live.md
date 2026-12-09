@@ -106,7 +106,7 @@ rejection history and remote quiescence are unknown. This does not close sustain
 | Topology | 1 or 2 workers; one writer/slot each; 1..16 partitions; multiple workers require uniform even routing |
 | Source | One reader; `QUOTA_10MS_V1`, bounded tick catch-up; fixed offering window |
 | Checkpoints | Periodic Flink lifecycle, one concurrent checkpoint, 120s timeout; source snapshot/notification records, not a manual schedule |
-| SDK | 1.8.1; scale tests set `mem_throttle_by_system="false"` only; default per-append ACK deadline remains 600s; see [memory configuration](measurement.md#scale-test-memory-configuration) |
+| SDK | `snowpipe-streaming.version` from the parent POM; scale tests set `mem_throttle_by_system="false"` only; default per-append ACK deadline remains 600s; see [memory configuration](measurement.md#scale-test-memory-configuration) |
 | Resources | Worker 2 CPU/2 GiB/1 GiB heap; coordinator 1 CPU/2 GiB/1 GiB heap |
 | Container | 512 PIDs, 512-MiB tmpfs, read-only root/classes, no additional swap |
 | Preparation | Build before planning; verify pinned runtime bytes before authentication/DDL; never rebuild after review |

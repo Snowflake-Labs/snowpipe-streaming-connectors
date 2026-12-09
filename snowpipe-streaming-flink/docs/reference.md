@@ -258,7 +258,7 @@ after connection properties and parameter overrides are applied and before the c
   and library clients inside the callback.
 - The callback can contain multiple statements. It configures the builder; do not call `build()` there.
 - Repeated `customizeClient` calls replace the callback rather than composing it.
-- Use only APIs available in the SDK you deploy (declared baseline `1.9.3`).
+- Use only APIs available in the SDK you deploy (declared baseline `1.9.4`).
 
 ## Client identity and sharing
 
@@ -314,7 +314,7 @@ The [named-channel documentation](https://docs.snowflake.com/en/user-guide/snowp
 describes SDK send retries for HTTP 408, 429 and 5xx; the
 [elastic documentation](https://docs.snowflake.com/en/user-guide/snowpipe-streaming/snowpipe-streaming-elastic-channels-error-handling)
 describes internal transient network/service retries. The local tests inject errors after the SDK
-boundary; they do not verify native SDK 1.9.3 retry schedules or limits. Generic retry/reopen examples
+boundary; they do not verify native SDK 1.9.4 retry schedules or limits. Generic retry/reopen examples
 in those docs are not instructions to add a second retry loop to this sink.
 
 ### Rejections and unknown status
@@ -337,7 +337,7 @@ The sink requires no warehouse and executes no SQL or JDBC queries for ingestion
 destination checks, error-table inspection or reconciliation. SDK streaming status APIs are a
 separate category, but calling them is not necessarily passive. Elastic status polling is not
 enabled: safe bounded acquisition and complete rejection visibility remain unresolved for SDK
-1.9.3. No separate observer client or monitoring subsystem is created.
+1.9.4. No separate observer client or monitoring subsystem is created.
 
 Enable and monitor Snowflake error logging through your normal account-change process, and retain
 source records for reconciliation. To repair rejected rows, identify them using authorized error

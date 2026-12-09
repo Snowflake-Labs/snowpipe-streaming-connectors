@@ -34,7 +34,7 @@ body:
     attributes:
       label: Engine, Java, and SDK versions
       description: Apache Flink version, JDK distribution and version, Snowpipe Streaming Java SDK version, and operating system/architecture.
-      placeholder: "Flink 2.1.3, Temurin JDK 21.0.6, com.snowflake:snowpipe-streaming 1.9.3, Linux aarch64"
+      placeholder: "Flink 2.1.3, Temurin JDK 21.0.6, com.snowflake:snowpipe-streaming 1.9.4, Linux aarch64"
     validations:
       required: true
   - type: dropdown
