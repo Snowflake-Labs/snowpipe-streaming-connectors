@@ -84,10 +84,20 @@ class LiveTests(unittest.TestCase):
             self.assertEqual(plan["sdkOverrides"], {"mem_throttle_by_system": "false"})
             self.assertEqual(live.validate_plan(plan), 350)
             self.assertEqual(plan["resources"]["heapMiB"] * 2, plan["resources"]["workerMemoryMiB"])
-            for overrides in ({}, {"mem_throttle_by_system": "true"}, {"mem_throttle_by_system": False},
+            self.assertEqual(live.validate_plan(plan | {"sdkOverrides": {}}), 350)
+            for overrides in ({"mem_throttle_by_system": "true"}, {"mem_throttle_by_system": False},
                               {"mem_throttle_by_system": "false", "mem_throttle_by_rss": "false"}):
                 with self.subTest(executor=executor, overrides=overrides), self.assertRaises(ValueError):
                     live.validate_plan(plan | {"sdkOverrides": overrides})
+
+    def test_default_sdk_memory_plans_no_overrides(self):
+        with patch.object(live, "revision", return_value="commit"), patch.object(live, "sources", return_value={}):
+            plan = live.make_plan(CONFIG, live.DEFAULT_WORK, "sha256:" + "a" * 64, sdk_memory="default")
+        self.assertEqual(plan["sdkOverrides"], {})
+        self.assertEqual(live.validate_plan(plan), 350)
+        self.assertEqual(live.parser().parse_args(["plan"]).sdk_memory, "scale")
+        with self.assertRaises(SystemExit):
+            live.parser().parse_args(["plan", "--sdk-memory", "tuned"])
 
     def test_sorted_json_does_not_reorder_target_segments(self):
         import json

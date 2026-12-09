@@ -71,11 +71,17 @@ Raw logging is off by default and requires an explicit restricted-raw manifest.
 
 ## Scale-test memory configuration
 
-Both packaged Flink and standalone-core scale tests use
-`.parameterOverride("mem_throttle_by_system", "false")` in the shared benchmark client builder.
-Run manifests record exactly `"sdkOverrides": {"mem_throttle_by_system": "false"}`; execution rejects
-different or additional overrides. Production connector defaults and other SDK memory settings
-are unchanged. This is a scale-test setting, not a recommendation for production sinks.
+`capacity_live.py plan --sdk-memory` selects one of two SDK memory configurations for both packaged
+Flink and standalone-core trials:
+
+- `scale` (the default) applies `.parameterOverride("mem_throttle_by_system", "false")` in the shared
+  benchmark client builder. Run manifests record exactly
+  `"sdkOverrides": {"mem_throttle_by_system": "false"}`. This is a scale-test setting, not a
+  recommendation for production sinks.
+- `default` applies no SDK overrides, matching a sink built without `parameterOverride`. Run
+  manifests record `"sdkOverrides": {}`.
+
+Execution rejects any other overrides. Production connector defaults are unchanged.
 
 Keep the JVM heap at 50% of the container allocation: 1 GiB heap inside each 2 GiB worker, with the
 existing CPU/container limits, sampling, logging, ACK deadlines and delivery semantics. Disabling
@@ -83,8 +89,8 @@ the system-memory guard does not provide graceful container-relative protection 
 checks: the default absolute RSS check is disabled, and relative process usage uses virtual memory.
 Container memory enforcement remains; it can terminate the process rather than throttle gracefully.
 
-Earlier measurements used no SDK override. Compare new runs under the declared setting; do not present
-them as unchanged-configuration repeats. Every live run uses a fresh bounded manifest.
+Compare runs only under the same declared configuration; a `scale` run is not a repeat of a
+`default` run. Every live run uses a fresh bounded manifest.
 
 ## Current measurement contract
 

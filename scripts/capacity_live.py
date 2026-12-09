@@ -27,6 +27,7 @@ import capacity_diagnostics as diagnostics
 ROOT = shared.ROOT
 PACKAGE = "com.snowflake.labs.streaming.flink."
 SCALE_SDK_OVERRIDES = {"mem_throttle_by_system": "false"}
+SDK_MEMORY = {"default": {}, "scale": SCALE_SDK_OVERRIDES}
 DEFAULT_WORK = dict(rate=10, payload_bytes=256, warmup=5, duration=30, checkpoint=5, seed=1,
                     partitions=1, workers=1, profile="steady", skew="uniform")
 LIMITS = {"buildSeconds": 300, "trialSeconds": 1500, "workloadSeconds": 720,
@@ -58,7 +59,7 @@ def require_clean():
         raise ValueError("Live execution requires a clean committed checkout")
 
 
-def make_plan(config, work, image, executor="flink", runtime=None):
+def make_plan(config, work, image, executor="flink", runtime=None, sdk_memory="scale"):
     evidence.validate_workload(work)
     run_id = "capacity-" + uuid.uuid4().hex
     safe = {name: config[name] for name in shared.SAFE_FIELDS}
@@ -69,7 +70,7 @@ def make_plan(config, work, image, executor="flink", runtime=None):
             "workload": work, "limits": LIMITS,
             "resources": {"workerCpu": 2, "workerMemoryMiB": 2048, "heapMiB": 1024,
                           "coordinatorCpu": 1, "coordinatorMemoryMiB": 2048},
-            "sdkOverrides": dict(SCALE_SDK_OVERRIDES), "mode": "ELASTIC_AT_LEAST_ONCE", "restarts": 0,
+            "sdkOverrides": dict(SDK_MEMORY[sdk_memory]), "mode": "ELASTIC_AT_LEAST_ONCE", "restarts": 0,
             "sourceSinkTaskBoundary": "SEPARATE_TASKS_SAME_SLOT_GROUP",
             "fault": None, "retainedTable": True, "createdAt": shared.utc()}
     plan.update(executor=executor, schedule="QUOTA_10MS_V1", snapshotTiming="MONOTONIC_V1",
@@ -98,7 +99,7 @@ def validate_plan(plan):
             "workerCpu": 2, "workerMemoryMiB": 2048, "heapMiB": 1024,
             "coordinatorCpu": 1, "coordinatorMemoryMiB": 2048}:
         raise ValueError("Unapproved resource/deadline changes")
-    if (plan["sdkOverrides"] != SCALE_SDK_OVERRIDES
+    if (plan["sdkOverrides"] not in SDK_MEMORY.values()
             or plan["mode"] != "ELASTIC_AT_LEAST_ONCE" or plan["restarts"] != 0):
         raise ValueError("Unsupported SDK/mode controls")
     if plan.get("sourceSinkTaskBoundary") != "SEPARATE_TASKS_SAME_SLOT_GROUP":
@@ -977,6 +978,7 @@ def parser():
     result.add_argument("--image")
     result.add_argument("--runtime", default=str(artifacts.RUNTIME))
     result.add_argument("--executor", choices=("flink", "core"), default="flink")
+    result.add_argument("--sdk-memory", choices=tuple(SDK_MEMORY), default="scale")
     result.add_argument("--max-records", type=int, default=evidence.MAX_EVENTS)
     result.add_argument("--max-payload-bytes", type=int, default=evidence.MAX_BYTES)
     for name in ("rate", "payload_bytes", "warmup", "duration", "checkpoint", "seed", "partitions", "workers"):
@@ -995,7 +997,7 @@ def main():
             config = shared.read_config(args.connection, args.config_file)
             work = {name: getattr(args, name) for name in DEFAULT_WORK}
             work.update(max_records=args.max_records, max_payload_bytes=args.max_payload_bytes)
-            plan = make_plan(config, work, args.image, args.executor, args.runtime)
+            plan = make_plan(config, work, args.image, args.executor, args.runtime, args.sdk_memory)
             plan["capture"]["raw"] = args.restricted_raw
             validate_plan(plan)
             print(json.dumps(plan, indent=2))
