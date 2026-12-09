@@ -161,21 +161,29 @@ instructions to reproduce its interpretation; do not rebuild or replace its asse
 
 ## Recorded results
 
-These short, single-host measurements used Flink 2.1.3, SDK 1.8.1, default elastic at-least-once,
-256-byte payloads, four uniformly routed partitions, 5-second periodic checkpoints and zero restarts.
-Each worker had one writer, 2 CPUs, a 2 GiB container and a 1 GiB heap; the coordinator had 1 CPU and
-2 GiB. Rates are fixed-window writer returns, not acknowledgement or query-visible throughput.
+These short, single-host measurements used Flink 2.1.3, SDK 1.9.4, default elastic at-least-once,
+256-byte payloads, four uniformly routed partitions, a 5-second warm-up, 25-second measurement
+windows, 5-second periodic checkpoints and zero restarts. Each worker had one writer, 2 CPUs, a 2 GiB
+container and a 1 GiB heap; the coordinator had 1 CPU and 2 GiB. Requested rates are totals for the
+job. Rates are fixed-window writer returns, not acknowledgement or query-visible throughput. `default`
+and `scale` are the [SDK memory configurations](#scale-test-memory-configuration).
 
-| Measurement (October 2026) | Result |
-|---|---|
-| One worker, 9,000 requested events/s, default SDK memory settings | Repeated 8,929 writer returns/s after the writer requests an SDK flush before waiting at the in-flight bound |
-| One worker, 20,000 requested events/s, [benchmark memory override](#scale-test-memory-configuration) | Mean 19,848 writer returns/s |
-| Two workers, 40,000 requested events/s, same override | Mean 39,695 writer returns/s; ratio to twice the one-worker mean 0.99998 |
-| Higher requested loads, same override | At 22,500 per worker, writer returns averaged about 21,600/s per worker without attaining offered demand; shortfalls grew at 25,000 |
-| Reconciliation | Every final snapshot matched all submitted rows; several initial snapshots lagged, so durable drain and visibility remain separate claims |
+| Workers | Requested events/s (total) | SDK memory | Runs | Writer returns/s per run | Mean |
+|---|---|---|---|---|---|
+| 1 | 9,000 | `default` | 2 | 8,985.60; 8,992.80 | 8,989.20 |
+| 1 | 20,000 | `scale` | 2 | 19,990.52; 19,965.28 | 19,977.90 |
+| 2 | 40,000 (20,000 per worker) | `scale` | 2 | 39,998.20; 39,569.80 | 39,784.00 |
+| 1 | 22,500 | `scale` | 4 | 21,813.00; 22,321.00; 22,295.00; 22,356.00 | 22,196.25 |
+| 1 | 25,000 | `scale` | 2 | 24,730.00; 25,000.00 | 24,865.00 |
 
-These points use 25-second measurement windows. They are not a capacity ceiling, a sustained-load
-result or a default-configuration result above 9,000 events/s.
+The two-worker mean is 0.9957 of twice the one-worker 20,000 mean. Every final snapshot matched all
+submitted rows. Four initial snapshots lagged, so durable drain and visibility remain separate claims.
+
+These points were measured in December 2026 in
+[#75](https://github.com/Snowflake-Labs/snowpipe-streaming-connectors/pull/75). Each run's evidence
+records the commit it ran from, which is reachable from that pull request after its squash merge.
+They are not a capacity ceiling, a sustained-load result or a `default` configuration result above
+9,000 events/s.
 
 ## Limits
 
