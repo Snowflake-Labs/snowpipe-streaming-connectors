@@ -83,8 +83,10 @@ public final class CapacityLive {
   }
 
   static SnowflakeSinkBuilder<Long> builder(CapacityConfig config, String runId) throws Exception {
-    if (!CapacityJson.JSON.valueToTree(java.util.Map.of("mem_throttle_by_system", "false"))
-        .equals(plan().path("sdkOverrides"))) {
+    JsonNode overrides = plan().path("sdkOverrides");
+    boolean scale = CapacityJson.JSON.valueToTree(java.util.Map.of("mem_throttle_by_system", "false"))
+        .equals(overrides);
+    if (!scale && !CapacityJson.JSON.valueToTree(java.util.Map.of()).equals(overrides)) {
       throw new IllegalArgumentException("Scale-test SDK override provenance mismatch");
     }
     JsonNode target = plan().path("target");
@@ -92,10 +94,13 @@ public final class CapacityLive {
     String host = identity.path("host").asText();
     String user = identity.path("user").asText();
     String role = identity.path("role").asText();
-    return SnowflakeSink.<Long>builder().url("https://" + host).user(user).role(role)
+    SnowflakeSinkBuilder<Long> sink = SnowflakeSink.<Long>builder().url("https://" + host).user(user).role(role)
         .database(target.path("database").asText()).schema(target.path("schema").asText())
-        .table(target.path("table").asText())
-        .parameterOverride("mem_throttle_by_system", "false")
+        .table(target.path("table").asText());
+    if (scale) {
+      sink.parameterOverride("mem_throttle_by_system", "false");
+    }
+    return sink
         .customizeClient(builder -> {
           Properties properties = new Properties();
           properties.setProperty("host", host);

@@ -121,7 +121,7 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
 - **Java 11 source level** in shared code, which is the SDK's minimum. An engine module may raise
   it.
 
-## SDK facts verified against 1.9.3
+## SDK facts verified against 1.9.4
 
 - **Client builders.** `SnowflakeStreamingIngestClientFactory.tableBuilder(client, db, schema,
   table)` targets the table's default pipe, `<TABLE>-STREAMING`. `builder(...)` takes a pipe name.

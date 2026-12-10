@@ -37,8 +37,9 @@ python3 scripts/capacity_live.py verify --run-dir .integration-runs/capacity-<ru
 Save command output using the caller's normal file-capture facility. The `plan` output is JSON, not
 an executable shell script. `capacity_live.py plan` produces one trial with explicit `--rate`,
 `--duration`, `--warmup`, `--payload-bytes`, `--workers`, `--partitions`, `--checkpoint`, `--seed`,
-`--profile` and `--skew`. This single-trial runner does not enforce cumulative totals across repeated
-trials; track attempts, time and payload yourself.
+`--profile`, `--skew` and `--sdk-memory` (`scale` or `default`; see
+[memory configuration](measurement.md#scale-test-memory-configuration)). This single-trial runner
+does not enforce cumulative totals across repeated trials; track attempts, time and payload yourself.
 The internal `_execute` action retains the same digest checks; do not invoke it directly because
 `run` supplies the outer native-call watchdog and parent cleanup.
 
@@ -106,7 +107,7 @@ rejection history and remote quiescence are unknown. This does not close sustain
 | Topology | 1 or 2 workers; one writer/slot each; 1..16 partitions; multiple workers require uniform even routing |
 | Source | One reader; `QUOTA_10MS_V1`, bounded tick catch-up; fixed offering window |
 | Checkpoints | Periodic Flink lifecycle, one concurrent checkpoint, 120s timeout; source snapshot/notification records, not a manual schedule |
-| SDK | 1.8.1; scale tests set `mem_throttle_by_system="false"` only; default per-append ACK deadline remains 600s; see [memory configuration](measurement.md#scale-test-memory-configuration) |
+| SDK | `snowpipe-streaming.version` from the parent POM; `--sdk-memory scale` sets `mem_throttle_by_system="false"` only and `default` sets no overrides; default per-append ACK deadline remains 600s; see [memory configuration](measurement.md#scale-test-memory-configuration) |
 | Resources | Worker 2 CPU/2 GiB/1 GiB heap; coordinator 1 CPU/2 GiB/1 GiB heap |
 | Container | 512 PIDs, 512-MiB tmpfs, read-only root/classes, no additional swap |
 | Preparation | Build before planning; verify pinned runtime bytes before authentication/DDL; never rebuild after review |

@@ -5,6 +5,12 @@ User-visible changes and upgrade notes. Published artifacts and version-specific
 
 ## Unreleased
 
+### Changed
+
+- Upgraded `com.snowflake:snowpipe-streaming` from `1.9.3` to `1.9.4`. The SDK's Java API is
+  unchanged; the native library now defaults to `container_memory_accounting_mode=relaxed` for
+  memory throttling and adds HTTP proxy settings for file-mode uploads to S3 and Azure.
+
 ## 0.6.0 - 2026-12-08
 
 ### Changed

@@ -73,7 +73,7 @@ checkpoint summaries. There are no per-row success logs or global DEBUG. A named
 use only the dedicated `CapacityDiagnostics` logger; no arbitrary logger-level configuration is
 accepted by the current CLI.
 
-Pinned SDK 1.8.1 inspection confirms `FFIBootstrap` reads `SS_LOG_LEVEL` and `SS_LOG_TARGET`, with
+SDK 1.9.4 inspection confirms `FFIBootstrap` reads `SS_LOG_LEVEL` and `SS_LOG_TARGET`, with
 system properties preceding environment values. The launcher pins `info` and `stdout`. These are
 native controls, separate from Log4j. Direct stdout/stderr is continuously drained; without restricted raw
 capture its bytes are discarded and counted. No native-file capture is claimed.

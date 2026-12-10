@@ -11,6 +11,18 @@ from test_capacity_live import CONFIG, RUNTIME
 
 
 class ArtifactTests(unittest.TestCase):
+    def test_runtime_jar_does_not_match_artifacts_sharing_a_prefix(self):
+        with tempfile.TemporaryDirectory() as root:
+            lib = Path(root)
+            for name in ("snowpipe-streaming-1.9.4.jar", "snowpipe-streaming-flink-0.6.1-SNAPSHOT.jar"):
+                (lib / name).write_bytes(b"")
+            self.assertEqual(artifacts.runtime_jar(lib, "snowpipe-streaming").name, "snowpipe-streaming-1.9.4.jar")
+            self.assertEqual(artifacts.runtime_jar(lib, "snowpipe-streaming-flink").name,
+                             "snowpipe-streaming-flink-0.6.1-SNAPSHOT.jar")
+            (lib / "snowpipe-streaming-1.9.3.jar").write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                artifacts.runtime_jar(lib, "snowpipe-streaming")
+
     def test_internal_module_layout_and_publication_boundary(self):
         namespace = artifacts.NS
         parent = ET.parse(artifacts.ROOT / "pom.xml")
