@@ -27,7 +27,7 @@ class CiReportTests(unittest.TestCase):
         tree.write(self.path)
 
     def test_all_live_tests_skipped(self):
-        self.assertEqual(reports.check_reports(self.directory), 7)
+        self.assertEqual(reports.check_reports(self.directory), 9)
 
     def test_missing_directory_fails(self):
         with self.assertRaisesRegex(ValueError, "Missing"):

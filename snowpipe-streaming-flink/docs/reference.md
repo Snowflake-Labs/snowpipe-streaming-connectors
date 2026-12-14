@@ -22,11 +22,15 @@ sink setup, start with the [README](../README.md).
 | Builder method | Required | Description |
 |---|---|---|
 | `url` | yes | Account URL, such as `https://myorg-myaccount.snowflakecomputing.com`. |
-| `user` | yes | Snowflake user. |
+| `user` | for key-pair authentication | Snowflake user. Optional for PAT, OAuth and `customizeClient`-only authentication. |
 | `role` | no | Role to ingest with. Defaults to the user's default role. |
 | `clientId` | no | Non-secret logical client identity and SDK name prefix; defaults to `build(appId)`. Matching IDs, targets and settings share a client within a JVM. Independent of channel names. |
-| `privateKey` | yes, unless External OAuth is used | PKCS#8 private key, as PEM or base64. |
-| `keyPassphrase` | no | Passphrase for an encrypted private key. |
+| `privateKey` | one authentication mode | PKCS#8 private key, as PEM or base64. |
+| `privateKeyFile` | one authentication mode | Path of a PKCS#8 PEM key file on each TaskManager. |
+| `keyPassphrase` | no | Passphrase for an encrypted `privateKey` or `privateKeyFile`. |
+| `pat` | one authentication mode | Programmatic access token. |
+| `oauthClientId`, `oauthClientSecret` | one authentication mode | SDK-managed OAuth client credentials. |
+| `oauthRefreshToken`, `oauthTokenEndpoint`, `oauthScope`, `oauthIncludeScope` | no | OAuth refresh token, external IdP token endpoint and scope settings. |
 | `database`, `schema`, `table` | yes | Target table. |
 | `pipe` | no | Named pipe to stream through. Defaults to the table's default pipe, `<TABLE>-STREAMING`. Quote case-sensitive names, for example `"\"events_pipe\""`. |
 | `serializationSchema` | yes | Converts each element into a row. |
@@ -34,7 +38,7 @@ sink setup, start with the [README](../README.md).
 | `statefulChannels()` | no | Opts into one ordered named channel per subtask. Redundant with `exactlyOnce`. |
 | `includeConnectorPushTime()` | no | Adds `RECORD_METADATA.SnowflakeConnectorPushTime` to every row. Off by default. See [Record metadata](#record-metadata). |
 | `exactlyOnce(extractor)` | no | Enables source-aligned exactly-once and implies stateful channels. Cannot combine with `NONE`. |
-| `customizeClient(callback)` | no | Advanced: runs a serializable lambda on the SDK builder before building each client (for example, when External OAuth is used instead of `privateKey`). See [Authentication](#authentication). |
+| `customizeClient(callback)` | no | Advanced: runs a serializable lambda on the SDK builder before building each client (for example, with an SDK auth token provider). See [Authentication](#authentication). |
 | `snowflakeAckTimeout` | no | Elastic modes only: fixed time from each append submission to its durable acknowledgement, including during idle input and with `NONE` (default 10 minutes). Other acknowledgements do not reset it. |
 | `snowflakeCommitTimeout` | no | Named-channel modes only: fixed deadline per channel's commit wait (default 2 minutes). |
 | `commitStatusPollInterval` | no | Advanced; default 100 ms suits most workloads and rarely needs adjustment; ignored by elastic-only sinks. |
@@ -238,20 +242,43 @@ Use a new `appId` when switching between subtask-sequence and source-position to
 
 ## Authentication
 
-`url`, `user` and `role` identify the account and ingest identity. Authenticate with a key pair:
+`url`, `user` and `role` identify the account and ingest identity. Set exactly one authentication
+mode; combining modes fails when the sink is built.
+
+| Mode | Builder methods | `user` |
+|---|---|---|
+| Key pair | `privateKey(pem)`, optional `keyPassphrase` | required |
+| Key file | `privateKeyFile(path)`, optional `keyPassphrase` | required |
+| Programmatic access token | `pat(token)` | optional |
+| OAuth | `oauthClientId`, `oauthClientSecret`, optional `oauthRefreshToken`, `oauthTokenEndpoint`, `oauthScope`, `oauthIncludeScope` | optional |
 
 ```java
 builder.url(url).user("FLINK_USER").role("FLINK_INGEST").privateKey(privateKeyPem);
+builder.url(url).user("FLINK_USER").role("FLINK_INGEST").privateKeyFile("/etc/snowflake/key.p8");
+builder.url(url).role("FLINK_INGEST").pat(token);
+builder.url(url).role("FLINK_INGEST").oauthClientId(clientId).oauthClientSecret(clientSecret);
 ```
 
-When External OAuth or custom worker-local credential resolution is used instead of `privateKey`,
-pass a serializable `ClientBuilderCustomizer` lambda to `customizeClient(callback)` (for example,
-configuring `authorization_type` and `setAuthTokenProvider(...)` on the SDK builder). `url` and
-`user` are still required; `role` remains optional. Because `setAuthTokenProvider(...)` leaves the
-SDK's `authorization_type` at its `"JWT"` default (which rejects `user`), OAuth token providers must
-also set `.clientProperty("authorization_type", "OAuth")`. The callback runs once per SDK client,
-after connection properties and parameter overrides are applied and before the connector calls
-`build()`.
+- **Serialized settings.** Flink serializes the sink into the job graph. Inline `privateKey`,
+  `keyPassphrase`, `pat` and OAuth secrets and tokens travel with it. `privateKeyFile` carries only
+  the path: mount the key on every TaskManager, for example from a Kubernetes `Secret`. The SDK
+  reads and decrypts the file when it builds the client, so a missing file or wrong passphrase
+  fails the task at client open. `toString()` and logs name the mode, never credentials or paths.
+- **OAuth.** The SDK requests tokens with the client credentials grant, or the refresh token
+  grant when `oauthRefreshToken` is set, and refreshes them itself. Without `oauthTokenEndpoint` it
+  uses the account's Snowflake OAuth endpoint; set it for an external identity provider. With
+  `role` set and no `oauthScope`, token requests use the scope `session:role:<ROLE>`;
+  `oauthIncludeScope(false)` sends no scope and cannot be combined with `oauthScope`.
+- **Client properties.** `clientProperty` values still override the properties a mode sets.
+
+For other authentication, such as a custom token provider, pass a serializable
+`ClientBuilderCustomizer` lambda to `customizeClient(callback)` (for example, configuring
+`authorization_type` and `setAuthTokenProvider(...)` on the SDK builder). It may be combined with
+any mode or used alone. `url` is still required; `user` and `role` remain optional. Because
+`setAuthTokenProvider(...)` leaves the SDK's `authorization_type` at its `"JWT"` default (which
+rejects `user` with a token provider), OAuth token providers must also set
+`.clientProperty("authorization_type", "OAuth")`. The callback runs once per SDK client, after
+connection properties and parameter overrides are applied and before the connector calls `build()`.
 
 - Capture serializable settings, not live clients or the enclosing application configuration.
   Flink serializes the callback and its captures into the job graph. Create credential providers

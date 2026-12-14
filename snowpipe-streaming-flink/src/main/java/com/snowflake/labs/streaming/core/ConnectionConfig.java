@@ -27,8 +27,8 @@ import java.util.Properties;
 /**
  * Account, identity and authentication settings for a Snowpipe Streaming client.
  *
- * <p>Authentication is a private key, a {@link ClientBuilderCustomizer} that supplies it on the
- * task manager, or both. Everything here travels with the job graph.
+ * <p>Authentication is {@link SnowflakeCredentials}, a {@link ClientBuilderCustomizer} that
+ * supplies it on the task manager, or both. Everything here travels with the job graph.
  */
 public final class ConnectionConfig implements Serializable {
   private static final long serialVersionUID = 1L;
@@ -36,8 +36,7 @@ public final class ConnectionConfig implements Serializable {
   private final String url;
   private final String user;
   private final String role;
-  private final String privateKey;
-  private final String privateKeyPassphrase;
+  private final SnowflakeCredentials credentials;
   private final ClientBuilderCustomizer customizer;
 
   /** Key-pair authentication. */
@@ -47,28 +46,66 @@ public final class ConnectionConfig implements Serializable {
   }
 
   /**
+   * @param user required unless {@code privateKey} is null and {@code customizer} supplies
+   *     authentication
    * @param privateKey may be null when {@code customizer} supplies authentication
    * @param customizer may be null for key-pair authentication
    */
   public ConnectionConfig(String url, String user, String role, String privateKey,
       String privateKeyPassphrase, ClientBuilderCustomizer customizer) {
+    // Arguments evaluate left to right, keeping the original order: url, user and key presence,
+    // then url format, then key parsing.
+    this(requireNonBlank(url, "url"), keyPairUser(user, privateKey, customizer), role,
+        keyPairOrNull(url, privateKey, privateKeyPassphrase, customizer), customizer);
+  }
+
+  /**
+   * @param user required for key-pair authentication; optional otherwise
+   * @param credentials may be null when {@code customizer} supplies authentication
+   * @param customizer may be null when {@code credentials} is set
+   */
+  public static ConnectionConfig of(String url, String user, String role,
+      SnowflakeCredentials credentials, ClientBuilderCustomizer customizer) {
+    return new ConnectionConfig(url, user, role, credentials, customizer);
+  }
+
+  // Private so that existing calls passing a literal null key stay unambiguous.
+  private ConnectionConfig(String url, String user, String role, SnowflakeCredentials credentials,
+      ClientBuilderCustomizer customizer) {
     this.url = requireNonBlank(url, "url");
-    this.user = requireNonBlank(user, "user");
-    this.role = blankToNull(role);
-    this.privateKey = customizer == null ? requireNonBlank(privateKey, "privateKey")
-        : blankToNull(privateKey);
-    this.privateKeyPassphrase = blankToNull(privateKeyPassphrase);
-    if (this.privateKey == null && this.privateKeyPassphrase != null) {
-      throw new IllegalArgumentException("keyPassphrase is set without a privateKey");
+    if (credentials == null && customizer == null) {
+      throw new IllegalArgumentException("credentials must be set unless a customizer supplies them");
     }
+    this.user = credentials != null && credentials.requiresUser()
+        ? requireNonBlank(user, "user") : blankToNull(user);
+    this.role = blankToNull(role);
+    this.credentials = credentials;
     this.customizer = customizer;
     // Fail at job-construction time rather than on the task managers.
     hostOf(this.url);
-    if (this.privateKey != null) {
-      encodePrivateKey(this.privateKey, this.privateKeyPassphrase != null);
-    }
   }
 
+  private static String keyPairUser(String user, String privateKey,
+      ClientBuilderCustomizer customizer) {
+    return customizer == null || blankToNull(privateKey) != null ? requireNonBlank(user, "user")
+        : user;
+  }
+
+  private static SnowflakeCredentials keyPairOrNull(String url, String privateKey,
+      String passphrase, ClientBuilderCustomizer customizer) {
+    String key = customizer == null ? requireNonBlank(privateKey, "privateKey")
+        : blankToNull(privateKey);
+    if (key == null) {
+      if (blankToNull(passphrase) != null) {
+        throw new IllegalArgumentException("keyPassphrase is set without a privateKey");
+      }
+      return null;
+    }
+    hostOf(url);
+    return SnowflakeCredentials.keyPair(key, passphrase);
+  }
+
+  /** May be null outside key-pair authentication. */
   public String getUser() {
     return user;
   }
@@ -83,15 +120,14 @@ public final class ConnectionConfig implements Serializable {
     Properties props = new Properties();
     props.put("account", accountOf(host));
     props.put("host", host);
-    props.put("user", user);
+    if (user != null) {
+      props.put("user", user);
+    }
     if (role != null) {
       props.put("role", role);
     }
-    if (privateKey != null) {
-      props.put("private_key", encodePrivateKey(privateKey, privateKeyPassphrase != null));
-    }
-    if (privateKeyPassphrase != null) {
-      props.put("private_key_passphrase", privateKeyPassphrase);
+    if (credentials != null) {
+      credentials.applyTo(props);
     }
     props.put("application", application);
     return props;
@@ -177,22 +213,22 @@ public final class ConnectionConfig implements Serializable {
     }
     ConnectionConfig that = (ConnectionConfig) o;
     return url.equals(that.url)
-        && user.equals(that.user)
+        && Objects.equals(user, that.user)
         && Objects.equals(role, that.role)
-        && Objects.equals(privateKey, that.privateKey)
-        && Objects.equals(privateKeyPassphrase, that.privateKeyPassphrase)
+        && Objects.equals(credentials, that.credentials)
         && (customizer != null) == (that.customizer != null);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(url, user, role, privateKey, privateKeyPassphrase, customizer != null);
+    return Objects.hash(url, user, role, credentials, customizer != null);
   }
 
   @Override
   public String toString() {
     // Never print credentials or callback captures.
     return "ConnectionConfig{url=" + url + ", user=" + user + ", role=" + role
+        + (credentials == null ? "" : ", auth=" + credentials)
         + (customizer == null ? "" : ", customized") + "}";
   }
 

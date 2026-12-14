@@ -11,7 +11,7 @@ REPORTS = ROOT / "snowpipe-streaming-flink/target/failsafe-reports"
 PACKAGE = "com.snowflake.labs.streaming.flink."
 # Review this inventory when adding or removing live cases; missing reports must fail closed.
 LIVE_TESTS = {
-    PACKAGE + "SnowflakeSinkIT": 1,
+    PACKAGE + "SnowflakeSinkIT": 3,
     PACKAGE + "SnowflakeSinkLiveValidationIT": 5,
     PACKAGE + "SnowflakeSinkReconciliationIT": 1,
 }
