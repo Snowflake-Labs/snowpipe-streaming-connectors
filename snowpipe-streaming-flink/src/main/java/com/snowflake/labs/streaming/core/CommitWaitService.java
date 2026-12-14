@@ -253,7 +253,7 @@ final class CommitWaitService {
     ChannelStatusBatch response = null;
     Throwable batchFailure = null;
     try {
-      // SDK 1.9.3 serves getChannelStatus from its native cache (300 s cold-init timeout,
+      // SDK 1.9.4 serves getChannelStatus from its native cache (300 s cold-init timeout,
       // background HTTP retries, client invalidation after 5 failed cycles); an escaping exception
       // is a client-level failure, so fail active batch waiters rather than re-polling.
       response = client.getChannelStatus(Collections.unmodifiableList(names));

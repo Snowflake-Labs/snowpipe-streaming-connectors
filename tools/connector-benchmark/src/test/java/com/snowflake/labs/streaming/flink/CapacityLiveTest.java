@@ -35,12 +35,13 @@ class CapacityLiveTest {
   @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory;
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings = {"flink", "core"})
-  void scaleClientsReceiveOnlyTheDeclaredOverrideAfterCustomization(String executor) throws Exception {
+  @org.junit.jupiter.params.provider.CsvSource({"flink,scale", "core,scale", "flink,default", "core,default"})
+  void clientsReceiveOnlyTheDeclaredOverridesAfterCustomization(String executor, String sdkMemory) throws Exception {
+    Map<String, String> declared = "scale".equals(sdkMemory) ? Map.of("mem_throttle_by_system", "false") : Map.of();
     var cachedPlan = CapacityLive.class.getDeclaredField("plan");
     cachedPlan.setAccessible(true);
     var plan = CapacityJson.JSON.valueToTree(Map.of(
-        "sdkOverrides", Map.of("mem_throttle_by_system", "false"),
+        "sdkOverrides", declared,
         "target", Map.of("database", "DB", "schema", "PUBLIC", "table", "EVENTS"),
         "identity", Map.of("host", "org-account.snowflakecomputing.com", "user", "USER", "role", "ROLE")));
     cachedPlan.set(null, plan);
@@ -51,7 +52,7 @@ class CapacityLiveTest {
       CapacityLive.receive(new ByteArrayInputStream(packet(run, "digest", "synthetic-config-key")), run, "digest");
       var config = CapacityComparisonTest.config(10, 0, 2);
       var builder = CapacityLive.builder(config, run).ingestClientFactory((name, target, properties, overrides, customizer) -> {
-        assertThat(overrides).isEqualTo(Map.of("mem_throttle_by_system", "false"));
+        assertThat(overrides).isEqualTo(declared);
         return FakeIngestClientFactory.INSTANCE.create(name, target, properties, overrides, sdkBuilder -> {
           customizer.customize(sdkBuilder);
           // Inspect released SDK state after the credential customizer, without SDK build()/network.
@@ -62,7 +63,9 @@ class CapacityLiveTest {
               if (overrides.equals(field.get(sdkBuilder))) { found = true; }
             }
           } catch (IllegalAccessException error) { throw new AssertionError(error); }
-          assertThat(found).as("effective SDK overrides survive customization").isTrue();
+          if (!declared.isEmpty()) {
+            assertThat(found).as("effective SDK overrides survive customization").isTrue();
+          }
         });
       });
       if ("flink".equals(executor)) {
@@ -78,9 +81,8 @@ class CapacityLiveTest {
         }
       }
       assertThat(FakeIngestClientFactory.created()).hasSize(1);
-      assertThat(FakeIngestClientFactory.created().get(0).parameterOverrides())
-          .isEqualTo(Map.of("mem_throttle_by_system", "false"));
-      for (Map<String, ?> invalid : java.util.List.<Map<String, ?>>of(Map.of(),
+      assertThat(FakeIngestClientFactory.created().get(0).parameterOverrides()).isEqualTo(declared);
+      for (Map<String, ?> invalid : java.util.List.<Map<String, ?>>of(
           Map.of("mem_throttle_by_system", false), Map.of("mem_throttle_by_system", "true"),
           Map.of("mem_throttle_by_system", "false", "mem_throttle_by_rss", "false"))) {
         ((org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.node.ObjectNode) plan)

@@ -139,7 +139,7 @@ public final class FakeChannel implements SnowflakeStreamingIngestChannel {
       pendingCommitWait = f;
       return f;
     }
-    // Like SDK 1.8.1: poll until committed, closed, or the deadline, then report the timeout.
+    // Like SDK 1.9.4: poll until committed, closed, or the deadline, then report the timeout.
     long deadline = System.nanoTime() + timeout.toNanos();
     Thread poller = new Thread(() -> {
       while (!f.isDone()) {

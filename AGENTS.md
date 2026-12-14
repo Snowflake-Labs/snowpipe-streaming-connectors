@@ -121,7 +121,7 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
 - **Java 11 source level** in shared code, which is the SDK's minimum. An engine module may raise
   it.
 
-## SDK facts verified against 1.9.3
+## SDK facts verified against 1.9.4
 
 - **Client builders.** `SnowflakeStreamingIngestClientFactory.tableBuilder(client, db, schema,
   table)` targets the table's default pipe, `<TABLE>-STREAMING`. `builder(...)` takes a pipe name.
@@ -132,8 +132,10 @@ env -u SNOWFLAKE_URL -u SNOWFLAKE_LIVE_VALIDATION -u RECON_LIVE_APPROVED mvn cle
   - `clientProperty` routes to `setProperties`; `parameterOverride` to `setParameterOverrides`.
     Serializable lambdas (`customizeClient(callback)`) run on the task manager after these setters, before
     `build()`. Do not add unreleased SDK calls to the connector; applications own their
-    customizer's compatibility. Authentication is `privateKey`, a customizer (such as
-    `builder.setAuthTokenProvider(...)`), or both; `url` and `user` are always required.
+    customizer's compatibility. Authentication is `privateKey`, `privateKeyFile`, `pat`, SDK-managed
+    OAuth (`oauthClientId` / `oauthClientSecret` / `oauthRefreshToken`), or a customizer (such as
+    `builder.setAuthTokenProvider(...)`); `url` is always required, while `user` is required only for
+    key-pair authentication (`privateKey` or `privateKeyFile`).
     The non-secret sink clientId controls pooling; different credentials or callback behavior require
     different IDs. Capture settings only, not a live SDK/provider client.
 - **Channel calls.** `client.getChannelStatus(List<String>)` reads the SDK's native status cache for

@@ -56,7 +56,7 @@ endpoint, without a scheme or path.
 Only JWT/key-pair authentication is implemented and tested by this harness. PAT, browser SSO, OAuth,
 workload identity and SSv2 profile JSON are **not** automatically translated. Select a JWT connection
 rather than expecting an arbitrary SQL connection's authentication to work with the streaming SDK.
-SDK version remains 1.8.1; connector, SDK and Flink versions are recorded in verdicts.
+The SDK version follows `snowpipe-streaming.version` in the parent POM; connector, SDK and Flink versions are recorded in verdicts.
 
 ## CI configuration and credentials
 

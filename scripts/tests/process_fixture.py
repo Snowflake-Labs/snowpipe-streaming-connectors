@@ -10,7 +10,11 @@ import traceback
 
 
 def event(kind, **fields):
-    print(json.dumps({"event": kind, "pid": os.getpid(), "pgid": os.getpgrp(), **fields}), flush=True)
+    # Signal handlers emit events too. print() would re-enter sys.stdout's buffer lock if a signal
+    # arrives mid-print and raise RuntimeError; unbuffered writes to fd 1 take no such lock.
+    line = (json.dumps({"event": kind, "pid": os.getpid(), "pgid": os.getpgrp(), **fields}) + "\n").encode()
+    while line:
+        line = line[os.write(1, line):]
 
 
 def worker(mode, release_fd):

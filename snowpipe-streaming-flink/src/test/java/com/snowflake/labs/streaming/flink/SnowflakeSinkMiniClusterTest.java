@@ -113,11 +113,16 @@ class SnowflakeSinkMiniClusterTest {
     assertThat(committedIds())
         .containsExactlyInAnyOrderElementsOf(
             LongStream.rangeClosed(1, RECORDS).boxed().collect(Collectors.toList()));
-    // Each channel's committed token equals the number of rows it committed.
+    // Each channel's committed token equals the number of rows it committed. The source may
+    // route every record to one subtask; the other channel then has no committed token.
     for (Map.Entry<String, FakeSnowflake.ChannelState> e : FakeSnowflake.channels().entrySet()) {
-      assertThat(Long.parseLong(e.getValue().committedToken()))
-          .as(e.getKey())
-          .isEqualTo(e.getValue().committedRows().size());
+      String token = e.getValue().committedToken();
+      int committed = e.getValue().committedRows().size();
+      if (committed == 0) {
+        assertThat(token).as(e.getKey()).isNull();
+      } else {
+        assertThat(Long.parseLong(token)).as(e.getKey()).isEqualTo(committed);
+      }
     }
     // Both subtasks ran in one task manager and shared one client.
     assertThat(FakeIngestClientFactory.created()).hasSize(1);
