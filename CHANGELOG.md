@@ -5,6 +5,8 @@ User-visible changes and upgrade notes. Published artifacts and version-specific
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-14
+
 ### Added
 
 - Built-in authentication modes on `SnowflakeSinkBuilder`: `privateKeyFile` for a PKCS#8 key file
@@ -20,6 +22,35 @@ User-visible changes and upgrade notes. Published artifacts and version-specific
 - Upgraded `com.snowflake:snowpipe-streaming` from `1.9.3` to `1.9.4`. The SDK's Java API is
   unchanged; the native library now defaults to `container_memory_accounting_mode=relaxed` for
   memory throttling and adds HTTP proxy settings for file-mode uploads to S3 and Azure.
+
+### Compatibility
+
+| Connector | Declared support | Tested combination | SDK version | Maturity and qualification limits |
+|---|---|---|---|---|
+| `snowpipe-streaming-flink` | Apache Flink 2.1 DataStream API; Java 11 bytecode target | Apache Flink `2.1.3` on JDK 21 | `com.snowflake:snowpipe-streaming` `1.9.4` | Pre-1.0 (`0.x`) community-developed connector; release CI verifies offline fake-SDK unit and MiniCluster tests only (real-service tests, release-to-release savepoint restore/rescale, and other Flink or JDK versions are unverified) |
+
+### Installing from GitHub Release artifacts
+
+Download `SHA256SUMS`, `snowpipe-streaming-connectors-parent-0.7.0.pom`,
+`snowpipe-streaming-flink-0.7.0.pom`, and `snowpipe-streaming-flink-0.7.0.jar` from the release
+assets (or download all assets and drop `--ignore-missing` from `sha256sum`), verify checksums, and
+install the parent POM and connector JAR into your local Maven repository:
+
+```bash
+sha256sum --ignore-missing -c SHA256SUMS
+
+mvn install:install-file \
+  -Dfile=snowpipe-streaming-connectors-parent-0.7.0.pom \
+  -DpomFile=snowpipe-streaming-connectors-parent-0.7.0.pom \
+  -Dpackaging=pom \
+  -DgeneratePom=false
+
+mvn install:install-file \
+  -Dfile=snowpipe-streaming-flink-0.7.0.jar \
+  -DpomFile=snowpipe-streaming-flink-0.7.0.pom \
+  -Dpackaging=jar \
+  -DgeneratePom=false
+```
 
 ## 0.6.0 - 2026-12-08
 
