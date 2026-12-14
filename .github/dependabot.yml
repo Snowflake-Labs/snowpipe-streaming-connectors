@@ -5,6 +5,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+      exclude:
+        - "com.snowflake:*"
     open-pull-requests-limit: 10
     ignore:
       # Flink and the SDK define the supported runtime; minor and major upgrades are deliberate work.
